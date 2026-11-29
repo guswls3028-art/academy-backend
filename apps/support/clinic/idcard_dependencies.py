@@ -6,12 +6,10 @@ from typing import Any
 
 
 def active_enrollments_for_student(*, tenant: Any, student: Any) -> list[Any]:
-    from apps.domains.enrollment.selectors import enrollments_for_tenant
+    from apps.domains.enrollment.selectors import active_enrollments_for_student as current_enrollments
 
     return list(
-        enrollments_for_tenant(tenant)
-        .filter(student=student, status="ACTIVE")
-        .select_related("lecture")
+        current_enrollments(tenant=tenant, student=student)
         .order_by("lecture__title", "id")
     )
 

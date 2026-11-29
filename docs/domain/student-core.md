@@ -604,7 +604,11 @@ child restores the ordinary passcard journey. No student, grade, enrollment or
 clinic records are migrated or changed by this read-side correction. Regression
 coverage in `StudentClinicPermissionAPITest` verifies repeated GETs, child switching,
 two unresolved homework targets, booking confirmation, resolution and isolation.
-An identified student with no active enrollment also receives `403`, with
+The student and selected parent see sessions from enrollments in active courses.
+Closing a course removes its sessions from the passcard list and count on the next
+GET. Reopening the course restores those sessions with their saved assessment state.
+The course list follows the same active enrollment selector as the booking calendar.
+An identified student with no active enrollment in an active course receives `403`, with
 `code=clinic_no_active_enrollment`, instead of an empty passing/departure credential.
 This includes an account with no enrollment history and one whose enrollments are
 all inactive, even when a preserved clinic booking exists. Older clients enter

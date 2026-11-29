@@ -2056,6 +2056,53 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             )
         )
 
+    def test_idcard_uses_current_courses_after_staff_closes_or_restores_a_lecture(self):
+        midterm = self.data["lecture"]
+        enrollment = self.data["enrollments"][0]
+        link = self._make_live_exam_clinic_link(enrollment, self.data["lec_session"])
+        final = self.make_lecture(self.tenant, title="기말", name="기말반")
+        final.end_date = timezone.localdate() - datetime.timedelta(days=1)
+        final.save(update_fields=["end_date"])
+        final_session = self.make_lecture_session(final)
+        self.make_enrollment(self.tenant, self.student, final)
+        parent = self._make_idcard_parent([self.student])
+        actors = ((self.student.user, {}), (parent, {"HTTP_X_STUDENT_ID": str(self.student.id)}))
+
+        def set_active(lecture, active):
+            self.client.force_authenticate(user=self.data["admin_user"])
+            response = self.client.patch(
+                f"/api/v1/lectures/lectures/{lecture.pk}/", {"is_active": active},
+                format="json", **self._headers(self.tenant),
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertIs(response.data["is_active"], active)
+
+        def verify(courses, sessions, targets):
+            for user, selection in actors:
+                self.client.force_authenticate(user=user)
+                card = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant), **selection)
+                if not courses:
+                    self.assertEqual(card.status_code, 403, card.data)
+                    self.assertEqual(card.data["code"], "clinic_no_active_enrollment")
+                    continue
+                self.assertEqual(card.status_code, 200, card.data)
+                self.assertEqual({row["id"] for row in card.data["lectures"]}, courses)
+                self.assertEqual({row["session_id"] for row in card.data["histories"]}, sessions)
+                self.assertEqual({row["clinic_link_id"] for row in card.data["current_targets"]}, targets)
+                self.assertEqual(card.data["passcard_state"], "CLINIC_REQUIRED" if targets else "PASSED")
+
+        verify({midterm.pk, final.pk}, {self.data["lec_session"].pk, final_session.pk}, {link.pk})
+        set_active(midterm, False)
+        verify({final.pk}, {final_session.pk}, set())
+        set_active(final, False)
+        verify(set(), set(), set())
+        set_active(midterm, True)
+        verify({midterm.pk}, {self.data["lec_session"].pk}, {link.pk})
+        enrollment.refresh_from_db()
+        link.refresh_from_db()
+        self.assertEqual(enrollment.status, "ACTIVE")
+        self.assertIsNone(link.resolved_at)
+
     def _make_idcard_parent(self, students):
         from django.apps import apps as django_apps
 
