@@ -1,15 +1,15 @@
 """Outstanding assigned homework without a persisted clinic decision."""
 
-from django.db.models import Case, Exists, F, OuterRef, Q, Subquery, When
+from django.db.models import Exists, F, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from apps.domains.attendance.models import Attendance
 from apps.domains.homework.models import HomeworkAssignment
 from apps.domains.homework_results.models import Homework, HomeworkScore
-from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
 from apps.domains.progress.models import AssessmentCorrection, ClinicLink
 from apps.support.attendance.learning_todo_eligibility import INELIGIBLE_LEARNING_TODO_STATUSES
 from apps.support.homework.submission_state import homework_submission_state
+from apps.support.lectures.schedule_queries import student_schedule_annotations
 from apps.support.student_app.learning_todo_policy import ongoing_lecture_filter
 from apps.support.submissions.dependencies import homework_submission_revisions
 from apps.support.submissions.homework_acceptance_queries import homework_accepted_keys
@@ -73,25 +73,14 @@ def outstanding_homework_assignments(
         rows = filter_links_by_section(rows, tenant=tenant, section_id=section_id)
 
     # Split-date classes use the exact enrollment's schedule, including after a move.
-    configured = Exists(SessionSchedule.objects.filter(session_id=OuterRef("session_id")))
-    membership = SessionScheduleMembership.objects.filter(
-        session_enrollment__tenant=tenant,
-        session_enrollment__enrollment_id=OuterRef("enrollment_id"),
-        session_enrollment__session_id=OuterRef("session_id"),
-        schedule__session_id=OuterRef("session_id"),
+    window = student_schedule_annotations(
+        tenant=tenant, student=OuterRef("enrollment__student_id"), session_ref="session_id",
+        date_ref="session__date", enrollment_ref="enrollment_id", end_time_ref="session__section__end_time",
     )
     rows = list(
-        rows.alias(
-            class_date=Case(
-                When(configured, then=Subquery(membership.values("schedule__date")[:1])), default=F("session__date")
-            ),
-            class_end=Case(
-                When(configured, then=Subquery(membership.values("schedule__end_time")[:1])),
-                default=F("session__section__end_time"),
-            ),
-        )
+        rows.alias(**window)
         .filter(
-            Q(class_date__lt=today) | Q(class_date=today, class_end__lte=now.time()),
+            Q(effective_date__lt=today) | Q(effective_date=today, effective_end_time__lte=now.time()),
         )
         .annotate(
             open_clinic_link_id=Subquery(current.values("pk")[:1]),

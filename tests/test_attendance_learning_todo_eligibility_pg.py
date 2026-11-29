@@ -437,6 +437,7 @@ class LearningTodoEligibilityPostgresTests(TransactionTestCase):
         self.assertFalse(HomeworkScore.objects.exists())
 
     def test_due_homework_respects_attendance_date_and_explicit_onsite_reviews(self):
+        from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
         from apps.support.homework.clinic_assignments import outstanding_homework_assignments
 
         def due_students():
@@ -457,6 +458,15 @@ class LearningTodoEligibilityPostgresTests(TransactionTestCase):
         )
         self.assertEqual(due_students(), {onsite.enrollment_id, self.enrollments["ONLINE"].pk})
         self.assertEqual(outstanding_homework_assignments(tenant=self.other_tenant), [])
+        split = SessionSchedule.objects.create(session=self.session, label="B", date=timezone.localdate() + timedelta(days=1))
+        enrollment = self.enrollments["ONLINE"]
+        SessionScheduleMembership.objects.create(
+            schedule=split, session_enrollment=SessionEnrollment.objects.get(session=self.session, enrollment=enrollment),
+        )
+        self.assertEqual(due_students(), set())
+        split.date = self.session.date
+        split.save()
+        self.assertEqual(due_students(), {enrollment.pk})
         homework.meta = {"removed_from_session_at": timezone.now().isoformat()}
         homework.save()
         self.assertEqual(due_students(), set())
