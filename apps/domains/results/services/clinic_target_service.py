@@ -33,6 +33,7 @@ from academy.adapters.db.django.repositories_clinic_targets import (
     source_maps_for_clinic_targets,
 )
 from apps.domains.results.models import Result, ResultFact, ExamAttempt
+from apps.support.homework.clinic_assignments import outstanding_homework_assignments
 from apps.support.attendance.learning_todo_eligibility import (
     ineligible_learning_todo_pairs,
     learning_todo_eligible_pairs,
@@ -157,6 +158,45 @@ def _get_session_label(session: Any) -> str:
     if session.section:
         label = f"{label} ({session.section.label}반)"
     return label
+
+
+def _assignment_target_row(enrollment, session, photo_urls):
+    """Roster identity and default fields shared by all staff clinic targets."""
+    student = enrollment.student
+    lecture = session.lecture
+    school_field = {"ELEMENTARY": "elementary_school", "HIGH": "high_school"}.get(student.school_type, "middle_school")
+    if student.pk not in photo_urls:
+        photo_urls[student.pk] = _get_student_photo_url(student)
+    return {
+        "enrollment_id": enrollment.pk,
+        "student_id": student.pk,
+        "student_name": _safe_str(student.name, "-"),
+        "session_id": session.pk,
+        "session_title": _get_session_title(session),
+        "session_label": _get_session_label(session),
+        "lecture_id": lecture.pk,
+        "lecture_title": _safe_str(lecture.title, ""),
+        "lecture_color": lecture.color,
+        "lecture_chip_label": lecture.chip_label,
+        "parent_phone": student.parent_phone or "",
+        "student_phone": student.phone or "",
+        "school": getattr(student, school_field) or "",
+        "school_type": student.school_type,
+        "grade": student.grade,
+        "profile_photo_url": photo_urls[student.pk],
+        "reason": "missing",
+        "clinic_link_id": None,
+        "cycle_no": 1,
+        "resolution_type": None,
+        "resolved_at": None,
+        "source_scope": None,
+        "name_highlight_clinic_target": False,
+        "exam_id": None,
+        "exam_score": None,
+        "cutline_score": None,
+        "latest_attempt_index": 0,
+        "attempt_history": [],
+    }
 
 
 @dataclass(frozen=True)
@@ -313,9 +353,12 @@ class ClinicTargetService:
             lecture_ids={int(link.session.lecture_id) for link in links_list}
             | {int(session.lecture_id) for _, session in missing_targets},
         )
+        ungraded_assignments = outstanding_homework_assignments(tenant=tenant, section_id=section_id)
         linked_bookings = linked_bookings_for_clinic_links(
             tenant=tenant,
-            clinic_link_ids=[int(link.id) for link in links_list],
+            clinic_link_ids={link.id for link in links_list} | {
+                row.open_clinic_link_id for row in ungraded_assignments if row.open_clinic_link_id
+            },
         )
 
         # ✅ 클리닉 하이라이트 (미출석 대상자 노란 형광펜)
@@ -344,66 +387,23 @@ class ClinicTargetService:
             source_type = getattr(link, "source_type", None)
             clinic_reason = source_type or "exam"
 
-            lecture = getattr(session, "lecture", None)
-            lecture_id = int(getattr(session, "lecture_id", 0) or 0)
-            lecture_title = _safe_str(getattr(lecture, "title", None), "") if lecture else ""
-
-            # 학생 이름: enrollment_map에서 일괄 조회 (N+1 방지)
-            enr = enrollment_map.get(enrollment_id)
-            if enr is None:
+            enrollment = enrollment_map.get(enrollment_id)
+            if enrollment is None or enrollment.student is None:
                 continue
-            student = getattr(enr, "student", None)
-            if student is None:
-                continue
-            student_name = _safe_str(getattr(student, "name", None), "-")
-
-            # 학생 프로필 필드 (ClinicTargetSelectModal 테이블 컬럼용)
-            parent_phone = getattr(student, "parent_phone", None) if student else None
-            student_phone = getattr(student, "phone", None) if student else None
-            school_type = getattr(student, "school_type", "HIGH") if student else "HIGH"
-            if school_type == "ELEMENTARY":
-                school_name = getattr(student, "elementary_school", None) if student else None
-            elif school_type == "HIGH":
-                school_name = getattr(student, "high_school", None) if student else None
-            else:
-                school_name = getattr(student, "middle_school", None) if student else None
-            grade_val = getattr(student, "grade", None) if student else None
-            if student.id not in photo_urls:
-                photo_urls[student.id] = _get_student_photo_url(student)
-            profile_photo_url = photo_urls[student.id]
-
-            # 공통 base row
-            student_id = int(student.id) if student else None
             base_row = {
-                "enrollment_id": enrollment_id,
-                "student_id": student_id,
+                **_assignment_target_row(enrollment, session, photo_urls),
                 "_session_id": session_id,
-                "session_id": session_id,
-                "lecture_id": lecture_id,
-                "lecture_title": lecture_title,
-                "lecture_color": getattr(lecture, "color", None) if lecture else None,
-                "lecture_chip_label": getattr(lecture, "chip_label", None) if lecture else None,
-                "clinic_link_id": int(link.id),
-                "cycle_no": int(getattr(link, "cycle_no", 1) or 1),
-                "resolution_type": getattr(link, "resolution_type", None),
-                "resolved_at": getattr(link, "resolved_at", None),
-                "resolution_evidence": getattr(link, "resolution_evidence", None),
-                "resolution_history": list(getattr(link, "resolution_history", None) or []),
-                "linked_bookings": linked_bookings.get(int(link.id), []),
-                "student_name": student_name,
-                "session_title": _get_session_title(session),
-                "session_label": _get_session_label(session),
+                "clinic_link_id": link.id,
+                "cycle_no": link.cycle_no,
+                "resolution_type": link.resolution_type,
+                "resolved_at": link.resolved_at,
+                "resolution_evidence": link.resolution_evidence,
+                "resolution_history": list(link.resolution_history or []),
+                "linked_bookings": linked_bookings.get(link.id, []),
                 "source_type": source_type,
-                "source_id": getattr(link, "source_id", None),
-                "source_scope": None,
-                "created_at": getattr(link, "created_at", None),
+                "source_id": link.source_id,
+                "created_at": link.created_at,
                 "name_highlight_clinic_target": highlight_map.get(enrollment_id, False),
-                "parent_phone": parent_phone or "",
-                "student_phone": student_phone or "",
-                "school": school_name or "",
-                "school_type": school_type,
-                "grade": grade_val,
-                "profile_photo_url": profile_photo_url,
             }
 
             # ── Homework source ──
@@ -578,56 +578,44 @@ class ClinicTargetService:
         # source-specific WAIVED 이력을 생성한다.
         for result, session in missing_targets:
             enrollment = result.enrollment
-            student = getattr(enrollment, "student", None)
             exam = result.attempt.exam
-            lecture = session.lecture
-            school_type = getattr(student, "school_type", "HIGH") if student else "HIGH"
-            if school_type == "ELEMENTARY":
-                school_name = getattr(student, "elementary_school", None) if student else None
-            elif school_type == "HIGH":
-                school_name = getattr(student, "high_school", None) if student else None
-            else:
-                school_name = getattr(student, "middle_school", None) if student else None
-            if student and student.id not in photo_urls:
-                photo_urls[student.id] = _get_student_photo_url(student)
             out.append({
-                "enrollment_id": int(enrollment.id),
-                "student_id": int(student.id) if student else None,
-                "student_name": _safe_str(getattr(student, "name", None), "-"),
-                "session_title": _get_session_title(session),
-                "session_label": _get_session_label(session),
-                "reason": "missing",
+                **_assignment_target_row(enrollment, session, photo_urls),
+                "source_type": "exam",
                 "clinic_reason": "exam",
-                "exam_score": None,
+                "exam_id": int(exam.id),
+                "source_id": int(exam.id),
+                "source_title": _safe_str(exam.title, "-"),
+                "meta_status": "NOT_SUBMITTED",
                 "cutline_score": cutline_overrides.get(
                     (exam.id, session.lecture_id), float(exam.pass_score or 0.0),
                 ),
-                "meta_status": "NOT_SUBMITTED",
-                "clinic_link_id": None,
-                "cycle_no": 1,
-                "resolution_type": None,
-                "resolved_at": None,
-                "session_id": int(session.id),
-                "lecture_id": int(lecture.id),
-                "exam_id": int(exam.id),
-                "source_type": "exam",
-                "source_id": int(exam.id),
-                "source_title": _safe_str(exam.title, "-"),
-                "source_scope": None,
-                "lecture_title": _safe_str(lecture.title, ""),
-                "lecture_color": getattr(lecture, "color", None),
-                "lecture_chip_label": getattr(lecture, "chip_label", None),
-                "name_highlight_clinic_target": False,
-                "parent_phone": getattr(student, "parent_phone", None) or "",
-                "student_phone": getattr(student, "phone", None) or "",
-                "school": school_name or "",
-                "school_type": school_type,
-                "grade": getattr(student, "grade", None) if student else None,
-                "profile_photo_url": photo_urls.get(student.id) if student else None,
                 "max_score": _safe_float(exam.max_score, 100.0),
-                "latest_attempt_index": 0,
-                "attempt_history": [],
-                "created_at": getattr(result.attempt, "created_at", None),
+                "created_at": result.attempt.created_at,
+            })
+
+        existing_homework_rows = {
+            row["clinic_link_id"]: row for row in out if row.get("source_type") == "homework" and not row.get("resolved_at")
+        }
+        for assignment in ungraded_assignments:
+            row = existing_homework_rows.get(assignment.open_clinic_link_id)
+            if row is not None:
+                row["submission_state"] = assignment.submission_state
+                row["homework_assignment_id"] = assignment.pk
+                continue
+            out.append({
+                **_assignment_target_row(assignment.enrollment, assignment.session, photo_urls),
+                "source_type": "homework",
+                "clinic_reason": "homework",
+                "source_id": assignment.homework_id,
+                "source_title": assignment.homework.title,
+                "homework_assignment_id": assignment.pk,
+                "clinic_link_id": assignment.open_clinic_link_id,
+                "linked_bookings": linked_bookings.get(assignment.open_clinic_link_id, []),
+                "submission_state": assignment.submission_state,
+                "meta_status": None,
+                "max_score": assignment.homework.default_max_score,
+                "created_at": assignment.created_at,
             })
 
         return sorted(out, key=_newest_first_key, reverse=True)

@@ -39,6 +39,7 @@ from apps.support.submissions.dependencies import (
     homework_submission_revisions,
 )
 from apps.support.attendance.learning_todo_eligibility import ineligible_learning_todo_pairs
+from apps.support.homework.submission_state import homework_submission_state
 from apps.support.student_app.learning_todo_policy import (
     lecture_has_current_learning_todos,
     lecture_is_ongoing,
@@ -510,12 +511,10 @@ def build_student_grades_summary(
             achievement = "FAIL"
 
         submitted_revision = submitted_revisions.get(submission_key)
-        submission_state = (
-            "reviewed"
-            if remediated or media_locked
-            else "awaiting_review"
-            if submitted_revision and submitted_revision != score.reviewed_submission_revision
-            else "needs_submission"
+        submission_state = homework_submission_state(
+            reviewed=remediated or media_locked,
+            submitted_revision=submitted_revision,
+            reviewed_revision=score.reviewed_submission_revision,
         )
 
         effective_max = _safe_homework_number(score.max_score, positive=True)
@@ -559,12 +558,14 @@ def build_student_grades_summary(
         submission_key = (assignment.enrollment_id, assignment.homework_id)
         submitted_revision = submitted_revisions.get(submission_key)
         media_locked = submission_key in submission_media_lock_keys
-        awaiting_review = bool(submitted_revision) and (
-            key not in unscored_reviewed_revisions
-            or submitted_revision != unscored_reviewed_revisions[key]
-        )
         remediated = key in remediated_homework_keys
         teacher_accepted = key in accepted_homework_keys
+        submission_state = homework_submission_state(
+            reviewed=remediated or media_locked,
+            submitted_revision=submitted_revision,
+            reviewed_revision=unscored_reviewed_revisions.get(key),
+        )
+        awaiting_review = submission_state == "awaiting_review"
         video_makeup = key in video_makeup_keys and not (remediated or teacher_accepted)
         if (
             (int(assignment.enrollment_id), int(assignment.session_id)) in absent_learning_pairs
@@ -593,10 +594,7 @@ def build_student_grades_summary(
                 else None if awaiting_review or video_makeup else "NOT_SUBMITTED"
             ),
             "inspection_status": HomeworkScore.MetaStatus.VIDEO_MAKEUP if video_makeup else None,
-            "submission_state": (
-                "reviewed" if remediated or media_locked else
-                "awaiting_review" if awaiting_review else "needs_submission"
-            ),
+            "submission_state": submission_state,
             "teacher_resolved": key in teacher_completed_homework_keys,
             "submission_media_locked": media_locked,
             "retake_count": 0,

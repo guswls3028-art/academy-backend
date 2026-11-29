@@ -216,6 +216,12 @@ class ClinicLink(TimestampModel):
         MANUAL_REQUEST = "MANUAL_REQUEST", "수동(학생/학부모 요청)"
         TEACHER_RECOMMEND = "TEACHER_RECOMMEND", "강사 추천"
 
+    HOMEWORK_PLAN_KIND = "HOMEWORK_PLAN"
+
+    @property
+    def is_homework_plan(self):
+        return self.source_type == "homework" and isinstance(self.meta, dict) and self.meta.get("kind") == self.HOMEWORK_PLAN_KIND
+
     class ResolutionType(models.TextChoices):
         EXAM_PASS = "EXAM_PASS", "시험 통과"
         HOMEWORK_PASS = "HOMEWORK_PASS", "과제 통과"

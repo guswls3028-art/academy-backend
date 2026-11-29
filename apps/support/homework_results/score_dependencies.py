@@ -118,9 +118,6 @@ def sync_homework_clinic_link(
     score: float | None,
     max_score: float | None,
 ) -> None:
-    from django.db import IntegrityError as DjangoIntegrityError
-    from django.db.models import Max
-
     from apps.domains.enrollment.models import Enrollment
     from apps.domains.progress.models import ClinicLink
     from apps.domains.progress.services.clinic_resolution_service import (
@@ -154,16 +151,22 @@ def sync_homework_clinic_link(
     ):
         return
 
-    latest_link = (
-        ClinicLink.objects.filter(
-            enrollment_id=enrollment_id,
-            session=session,
-            source_type="homework",
-            source_id=homework_id,
-        )
-        .order_by("-cycle_no", "-id")
-        .first()
+    source = dict(
+        tenant_id=tenant_id,
+        enrollment_id=enrollment_id,
+        session=session,
+        source_type="homework",
+        source_id=homework_id,
     )
+    source_links = ClinicLink.objects.filter(**source)
+    latest_link = source_links.order_by("-cycle_no", "-id").first()
+    if latest_link and not latest_link.resolved_at and latest_link.is_homework_plan and not latest_link.is_auto:
+        # A staff plan becomes a failed assessment only after an actual grading decision.
+        latest_link.is_auto = True
+        latest_link.reason = ClinicLink.Reason.AUTO_FAILED
+        latest_link.meta = {"kind": "HOMEWORK_FAILED", "homework_id": homework_id, "score": score, "max_score": max_score}
+        latest_link.save(update_fields=["is_auto", "reason", "meta", "updated_at"])
+        return
     if (
         latest_link
         and latest_link.resolved_at
@@ -175,44 +178,27 @@ def sync_homework_clinic_link(
         # resolution service가 이 링크를 다시 연다.
         return
 
-    existing_unresolved = ClinicLink.objects.filter(
-        enrollment_id=enrollment_id,
-        session=session,
-        source_type="homework",
-        source_id=homework_id,
-        resolved_at__isnull=True,
-    ).exists()
-    if existing_unresolved:
+    if latest_link and (
+        latest_link.resolved_at is None or source_links.filter(resolved_at__isnull=True).exists()
+    ):
         return
 
-    max_cycle = (
-        ClinicLink.objects
-        .filter(
-            enrollment_id=enrollment_id,
-            session=session,
-            source_type="homework",
-            source_id=homework_id,
-        )
-        .aggregate(Max("cycle_no"))["cycle_no__max"]
-        or 0
-    )
-    try:
-        ClinicLink.objects.create(
-            enrollment_id=enrollment_id,
-            session=session,
-            source_type="homework",
-            source_id=homework_id,
-            reason=ClinicLink.Reason.AUTO_FAILED,
-            is_auto=True,
-            approved=False,
-            cycle_no=max(max_cycle + 1, 1),
-            tenant_id=tenant_id,
-            meta={
+    # Both writers use the cycle from the same read that checked its state.
+    # get_or_create retries a conflicting insert outside its savepoint and
+    # accepts only the intended still-open link.
+    ClinicLink.objects.get_or_create(
+        **source,
+        cycle_no=latest_link.cycle_no + 1 if latest_link else 1,
+        resolved_at=None,
+        defaults={
+            "reason": ClinicLink.Reason.AUTO_FAILED,
+            "is_auto": True,
+            "approved": False,
+            "meta": {
                 "kind": "HOMEWORK_FAILED",
                 "homework_id": homework_id,
                 "score": score,
                 "max_score": max_score,
             },
-        )
-    except DjangoIntegrityError:
-        pass
+        },
+    )
