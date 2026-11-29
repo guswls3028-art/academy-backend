@@ -1837,6 +1837,9 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
     def setUp(self):
         self.data = self.setup_api_tenant("student_clinic_api", student_count=1)
         self.tenant = self.data["tenant"]
+        session = self.data["clinic_session"]
+        session.date = timezone.localdate() + datetime.timedelta(days=1)
+        session.save(update_fields=["date"])
         self.student = self.data["students"][0]
         self.student.user.tenant = self.tenant
         self.student.user.save(update_fields=["tenant"])
@@ -2118,6 +2121,97 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             student.save(update_fields=["parent", "updated_at"])
         return user
 
+    def test_passcard_history_follows_common_and_assigned_section_lessons(self):
+        from django.apps import apps
+
+        lecture = self.data["lecture"]
+        enrollment = self.data["enrollments"][0]
+        common = self.data["lec_session"]
+        section_model = apps.get_model("lectures", "Section")
+        sections = [section_model.objects.create(
+            tenant=self.tenant, lecture=lecture, label=label, day_of_week=2, start_time="14:00",
+        ) for label in ("A", "B")]
+        own = LectureSession.objects.create(lecture=lecture, section=sections[0], order=1, title="A반 실험")
+        other = LectureSession.objects.create(lecture=lecture, section=sections[1], order=1, title="B반 실험")
+        parent = self._make_idcard_parent([self.student])
+
+        def check_sessions(expected):
+            for actor, selection in ((self.student.user, {}), (parent, {"HTTP_X_STUDENT_ID": str(self.student.pk)})):
+                self.client.force_authenticate(user=actor)
+                response = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant), **selection)
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual({row["session_id"] for row in response.data["histories"]}, expected)
+
+        check_sessions({common.pk})
+        assignment = apps.get_model("lectures", "SectionAssignment").objects.create(
+            tenant=self.tenant, enrollment=enrollment, class_section=sections[0],
+        )
+        check_sessions({common.pk, own.pk})
+        apps.get_model("enrollment", "SessionEnrollment").objects.create(
+            tenant=self.tenant, enrollment=enrollment, session=other,
+        )
+        check_sessions({common.pk, own.pk, other.pk})
+        assignment.delete()
+        check_sessions({common.pk, other.pk})
+
+    def test_passcard_lesson_labels_survive_supplement_before_regular_lesson(self):
+        lecture = self.data["lecture"]
+        extra = LectureSession.objects.create(
+            lecture=lecture, session_type="SUPPLEMENT", order=2, title="중간 보강",
+        )
+        regular = LectureSession.objects.create(
+            lecture=lecture, session_type="REGULAR", regular_order=2, order=3, title="3차시",
+        )
+        link = self._make_live_exam_clinic_link(self.data["enrollments"][0], regular)
+        response = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant))
+        self.assertEqual(response.status_code, 200, response.data)
+        history = {row["session_id"]: row for row in response.data["histories"]}
+        self.assertEqual(history[extra.pk]["session_display_label"], "중간 보강")
+        self.assertEqual(history[regular.pk]["session_display_label"], "2차시")
+        target = next(row for row in response.data["current_targets"] if row["clinic_link_id"] == link.pk)
+        self.assertEqual(target["session_display_label"], "2차시")
+        self.assertEqual(target["session_order"], 3)
+
+    def test_booking_owner_skips_a_more_recent_link_whose_assessment_was_removed(self):
+        current = self.data["enrollments"][0]
+        self._make_live_exam_clinic_link(current, self.data["lec_session"])
+        lecture = self.make_lecture(self.tenant, title="다음 강좌")
+        enrollment = self.make_enrollment(self.tenant, self.student, lecture)
+        lesson = self.make_lecture_session(lecture)
+        removed = self._make_live_exam_clinic_link(enrollment, lesson)
+        Exam.objects.filter(pk=removed.source_id).update(is_active=False)
+        slot = self.make_clinic_session(self.tenant, date=timezone.localdate() + datetime.timedelta(days=2))
+        response = self.client.post("/api/v1/clinic/participants/", {"session": slot.pk},
+                                    format="json", **self._headers(self.tenant))
+        self.assertEqual(response.status_code, 201, response.data)
+        saved = SessionParticipant.objects.get(pk=response.data["id"])
+        self.assertEqual(saved.enrollment_id, current.pk)
+        self.assertEqual(saved.clinic_reason, "exam")
+
+    def test_reschedule_keeps_recorded_reason_and_uses_new_course_when_reassigned(self):
+        enrollment = self.data["enrollments"][0]
+        other = self.make_lecture(self.tenant, title="다른 수강 강좌")
+        other_enrollment = self.make_enrollment(self.tenant, self.student, other)
+        self._make_live_exam_clinic_link(other_enrollment, self.make_lecture_session(other))
+        original = SessionParticipant.objects.create(
+            tenant=self.tenant, student=self.student, session=self.data["clinic_session"],
+            enrollment=enrollment, status="no_show", clinic_reason="homework",
+        )
+        self.client.force_authenticate(user=self.data["admin_user"])
+        booking = original
+        for days, owner, reason in ((2, enrollment, "homework"), (3, other_enrollment, "exam")):
+            slot = self.make_clinic_session(self.tenant, date=timezone.localdate() + datetime.timedelta(days=days))
+            slot.target_lectures.add(owner.lecture)
+            response = self.client.post(
+                f"/api/v1/clinic/participants/{booking.pk}/change-booking/", {"new_session_id": slot.pk},
+                format="json", **self._headers(self.tenant),
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            booking = SessionParticipant.objects.get(pk=response.data["id"])
+            self.assertEqual((booking.enrollment_id, booking.clinic_reason), (owner.pk, reason))
+        original.refresh_from_db()
+        self.assertEqual((original.status, original.clinic_reason), ("no_show", "homework"))
+
     def test_idcard_without_enrollment_never_issues_a_pass_for_either_role(self):
         student = self.make_student(self.tenant, "idcard_without_enrollment")
         student.user.tenant = self.tenant
@@ -2223,7 +2317,7 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             {row["clinic_link_id"]: row["can_submit_homework_files"] for row in reopened["current_targets"]},
             {links[0].id: False, links[1].id: True},
         )
-        next_clinic = self.make_clinic_session(self.tenant, date=timezone.localdate() + datetime.timedelta(days=1))
+        next_clinic = self.data["clinic_session"]
         self.make_participant(
             self.tenant, next_clinic, self.student,
             enrollment=enrollment, status="booked",
@@ -2546,7 +2640,7 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         )
         attended.checked_out_at = timezone.now() - datetime.timedelta(days=11)
         attended.save(update_fields=["checked_out_at", "updated_at"])
-        before_exam = self.make_clinic_session(self.tenant, date=today + datetime.timedelta(days=1))
+        before_exam = self.data["clinic_session"]
         booked = self.make_participant(
             self.tenant, before_exam, self.student, enrollment=enrollment,
             status=SessionParticipant.Status.BOOKED,
@@ -2599,6 +2693,39 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(state["current_booking"]["date"], assessment_session.date.isoformat())
         self.assertEqual(state["current_booking"]["start_time"], "01:00:00")
         self.assertFalse(highlighted)
+
+    def test_assigned_class_day_sets_the_same_booking_cutoff_for_child_parent_and_staff(self):
+        from apps.domains.enrollment.models import SessionEnrollment
+        from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
+        from apps.support.clinic.session_dependencies import clinic_highlight_map_for_enrollments
+
+        enrollment = self.data["enrollments"][0]
+        assessment = self.data["lec_session"]
+        today = timezone.localdate()
+        assessment.date = today
+        assessment.save(update_fields=["date"])
+        self._make_live_exam_clinic_link(enrollment, assessment)
+        roster = SessionEnrollment.objects.create(tenant=self.tenant, session=assessment, enrollment=enrollment)
+        assigned = SessionSchedule.objects.create(session=assessment, date=today + datetime.timedelta(days=3))
+        SessionScheduleMembership.objects.create(session_enrollment=roster, schedule=assigned)
+        booking = self.make_participant(
+            self.tenant, self.make_clinic_session(self.tenant, date=today + datetime.timedelta(days=2)),
+            self.student, enrollment=enrollment,
+        )
+        parent = self._make_idcard_parent([self.student])
+        for confirmed in (False, True):
+            if confirmed:
+                assigned.date = today + datetime.timedelta(days=1)
+                assigned.save(update_fields=["date"])
+            for actor, extra in ((self.student.user, {}), (parent, {"HTTP_X_STUDENT_ID": str(self.student.pk)})):
+                self.client.force_authenticate(actor)
+                card = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant), **extra)
+                self.assertEqual(card.status_code, 200, card.data)
+                self.assertEqual(card.data["passcard_state"], "BOOKING_CONFIRMED" if confirmed else "CLINIC_REQUIRED")
+                self.assertEqual([r["participant_id"] for r in card.data["valid_bookings"]], [booking.pk] if confirmed else [])
+            self.assertEqual(clinic_highlight_map_for_enrollments(
+                tenant=self.tenant, enrollment_ids={enrollment.pk},
+            )[enrollment.pk], not confirmed)
 
     @timezone.override("Asia/Seoul")
     def test_undated_assessment_uses_local_requirement_date_not_utc_date(self):
@@ -2950,7 +3077,11 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         # An unresolved item from today's actual class always takes priority.
         moved_schedule = SessionSchedule.objects.create(session=old_session, date=today)
         SessionScheduleMembership.objects.create(schedule=moved_schedule, session_enrollment=old_membership)
-        self.assertFalse(read_card())
+        moved = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant))
+        self.assertEqual(moved.status_code, 200, moved.data)
+        self.assertFalse(moved.data["today_assessments_passed"])
+        self.assertEqual(moved.data["passcard_state"], "CLINIC_REQUIRED")
+        self.assertEqual(moved.data["valid_bookings"], [])
 
     def test_idcard_passed_student_still_sees_active_reservation(self):
         today = timezone.localdate()

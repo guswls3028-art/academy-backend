@@ -139,43 +139,50 @@ def ordered_sessions_by_enrollment(
     *,
     tenant: Any,
     enrollments: list[Any],
+    current_target_pairs: set[tuple[int, int]],
 ) -> dict[int, list[Any]]:
     if not enrollments:
         return {}
 
+    from apps.domains.enrollment.models import SessionEnrollment
     from apps.domains.lectures.models import SectionAssignment
     from apps.domains.lectures.models import Session as LectureSession
 
     enrollment_ids = [int(enrollment.id) for enrollment in enrollments]
     lecture_ids = {int(enrollment.lecture_id) for enrollment in enrollments}
-    section_by_enrollment = dict(
-        SectionAssignment.objects.filter(
-            tenant=tenant,
-            enrollment_id__in=enrollment_ids,
-        ).values_list("enrollment_id", "class_section_id")
-    )
     sessions_by_lecture: dict[int, list[Any]] = {}
+    sectional_sessions = set()
     for session in (
         LectureSession.objects.filter(
             lecture_id__in=lecture_ids,
             lecture__tenant=tenant,
         )
         .select_related("lecture")
-        .order_by("lecture_id", "order")
+        .order_by("lecture_id", "order", "id")
     ):
         sessions_by_lecture.setdefault(int(session.lecture_id), []).append(session)
+        if session.section_id:
+            sectional_sessions.add(session.pk)
+
+    if not sectional_sessions:
+        return {row.pk: sessions_by_lecture.get(row.lecture_id, []) for row in enrollments}
+
+    section_by_enrollment = dict(SectionAssignment.objects.filter(
+        tenant=tenant, enrollment_id__in=enrollment_ids,
+    ).values_list("enrollment_id", "class_section_id"))
+    assigned_pairs = set(SessionEnrollment.objects.filter(
+        tenant=tenant, enrollment_id__in=enrollment_ids, session_id__in=sectional_sessions,
+    ).values_list("enrollment_id", "session_id")) | current_target_pairs
 
     result: dict[int, list[Any]] = {}
     for enrollment in enrollments:
         sessions = sessions_by_lecture.get(int(enrollment.lecture_id), [])
         section_id = section_by_enrollment.get(int(enrollment.id))
-        if section_id:
-            sessions = [
-                session
-                for session in sessions
-                if int(session.section_id or 0) == int(section_id)
-            ]
-        result[int(enrollment.id)] = sessions
+        result[enrollment.pk] = [
+            session for session in sessions
+            if session.section_id is None or session.section_id == section_id
+            or (enrollment.pk, session.pk) in assigned_pairs
+        ]
     return result
 
 
@@ -187,7 +194,10 @@ def unresolved_auto_clinic_links(
     if not enrollment_ids:
         return []
 
+    from django.db.models import OuterRef
+
     from apps.domains.progress.models import ClinicLink
+    from apps.support.lectures.schedule_queries import student_schedule_annotations
 
     clinic_links = (
         ClinicLink.objects.filter(
@@ -197,6 +207,10 @@ def unresolved_auto_clinic_links(
             resolved_at__isnull=True,
             session__lecture__tenant=tenant,
         )
+        .annotate(assessment_date=student_schedule_annotations(
+            tenant=tenant, student=OuterRef("enrollment__student_id"),
+            session_ref="session_id", date_ref="session__date",
+        )["effective_date"])
         .select_related("session__lecture")
         .order_by("-created_at", "-id")
     )
