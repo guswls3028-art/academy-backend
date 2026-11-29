@@ -436,6 +436,23 @@ class LearningTodoEligibilityPostgresTests(TransactionTestCase):
         self.assertEqual(self.client.put(endpoint, plan, format="json", **self.headers).status_code, 409)
         self.assertFalse(HomeworkScore.objects.exists())
 
+    def test_clinic_can_confirm_explicit_missing_assignment_with_partial_class_attendance(self):
+        self.session.date = timezone.localdate() - timedelta(days=1)
+        self.session.save()
+        enrollment = self.enrollments["PRESENT"]
+        self.attendances["PRESENT"].delete()
+        homework = Homework.objects.create(tenant=self.tenant, session=self.session, title="Paper review")
+        assignment = HomeworkAssignment.objects.create(tenant=self.tenant, session=self.session, homework=homework, enrollment=enrollment)
+        HomeworkScore.objects.create(session=self.session, homework=homework, enrollment=enrollment, meta={"status": "NOT_SUBMITTED"})
+        url = f"/api/v1/results/admin/sessions/{self.session.pk}/score-correction/"
+        payload = {"enrollment_id": enrollment.pk, "source_type": "homework", "source_id": homework.pk,
+                   "completed": True, "note": "현장 제출 확인"}
+        grid = self.client.patch(url, payload, format="json", **self.headers)
+        self.assertEqual(grid.status_code, 400, grid.data)
+        confirmed = self.client.patch(url, {**payload, "homework_assignment_id": assignment.pk}, format="json", **self.headers)
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertTrue(confirmed.data["teacher_resolved"])
+
     def test_due_homework_respects_attendance_date_and_explicit_onsite_reviews(self):
         from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
         from apps.support.homework.clinic_assignments import outstanding_homework_assignments

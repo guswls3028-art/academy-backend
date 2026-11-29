@@ -1216,7 +1216,13 @@ class SessionScoreCorrectionView(APIView):
             lecture__tenant=tenant,
         )
         enrollment_id = int(payload["enrollment_id"])
-        if enrollment_id not in set(
+        source_type = str(payload["source_type"])
+        assignment_id = payload.get("homework_assignment_id")
+        if assignment_id is not None and (source_type != "homework" or not completed):
+            raise ValidationError({"homework_assignment_id": "과제 제출 확인 완료에만 배정 정보를 사용할 수 있습니다."})
+        # Grid corrections use its attendance-first roster. Clinic decisions use the
+        # exact outstanding assignment, validated again under its lock below.
+        if assignment_id is None and enrollment_id not in set(
             session_score_enrollment_ids(tenant=tenant, session=session)
         ):
             raise ValidationError(
@@ -1231,10 +1237,6 @@ class SessionScoreCorrectionView(APIView):
                 {"enrollment_id": "실제 결석 차시의 학습 판정은 변경할 수 없습니다."}
             )
 
-        source_type = str(payload["source_type"])
-        assignment_id = payload.get("homework_assignment_id")
-        if assignment_id is not None and (source_type != "homework" or not completed):
-            raise ValidationError({"homework_assignment_id": "과제 제출 확인 완료에만 배정 정보를 사용할 수 있습니다."})
         source_id = int(payload["source_id"])
         source_updated_at = None
         source_fingerprint = None
