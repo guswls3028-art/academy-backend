@@ -249,17 +249,16 @@ def _clinic_session_reminder_receipts(*, tenant_id: int, session_id: int):
         tenant_id=int(tenant_id),
         trigger="clinic_reminder",
         origin_id=origin_id,
-    ).values_list("payload", "created_at")
+    ).values_list("payload", "created_at", "clinic_reminder_guard")
     receipts = {}
-    for payload, issued_at in payloads:
+    for payload, issued_at, guard in payloads:
         if not isinstance(payload, dict):
             continue
         try:
             student_id = int(payload.get("target_id"))
         except (TypeError, ValueError):
             continue
-        domain = str(payload.get("domain_object_id") or "")
-        receipts.setdefault(student_id, []).append((domain if domain.startswith("clinic_reminder_booking:") else None, issued_at))
+        receipts.setdefault(student_id, []).append(((guard or {}).get("booking"), issued_at))
     return receipts
 
 

@@ -324,13 +324,13 @@ class ClinicReminderServiceTest(TestCase):
 
         self.assertEqual(outbox.payload["source_use_case"], "clinic.booking_reminder")
         with patch("django.utils.timezone.now", return_value=due_at):
-            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload))
+            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload, guard=outbox.clinic_reminder_guard))
         with patch("django.utils.timezone.now", return_value=due_at + timedelta(minutes=30)):
-            self.assertFalse(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload))
+            self.assertFalse(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload, guard=outbox.clinic_reminder_guard))
             # A staff attendance prompt remains eligible while the student is expected in the room.
             manual = {**outbox.payload, "source_use_case": "clinic.reminder"}
-            manual.pop("clinic_reminder_until")
-            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=manual))
+            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=manual,
+                                                      guard={"booking": outbox.clinic_reminder_guard["booking"]}))
         self.assertEqual(outbox.payload["message_mode"], "alimtalk")
         self.assertEqual(
             outbox.payload["template_id"],
@@ -389,11 +389,20 @@ class ClinicReminderServiceTest(TestCase):
             self.assertEqual(sent["sent"], 2)
             rows = list(ScheduledNotification.objects.filter(tenant=self.tenant, trigger="clinic_reminder"))
             self.assertEqual(len(rows), 2)
-            self.assertTrue(all(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload) for r in rows))
+            from inspect import signature
+            from apps.domains.messaging.services.queue_service import enqueue_alimtalk
+
+            for row in rows:
+                # During a rolling deployment the preceding dispatcher accepts these same provider arguments.
+                arguments = {key: val for key, val in row.payload.items() if key != "recipient_fingerprint"}
+                signature(enqueue_alimtalk).bind(**arguments, trusted_business_tenant_id=self.tenant.pk)
+                self.assertEqual(row.payload["domain_object_id"], row.origin_id)
+                self.assertEqual(set(row.clinic_reminder_guard), {"booking", "until"})
+            self.assertTrue(all(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload, guard=r.clinic_reminder_guard) for r in rows))
             again = send_due_clinic_reminders(now=tick, window_minutes=5, tenant_id=self.tenant.pk)
             self.assertEqual(again["sent"], 0)
         with patch("django.utils.timezone.now", return_value=start + timedelta(minutes=5)):
-            self.assertFalse(any(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload) for r in rows))
+            self.assertFalse(any(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload, guard=r.clinic_reminder_guard) for r in rows))
 
     def _at(self, hour, minute=0):
         return timezone.make_aware(datetime(2026, 5, 15, hour, minute))

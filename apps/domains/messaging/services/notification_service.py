@@ -303,17 +303,13 @@ def send_event_notification(
     if trigger == "clinic_reservation_created" and (context or {}).get("_booking_teacher_id"):
         payload["clinic_teacher_reference_id"] = context["_booking_teacher_id"]
     if trigger == "clinic_reminder" and (context or {}).get("_clinic_reminder_booking"):
-        # Keep the existing occurrence/business key and origin compatible with queued old binaries.
+        booking = context["_clinic_reminder_booking"]
+        guard = {"booking": booking}
         if context.get("_clinic_reminder_until"):
-            payload["clinic_reminder_until"] = context["_clinic_reminder_until"]
-        if domain_object_id.startswith("clinic_booking:"):
-            # Older workers also validate this exact origin before a timed reminder.
-            payload["clinic_reminder_booking"] = context["_clinic_reminder_booking"]
-        else:
-            payload["origin_id"] = domain_object_id
-            payload["domain_object_id"] = context["_clinic_reminder_booking"]
-            if context.get("_clinic_reminder_reissue"):
-                payload["occurrence_key"] = f"{stable_occurrence}:{payload['domain_object_id']}"
+            guard["until"] = context["_clinic_reminder_until"]
+        payload["_clinic_reminder_guard"] = guard
+        if context.get("_clinic_reminder_reissue"):
+            payload["occurrence_key"] = f"{stable_occurrence}:{booking}"
 
     if send_at is not None:
         try:

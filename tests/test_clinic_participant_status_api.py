@@ -54,7 +54,7 @@ class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin)
                 self.assertEqual(self.client.post(single, key, format="json", **headers).status_code, 200)
             self.assertEqual(rows.count(), 1)
             original = rows.get()
-            delivery = {**original.payload, "origin_id": original.origin_id}
+            delivery = {**original.payload, "business_idempotency_key": original.business_idempotency_key}
             _assert_clinic_reminder_delivery_active(delivery, business_tenant_id=self.tenant.pk)
         with patch("django.utils.timezone.now", return_value=cutoff):
             self.assertEqual(self.client.post(single, key, format="json", **headers).status_code, 409)
@@ -78,7 +78,7 @@ class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin)
             valid = rows.exclude(pk=original.pk).get()
             self.assertEqual(valid.payload["target_id"], second.pk)
             self.assertIn("01:00", valid.payload["text"])
-            group_delivery = {**valid.payload, "origin_id": valid.origin_id}
+            group_delivery = {**valid.payload, "business_idempotency_key": valid.business_idempotency_key}
             observer = {**group_delivery, "target_type": "messaging_observer", "target_id": "user:7", "origin_id": f"outbox:{valid.pk}"}
             for message in (group_delivery, observer):
                 _assert_clinic_reminder_delivery_active(message, business_tenant_id=self.tenant.pk)
@@ -161,7 +161,11 @@ class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin)
         def current(row, *, legacy=False):
             body = {**row.payload, "business_idempotency_key": row.business_idempotency_key}
             if legacy:
-                body["domain_object_id"] = row.origin_id
+                rows.filter(pk=row.pk).update(clinic_reminder_guard=None)
+                try:
+                    return clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=body)
+                finally:
+                    rows.filter(pk=row.pk).update(clinic_reminder_guard=row.clinic_reminder_guard)
             return clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=body)
 
         accepted(single, {"request_id": str(uuid4())})
@@ -211,13 +215,16 @@ class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin)
             self.assertEqual(change.status_code, 200, change.data)
             last = change.data["id"]
         self.assertNotEqual(booked.pk, last)
-        for domain in (original.payload["domain_object_id"], original.origin_id):
-            payload = {**original.payload, "domain_object_id": domain, "business_idempotency_key": original.business_idempotency_key}
+        for guard in (original.clinic_reminder_guard, None):
+            ScheduledNotification.objects.filter(pk=original.pk).update(clinic_reminder_guard=guard)
+            payload = {**original.payload, "business_idempotency_key": original.business_idempotency_key}
             self.assertFalse(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=payload))
         again = self.client.post(group, {}, format="json", **headers)
         self.assertEqual((again.status_code, again.data["sent"]), (200, 1))
         fresh = ScheduledNotification.objects.exclude(pk=original.pk).get(tenant=self.tenant, trigger="clinic_reminder")
-        self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=fresh.payload))
+        self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload={
+            **fresh.payload, "business_idempotency_key": fresh.business_idempotency_key,
+        }))
 
     def test_repeat_without_any_eligible_tick_rejects_before_the_immediate_receipt(self):
         from apps.domains.messaging.models import ScheduledNotification

@@ -83,6 +83,7 @@ def _create_scheduled_notification_unlocked(
     dispatch_key = uuid4()
     durable_payload = dict(payload)
     grade_homework_review = durable_payload.pop(OUTBOX_GUARD_KEY, None)
+    clinic_reminder_guard = durable_payload.pop("_clinic_reminder_guard", None)
     if grade_homework_review is not None:
         durable_payload["domain_object_id"] = OUTBOX_REFERENCE_PREFIX + dispatch_key.hex
     durable_payload["occurrence_key"] = (
@@ -122,6 +123,7 @@ def _create_scheduled_notification_unlocked(
         send_at=send_at,
         payload=durable_payload,
         grade_homework_review=grade_homework_review,
+        clinic_reminder_guard=clinic_reminder_guard,
         dispatch_key=dispatch_key,
         business_idempotency_key=business_key,
         recipient_fingerprint=recipient_fingerprint,
@@ -745,6 +747,7 @@ def _clinic_participant_reminder_is_stale(notification) -> bool:
     return not clinic_reminder_is_current(
         tenant_id=notification.tenant_id, payload=payload if isinstance(payload, dict) else {},
         origin_id=notification.origin_id, issued_at=getattr(notification, "created_at", None),
+        guard=getattr(notification, "clinic_reminder_guard", None),
     )
 
 
