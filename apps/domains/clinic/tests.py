@@ -2396,7 +2396,7 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         self.assertEqual([row["participant_id"] for row in refreshed.data["valid_bookings"]], [booked.id, pending.id])
 
     def test_same_day_participant_range_expires_for_student_and_staff_at_its_own_end(self):
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
+        from apps.support.clinic.session_dependencies import clinic_highlight_map_for_enrollments
 
         today = timezone.localdate()
         enrollment = self.data["enrollments"][0]
@@ -2424,7 +2424,7 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
                     confirmed = visible and status == "booked"
                     self.assertEqual(card.data["can_leave"], confirmed)
                     self.assertEqual(card.data["passcard_state"], "BOOKING_CONFIRMED" if confirmed else "CLINIC_REQUIRED")
-                    highlights = compute_clinic_highlight_map(tenant=self.tenant, enrollment_ids={enrollment.pk})
+                    highlights = clinic_highlight_map_for_enrollments(tenant=self.tenant, enrollment_ids={enrollment.pk})
                     self.assertEqual(highlights[enrollment.pk], not confirmed)
             booking.refresh_from_db()
             self.assertEqual(booking.status, status)
