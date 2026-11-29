@@ -10,6 +10,7 @@ from .booking_cutoff import booking_cutoff_at, cutoff_settings
 from .contracts import clinic_notification_teachers, teacher_mobile
 from .services.lifecycle import booking_availability_for_session
 from .time_ranges import (
+    manual_reminder_until,
     participant_booking_window,
     session_window,
     ends_after_next_day_midnight_values,
@@ -314,6 +315,12 @@ class ClinicSessionParticipantSerializer(serializers.ModelSerializer):
     # ✅ 파생 노출
     session_duration_minutes = serializers.SerializerMethodField()
     session_end_time = serializers.SerializerMethodField()
+    manual_reminder_until = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_manual_reminder_until(self, obj):
+        until = manual_reminder_until(obj)
+        return until.isoformat() if until else None
 
     # ✅ 학생 SSOT 표시용: 강의 딱지 + 클리닉 하이라이트 + 아바타
     lecture_title = serializers.SerializerMethodField()

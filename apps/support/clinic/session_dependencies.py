@@ -237,11 +237,11 @@ def storage_presigned_get_url(r2_key: str, *, expires_in: int = 3600) -> str:
 
 
 def send_clinic_session_reminder(*, session_id: int):
-    return send_clinic_reminder_for_students(session_id=session_id)
+    return send_clinic_reminder_for_students(session_id=session_id, manual=True)
 
 
-def _dispatched_clinic_reminder_student_ids(*, tenant_id: int, session_id: int) -> set[int]:
-    """Return students already represented by the durable automatic outbox."""
+def _clinic_session_reminder_receipts(*, tenant_id: int, session_id: int):
+    """Group existing original outboxes by student for both scheduled and staff requests."""
     from apps.domains.messaging.models import ScheduledNotification
 
     origin_id = f"clinic_session:{int(session_id)}:reminder"
@@ -249,16 +249,22 @@ def _dispatched_clinic_reminder_student_ids(*, tenant_id: int, session_id: int) 
         tenant_id=int(tenant_id),
         trigger="clinic_reminder",
         origin_id=origin_id,
-    ).values_list("payload", flat=True)
-    student_ids: set[int] = set()
-    for payload in payloads:
+    ).values_list("payload", "created_at")
+    receipts = {}
+    for payload, issued_at in payloads:
         if not isinstance(payload, dict):
             continue
         try:
-            student_ids.add(int(payload.get("target_id")))
+            student_id = int(payload.get("target_id"))
         except (TypeError, ValueError):
             continue
-    return student_ids
+        domain = str(payload.get("domain_object_id") or "")
+        receipts.setdefault(student_id, []).append((domain if domain.startswith("clinic_reminder_booking:") else None, issued_at))
+    return receipts
+
+
+def _dispatched_clinic_reminder_student_ids(*, tenant_id: int, session_id: int) -> set[int]:
+    return set(_clinic_session_reminder_receipts(tenant_id=tenant_id, session_id=session_id))
 
 
 def _clinic_reminder_context(*, session, domain_object_id: str, source_use_case: str, actor_id=None) -> dict:
@@ -365,7 +371,7 @@ def send_clinic_reminder_for_participant(
 
     from apps.domains.clinic.services.lifecycle import build_clinic_reminder_send_times
     from apps.domains.clinic.models import SessionParticipant
-    from apps.domains.clinic.time_ranges import booking_window
+    from apps.domains.clinic.time_ranges import booking_window, manual_reminder_booking, manual_reminder_until
     from apps.domains.messaging.models import ScheduledNotification
     from apps.domains.messaging.services.notification_service import send_event_notification
 
@@ -390,10 +396,14 @@ def send_clinic_reminder_for_participant(
         participant.status != SessionParticipant.Status.BOOKED
         or participant.checked_in_at is not None
         or participant.checked_out_at is not None
+        or participant.completed_at is not None
     ):
         return {"status": "invalid_status", "sent": 0, "skipped": 1}
 
     current = timezone.localtime(now or timezone.now())
+    until = manual_reminder_until(participant)
+    if until is None or current >= until:
+        return {"status": "booking_closed", "sent": 0, "skipped": 1, "detail": "종료된 시간대는 재촉할 수 없습니다."}
     targets = _clinic_recipient_targets(send_to)
     plan_key = request_id.hex if request_id else f"{current.strftime('%Y%m%d%H%M%S%f')}:{uuid4().hex}"
     repeat_times = []
@@ -405,6 +415,10 @@ def send_clinic_reminder_for_participant(
             interval_minutes=repeat_interval_minutes,
             repeat_until=repeat_until,
         )
+        repeat_times = [scheduled for scheduled in repeat_times if scheduled < until]
+        if not repeat_times:
+            return {"status": "invalid_schedule", "sent": 0, "scheduled": 0, "skipped": len(targets),
+                    "detail": "예약 종료 전에 반복 발송할 수 없습니다. 1회 발송을 선택해 주세요."}
 
     booking_start = None
     if participant.booking_start_time and participant.booking_end_time:
@@ -419,6 +433,7 @@ def send_clinic_reminder_for_participant(
             session=participant.session, domain_object_id=origin,
             source_use_case=use_case, actor_id=actor_id,
         )
+        context["_clinic_reminder_booking"] = manual_reminder_booking(participant)
         if booking_start is not None:
             context["날짜"] = booking_start.date().isoformat()
             context["시간"] = booking_start.strftime("%H:%M")
@@ -486,14 +501,18 @@ def send_clinic_reminder_for_participant(
     return result
 
 
-def send_clinic_reminder_for_students(*, session_id: int):
+def send_clinic_reminder_for_students(*, session_id: int, now=None, manual=False):
     """
     Send the clinic reminder Alimtalk for booked participants in one session.
 
     Clinic owns the session/participant selection. Messaging only owns the
     notification dispatch path.
     """
-    from apps.domains.clinic.models import Session as ClinicSession, SessionParticipant
+    from django.utils import timezone
+
+    from apps.domains.clinic.contracts import clinic_reminder_bookings
+    from apps.domains.clinic.models import Session as ClinicSession
+    from apps.domains.clinic.time_ranges import manual_reminder_booking, manual_reminder_until, participant_booking_window, reminder_matches_booking, session_window
     from apps.domains.messaging.services.notification_service import send_event_notification
 
     session = (
@@ -505,15 +524,10 @@ def send_clinic_reminder_for_students(*, session_id: int):
     if not session:
         return {"status": "not_found", "message": "클리닉 세션을 찾을 수 없습니다."}
 
-    participants = (
-        SessionParticipant.objects
-        .select_related("student")
-        .filter(
-            tenant_id=session.tenant_id,
-            session_id=session.id,
-            status=SessionParticipant.Status.BOOKED,
-        )
-    )
+    current = timezone.localtime(now or timezone.now())
+    if current >= timezone.make_aware(session_window(session)[1], timezone.get_default_timezone()):
+        return {"status": "booking_closed", "sent": 0, "attempted": 0, "skipped": 0, "detail": "종료된 시간대는 재촉할 수 없습니다."}
+    participants = clinic_reminder_bookings(session.tenant_id).filter(session_id=session.id).select_related("student", "session")
 
     context = _clinic_reminder_context(
         session=session,
@@ -521,27 +535,34 @@ def send_clinic_reminder_for_students(*, session_id: int):
         source_use_case="clinic.reminder",
     )
 
-    dispatched_student_ids = _dispatched_clinic_reminder_student_ids(
+    receipts = _clinic_session_reminder_receipts(
         tenant_id=session.tenant_id,
         session_id=session.id,
     )
     attempted = 0
     sent = 0
     deduplicated = 0
+    expired = 0
     for participant in participants:
         student = participant.student
-        if not student:
+        until = manual_reminder_until(participant)
+        if until is None or current >= until:
+            expired += 1
             continue
-        if int(student.id) in dispatched_student_ids:
+        prior = receipts.get(student.id, [])
+        if prior and (not manual or any(reminder_matches_booking(participant, evidence=value, issued_at=issued)
+                                        for value, issued in prior)):
             deduplicated += 1
             continue
         attempted += 1
+        start, _ = participant_booking_window(participant)
         if send_event_notification(
             tenant=session.tenant,
             trigger="clinic_reminder",
             student=student,
             send_to="student",
-            context=context,
+            context={**context, "날짜": start.date().isoformat(), "시간": start.strftime("%H:%M"),
+                     "_clinic_reminder_booking": manual_reminder_booking(participant), "_clinic_reminder_reissue": bool(prior)},
         ):
             sent += 1
 
@@ -549,7 +570,7 @@ def send_clinic_reminder_for_students(*, session_id: int):
         "status": "ok",
         "attempted": attempted,
         "sent": sent,
-        "skipped": max(0, attempted - sent),
+        "skipped": expired + attempted - sent,
         "deduplicated": deduplicated,
     }
 
@@ -741,7 +762,7 @@ def send_due_clinic_reminders(
                 )
                 continue
 
-            result = send_clinic_reminder_for_students(session_id=session.id)
+            result = send_clinic_reminder_for_students(session_id=session.id, now=current)
             attempted = int(result.get("attempted") or 0)
             if attempted:
                 stats["sessions_due"] += 1

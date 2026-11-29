@@ -545,9 +545,13 @@ class ClinicOperationsWorkflowAPITest(APITestCase, ClinicAPITestMixin):
         return_value=True,
     )
     def test_repeat_service_sends_now_and_persists_each_selected_target(self, send_event):
+        session = self.data["clinic_session"]
+        session.date = datetime.date(2026, 8, 23)
+        session.start_time = datetime.time(20)
+        session.save(update_fields=["date", "start_time"])
         participant = self.make_participant(
             self.tenant,
-            self.data["clinic_session"],
+            session,
             self.student,
             status="booked",
         )

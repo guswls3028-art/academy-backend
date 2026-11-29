@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
+import json
 
 
 def session_window(session) -> tuple[datetime.datetime, datetime.datetime]:
@@ -74,6 +76,44 @@ def participant_booking_window(participant) -> tuple[datetime.datetime, datetime
             end_time=participant.booking_end_time,
         )
     return session_window(session)
+
+
+def manual_reminder_until(participant) -> datetime.datetime | None:
+    """Last boundary for a reminder tied to a real clinic slot, in the academy's timezone."""
+    from django.utils import timezone
+
+    if participant.session_id is None:
+        return None
+    opening, closing = session_window(participant.session)
+    if participant.booking_start_time is not None and participant.booking_end_time is not None:
+        start, end = participant_booking_window(participant)
+        closing = min(closing, end)
+        if start < opening or start >= closing:
+            return None
+    return timezone.make_aware(closing, timezone.get_default_timezone())
+
+
+def manual_reminder_booking(participant):
+    """Identify the reservation and schedule represented by a reminder at admission."""
+    start, end = participant_booking_window(participant)
+    changed_at = participant.status_changed_at
+    session = participant.session
+    evidence = (
+        start.isoformat(), end.isoformat(), *(value.isoformat() for value in session_window(session)),
+        session.title, session.location, changed_at.isoformat() if changed_at else "",
+    )
+    digest = hashlib.sha256(json.dumps(evidence, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return f"clinic_reminder_booking:{participant.pk}:{digest}"
+
+
+def reminder_matches_booking(participant, *, evidence, issued_at):
+    if evidence:
+        return evidence == manual_reminder_booking(participant)
+    # An old queued message did not record its personal window or presentation.
+    return bool(
+        issued_at and participant.created_at <= issued_at and participant.session.updated_at <= issued_at
+        and (participant.status_changed_at is None or participant.status_changed_at <= issued_at)
+    )
 
 
 def ranges_overlap(

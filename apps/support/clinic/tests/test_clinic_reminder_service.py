@@ -73,7 +73,7 @@ class ClinicReminderServiceTest(TestCase):
             status=SessionParticipant.Status.CANCELLED,
         )
 
-        result = send_clinic_reminder_for_students(session_id=self.session.id)
+        result = send_clinic_reminder_for_students(session_id=self.session.id, now=self._at(18))
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["attempted"], 1)
@@ -259,7 +259,7 @@ class ClinicReminderServiceTest(TestCase):
         self.assertEqual(result["sessions_due"], 1)
         self.assertEqual(result["attempted"], 1)
         self.assertEqual(result["sent"], 1)
-        mock_send.assert_called_once_with(session_id=due_session.id)
+        mock_send.assert_called_once_with(session_id=due_session.id, now=now)
 
     @patch("apps.domains.messaging.policy.get_owner_tenant_id")
     @patch("apps.domains.messaging.policy.is_messaging_disabled", return_value=False)
@@ -480,6 +480,7 @@ class ClinicReminderServiceTest(TestCase):
             "participant_id": participant.id,
             "send_to": "both",
             "request_id": uuid4(),
+            "now": self._at(20),
         }
         first = send_clinic_reminder_for_participant(**args)
         self.assertEqual(first, {"status": "ok", "sent": 1, "skipped": 1, "retryable": True})
@@ -501,6 +502,23 @@ class ClinicReminderServiceTest(TestCase):
         result = send_clinic_reminder_for_participant(**{**args, "request_id": uuid4()})
         self.assertEqual(result["status"], "invalid_status")
         self.assertEqual(outboxes.count(), 2)
+
+    @patch("apps.domains.messaging.services.notification_service.send_event_notification", return_value=True)
+    def test_repeats_stop_before_the_earlier_of_personal_or_session_end(self, send):
+        participant = self._range_booking(start=time(19), end=time(20, 30))
+        for closing in (time(20, 30), time(20, 20)):
+            with self.subTest(closing=closing):
+                # A staff schedule adjustment can shorten a previously accepted reservation.
+                self.session.duration_minutes = (closing.hour - 17) * 60 + closing.minute
+                self.session.save(update_fields=["duration_minutes"])
+                result = send_clinic_reminder_for_participant(
+                    tenant_id=self.tenant.pk, participant_id=participant.pk, now=self._at(20),
+                    repeat_interval_minutes=10, repeat_until=self._at(21),
+                )
+                self.assertEqual(result["sent"], 1)
+                expected = [self._at(20, minute) for minute in (10, 20) if minute < closing.minute]
+                self.assertEqual([call.kwargs["send_at"] for call in send.call_args_list if "send_at" in call.kwargs], expected)
+                send.reset_mock()
 
     def test_range_pending_dispatch_rechecks_cancellation_time_and_tenant(self):
         from apps.domains.messaging.scheduled import _clinic_participant_reminder_is_stale

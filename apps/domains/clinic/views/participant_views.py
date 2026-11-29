@@ -562,6 +562,7 @@ class ParticipantViewSet(
         parameters=[OpenApiParameter("id", OpenApiTypes.INT, OpenApiParameter.PATH)],
         responses={
             200: ClinicReminderResponseSerializer,
+            400: ClinicReminderResponseSerializer,
             404: ClinicReminderResponseSerializer,
             409: ClinicReminderResponseSerializer,
             503: ClinicReminderResponseSerializer,
@@ -622,7 +623,9 @@ class ParticipantViewSet(
         result = send_clinic_reminder_for_participant(**reminder_kwargs)
         if result.get("status") == "not_found":
             return Response(result, status=status.HTTP_404_NOT_FOUND)
-        if result.get("status") == "invalid_status":
+        if result.get("status") == "invalid_schedule":
+            return Response(result, status=status.HTTP_400_BAD_REQUEST)
+        if result.get("status") in ("invalid_status", "booking_closed"):
             return Response(result, status=status.HTTP_409_CONFLICT)
         if not result.get("sent") and not result.get("scheduled"):
             recipient = {"student": "학생", "parent": "학부모", "both": "수신자"}[send_to]

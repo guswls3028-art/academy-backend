@@ -1,4 +1,7 @@
+from datetime import datetime, time, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.utils import timezone
 from rest_framework.test import APITestCase
@@ -15,6 +18,184 @@ class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin)
         self.student = self.data["students"][0]
         self.student.user.tenant = self.tenant
         self.student.user.save(update_fields=["tenant"])
+
+    def test_overnight_reminders_use_personal_end_at_intake_dispatch_and_delivery(self):
+        from apps.domains.clinic.models import SessionParticipant
+        from apps.domains.messaging.models import AutoSendConfig, MessageTemplate, ScheduledNotification
+        from apps.domains.messaging.scheduled import process_due_notifications
+        from apps.worker.messaging_worker.sqs_main import _assert_clinic_reminder_delivery_active, send_one_alimtalk
+
+        slot = self.data["clinic_session"]
+        day = timezone.localdate()
+        slot.date, slot.start_time, slot.duration_minutes, slot.booking_mode = day, time(23), 180, "time_range"
+        slot.save()
+        first, second = self.data["students"]
+        for student, start, end in ((first, time(23, 30), time(0, 30)), (second, time(1), time(2))):
+            student.phone = "01011112222"
+            student.save(update_fields=["phone"])
+            SessionParticipant.objects.create(tenant=self.tenant, session=slot, student=student,
+                                              status="booked", booking_start_time=start, booking_end_time=end)
+        booked = SessionParticipant.objects.get(session=slot, student=first)
+        orphan = SessionParticipant.objects.create(tenant=self.tenant, student=first, status="booked", requested_date=day)
+        template = MessageTemplate.objects.create(tenant=self.tenant, category="clinic", name="재촉", body="#{시간} 수업입니다.")
+        AutoSendConfig.objects.create(tenant=self.tenant, trigger="clinic_reminder", template=template, enabled=True)
+        self.client.force_authenticate(user=self.admin)
+        headers = self._headers(self.tenant)
+        group = f"/api/v1/clinic/sessions/{slot.pk}/send_reminder/"
+        single = f"/api/v1/clinic/participants/{booked.pk}/remind/"
+        cutoff = timezone.make_aware(datetime.combine(day + timedelta(days=1), time(0, 30)))
+        key = {"request_id": str(uuid4())}
+        rows = ScheduledNotification.objects.filter(tenant=self.tenant, trigger="clinic_reminder")
+        self.assertEqual(self.client.get(f"/api/v1/clinic/participants/{booked.pk}/", **headers).data["manual_reminder_until"], cutoff.isoformat())
+        self.assertIsNone(self.client.get(f"/api/v1/clinic/participants/{orphan.pk}/", **headers).data["manual_reminder_until"])
+        self.assertEqual(self.client.post(f"/api/v1/clinic/participants/{orphan.pk}/remind/", {}, format="json", **headers).status_code, 404)
+        with patch("django.utils.timezone.now", return_value=cutoff - timedelta(seconds=1)):
+            for _ in range(2):
+                self.assertEqual(self.client.post(single, key, format="json", **headers).status_code, 200)
+            self.assertEqual(rows.count(), 1)
+            original = rows.get()
+            delivery = {**original.payload, "origin_id": original.origin_id}
+            _assert_clinic_reminder_delivery_active(delivery, business_tenant_id=self.tenant.pk)
+        with patch("django.utils.timezone.now", return_value=cutoff):
+            self.assertEqual(self.client.post(single, key, format="json", **headers).status_code, 409)
+            with patch("apps.domains.messaging.services.enqueue_alimtalk") as queue:
+                process_due_notifications(batch_size=10)
+                queue.assert_not_called()
+            original.refresh_from_db()
+            self.assertEqual(original.status, "cancelled")
+            self.assertNotIn("to", original.payload)
+            def before_provider():
+                _assert_clinic_reminder_delivery_active(delivery, business_tenant_id=self.tenant.pk)
+                return True
+
+            with patch("apps.worker.messaging_worker.sqs_main._get_solapi_client") as provider:
+                failed = send_one_alimtalk(SimpleNamespace(), to="01011112222", sender="01022223333", pf_id="PF",
+                                          template_id="KA", replacements=[], before_provider_call=before_provider)
+                self.assertEqual((failed["provider_called"], failed["reason"]), (False, "clinic_booking_closed"))
+                provider.return_value.send.assert_not_called()
+            batch = self.client.post(group, {}, format="json", **headers)
+            self.assertEqual((batch.status_code, batch.data["sent"], batch.data["skipped"]), (200, 1, 1))
+            valid = rows.exclude(pk=original.pk).get()
+            self.assertEqual(valid.payload["target_id"], second.pk)
+            self.assertIn("01:00", valid.payload["text"])
+            group_delivery = {**valid.payload, "origin_id": valid.origin_id}
+            observer = {**group_delivery, "target_type": "messaging_observer", "target_id": "user:7", "origin_id": f"outbox:{valid.pk}"}
+            for message in (group_delivery, observer):
+                _assert_clinic_reminder_delivery_active(message, business_tenant_id=self.tenant.pk)
+        with patch("django.utils.timezone.now", return_value=cutoff + timedelta(minutes=90)):
+            self.assertEqual(self.client.post(group, {}, format="json", **headers).status_code, 409)
+            for message in (group_delivery, observer):
+                with self.assertRaisesRegex(ValueError, "clinic_booking_closed"):
+                    _assert_clinic_reminder_delivery_active(message, business_tenant_id=self.tenant.pk)
+        remaining = SessionParticipant.objects.get(session=slot, student=second)
+        with patch("django.utils.timezone.now", return_value=cutoff + timedelta(minutes=35)):
+            corrected = self.client.patch(f"/api/v1/clinic/participants/{remaining.pk}/set_status/",
+                                          {"status": "no_show"}, format="json", **headers)
+            self.assertEqual(corrected.status_code, 200)
+            for message in (group_delivery, observer):
+                with self.assertRaisesRegex(ValueError, "clinic_booking_closed"):
+                    _assert_clinic_reminder_delivery_active(message, business_tenant_id=self.tenant.pk)
+        booked.refresh_from_db()
+        self.assertEqual((booked.status, booked.checked_in_at, booked.completed_at), ("booked", None, None))
+
+    def _book_fixed_reminder(self):
+        from apps.domains.messaging.models import AutoSendConfig, MessageTemplate
+
+        slot = self.make_clinic_session(self.tenant, date=timezone.localdate() + timedelta(days=2), start_time=time(15))
+        self.student.phone = "01011112222"
+        self.student.save(update_fields=["phone"])
+        template = MessageTemplate.objects.create(tenant=self.tenant, category="clinic", name="재촉", body="#{날짜} #{시간} #{장소}")
+        AutoSendConfig.objects.create(tenant=self.tenant, trigger="clinic_reminder", template=template, enabled=True)
+        self.client.force_authenticate(user=self.admin)
+        return slot, self.make_participant(self.tenant, slot, self.student), self._headers(self.tenant)
+
+    def test_fixed_booking_updates_invalidate_prior_delivery_and_allow_new_staff_requests(self):
+        from apps.domains.messaging.models import ScheduledNotification
+        from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
+
+        slot, booked, headers = self._book_fixed_reminder()
+        group = f"/api/v1/clinic/sessions/{slot.pk}/send_reminder/"
+        single = f"/api/v1/clinic/participants/{booked.pk}/remind/"
+        rows = ScheduledNotification.objects.filter(tenant=self.tenant, trigger="clinic_reminder")
+        def accepted(path, body):
+            response = self.client.post(path, body, format="json", **headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+
+        def current(row, *, legacy=False):
+            body = {**row.payload, "business_idempotency_key": row.business_idempotency_key}
+            if legacy:
+                body["domain_object_id"] = row.origin_id
+            return clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=body)
+
+        accepted(single, {"request_id": str(uuid4())})
+        accepted(group, {})
+        old = list(rows)
+        self.assertEqual(len(old), 2)
+        for row in old:
+            self.assertTrue(current(row))
+            self.assertTrue(current(row, legacy=True))
+        new_day = slot.date + timedelta(days=1)
+        changed = self.client.patch(f"/api/v1/clinic/sessions/{slot.pk}/", {
+            "date": new_day.isoformat(), "start_time": "16:10", "location": "새 교실",
+        }, format="json", **headers)
+        self.assertEqual(changed.status_code, 200, changed.data)
+        for row in old:
+            self.assertFalse(current(row))
+            self.assertFalse(current(row, legacy=True))
+        self.assertEqual(accepted(group, {})["sent"], 1)
+        self.assertEqual(accepted(group, {})["deduplicated"], 1)
+        accepted(single, {"request_id": str(uuid4())})
+        fresh = list(rows.exclude(pk__in=[row.pk for row in old]))
+        self.assertEqual(len(fresh), 2)
+        for row in fresh:
+            self.assertTrue(current(row))
+            self.assertIn("16:10", row.payload["text"])
+            self.assertIn("새 교실", row.payload["text"])
+        self.assertEqual(len(set(rows.values_list("business_idempotency_key", flat=True))), 4)
+        # Changing only a displayed location also invalidates messages for the same participant and window.
+        moved = self.client.patch(f"/api/v1/clinic/sessions/{slot.pk}/", {"location": "다른 교실"}, format="json", **headers)
+        self.assertEqual(moved.status_code, 200)
+        self.assertFalse(any(current(row) for row in fresh))
+
+    def test_rebooking_a_session_does_not_reactivate_its_original_batch_receipt(self):
+        from apps.domains.messaging.models import ScheduledNotification
+        from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
+
+        slot, booked, headers = self._book_fixed_reminder()
+        other = self.make_clinic_session(self.tenant, date=slot.date + timedelta(days=2), start_time=time(17))
+        group = f"/api/v1/clinic/sessions/{slot.pk}/send_reminder/"
+        self.assertEqual(self.client.post(group, {}, format="json", **headers).status_code, 200)
+        original = ScheduledNotification.objects.get(tenant=self.tenant, trigger="clinic_reminder")
+        # Staff moves A to B and then back to A through the normal booking workflow.
+        last = booked.pk
+        for destination in (other, slot):
+            change = self.client.post(f"/api/v1/clinic/participants/{last}/change-booking/",
+                                      {"new_session_id": destination.pk}, format="json", **headers)
+            self.assertEqual(change.status_code, 200, change.data)
+            last = change.data["id"]
+        self.assertNotEqual(booked.pk, last)
+        for domain in (original.payload["domain_object_id"], original.origin_id):
+            payload = {**original.payload, "domain_object_id": domain, "business_idempotency_key": original.business_idempotency_key}
+            self.assertFalse(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=payload))
+        again = self.client.post(group, {}, format="json", **headers)
+        self.assertEqual((again.status_code, again.data["sent"]), (200, 1))
+        fresh = ScheduledNotification.objects.exclude(pk=original.pk).get(tenant=self.tenant, trigger="clinic_reminder")
+        self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=fresh.payload))
+
+    def test_repeat_without_any_eligible_tick_rejects_before_the_immediate_receipt(self):
+        from apps.domains.messaging.models import ScheduledNotification
+
+        slot, participant, headers = self._book_fixed_reminder()
+        before_close = timezone.make_aware(datetime.combine(slot.date, time(15, 55)))
+        with patch("django.utils.timezone.now", return_value=before_close):
+            response = self.client.post(f"/api/v1/clinic/participants/{participant.pk}/remind/", {
+                "mode": "repeat", "send_to": "both", "interval_minutes": 10,
+                "repeat_until": (before_close + timedelta(minutes=25)).isoformat(),
+            }, format="json", **headers)
+        self.assertEqual((response.status_code, response.data["status"]), (400, "invalid_schedule"))
+        self.assertIn("1회", response.data["detail"])
+        self.assertFalse(ScheduledNotification.objects.filter(tenant=self.tenant, trigger="clinic_reminder").exists())
 
     def test_staff_can_approve_pending_booking(self):
         self.client.force_authenticate(user=self.admin)

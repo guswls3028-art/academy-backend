@@ -34,13 +34,11 @@ def test_cancelled_range_booking_never_crosses_provider_boundary(active, client)
     assert _send_failure_disposition(result["reason"], provider_send_started=False) == "terminal"
 
 
-@patch("apps.domains.clinic.contracts.is_clinic_booking_reminder_active")
-def test_fixed_slot_reminder_keeps_existing_provider_contract(active):
-    _assert_clinic_reminder_delivery_active(
-        {"event_type": "clinic_reminder", "origin_id": "clinic_session:2:reminder"},
-        business_tenant_id=11,
-    )
-    active.assert_not_called()
+@patch("apps.domains.clinic.contracts.is_clinic_participant_reminder_active", return_value=True)
+def test_fixed_slot_reminder_rechecks_the_original_session_and_student(active):
+    payload = {"event_type": "clinic_reminder", "origin_id": "clinic_session:2:reminder", "target_type": "student", "target_id": 8}
+    _assert_clinic_reminder_delivery_active(payload, business_tenant_id=11)
+    active.assert_called_once_with(tenant_id=11, session_id=2, student_id=8, booking_evidence=None, issued_at=None)
 
 
 def test_ppurio_credential_failures_are_non_retryable() -> None:

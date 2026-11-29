@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.domains.clinic.models import SessionParticipant
-from apps.domains.clinic.time_ranges import participant_booking_window, session_window
+from apps.domains.clinic.time_ranges import manual_reminder_until, participant_booking_window, reminder_matches_booking, session_window
 from apps.shared.utils.student_contact import contact_phone
 
 
@@ -71,10 +71,8 @@ def participant_tenant_scope(*, tenant) -> Q:
     )
 
 
-def is_clinic_participant_reminder_active(*, participant_id: int, tenant_id: int) -> bool:
-    """Return whether a manual reminder still belongs to an active booking."""
-    return SessionParticipant.objects.filter(
-        id=participant_id,
+def clinic_reminder_bookings(tenant_id: int):
+    return SessionParticipant.objects.select_related("session").filter(
         tenant_id=tenant_id,
         status=SessionParticipant.Status.BOOKED,
         session__tenant_id=tenant_id,
@@ -82,7 +80,23 @@ def is_clinic_participant_reminder_active(*, participant_id: int, tenant_id: int
         student__deleted_at__isnull=True,
         checked_in_at__isnull=True,
         checked_out_at__isnull=True,
-    ).exists()
+        completed_at__isnull=True,
+    )
+
+
+def is_clinic_participant_reminder_active(*, tenant_id: int, participant_id: int | None = None,
+                                         session_id: int | None = None, student_id: int | None = None,
+                                         booking_evidence=None, issued_at=None) -> bool:
+    bookings = clinic_reminder_bookings(tenant_id)
+    if participant_id is not None:
+        bookings = bookings.filter(pk=participant_id)
+    elif session_id is not None and student_id is not None:
+        bookings = bookings.filter(session_id=session_id, student_id=student_id)
+    else:
+        return False
+    booking = bookings.first()
+    until = manual_reminder_until(booking) if booking else None
+    return bool(until and timezone.now() < until and reminder_matches_booking(booking, evidence=booking_evidence, issued_at=issued_at))
 
 
 def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=None) -> bool:
