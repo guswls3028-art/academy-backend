@@ -33,13 +33,15 @@ def student_booking_status(tenant, session, start_time, end_time):
     from .models import SessionParticipant
 
     auto_status = SessionParticipant.Status.BOOKED if tenant.clinic_auto_approve_booking else SessionParticipant.Status.PENDING
-    if tenant.clinic_booking_cutoff_mode == "none":
-        return auto_status, False
-    start, _ = (
+    start, end = (
         booking_window(session=session, start_time=start_time, end_time=end_time)
         if start_time is not None else session_window(session)
     )
     now = timezone.now()
+    if now >= timezone.make_aware(end, timezone.get_default_timezone()):
+        raise ValidationError({"booking_cutoff": "이미 종료된 시간대는 신청할 수 없습니다."})
+    if tenant.clinic_booking_cutoff_mode == "none":
+        return auto_status, False
     if now < booking_cutoff_at(tenant, start):
         return auto_status, False
     if now >= timezone.make_aware(start, timezone.get_default_timezone()):

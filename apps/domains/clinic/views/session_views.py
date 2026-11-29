@@ -1,8 +1,10 @@
 # PATH: apps/domains/clinic/views/session_views.py
 import logging
+from datetime import datetime, time, timedelta
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q, Exists, OuterRef, Prefetch
+from django.db.models import Count, DurationField, Exists, ExpressionWrapper, F, IntegerField, OuterRef, Prefetch, Q, Value
+from django.db.models.functions import Cast
 from django.http import Http404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -234,6 +236,16 @@ class SessionViewSet(viewsets.ModelViewSet):
                 ).distinct()
             else:
                 qs = qs.none()
+
+            if self.action == "list":
+                now = timezone.localtime().replace(tzinfo=None)
+                since_midnight = now - datetime.combine(now.date(), time.min)
+                elapsed = (Value(now.date()) - F("date")) + Value(since_midnight) - (F("start_time") - Value(time.min))
+                qs = qs.alias(
+                    student_slot_duration=ExpressionWrapper(
+                        Cast("duration_minutes", IntegerField()) * Value(timedelta(minutes=1)), output_field=DurationField(),
+                    ),
+                ).filter(Q(date__gt=now.date()) | Q(student_slot_duration__gt=elapsed))
 
         return qs
 

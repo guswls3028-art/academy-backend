@@ -26,6 +26,7 @@ class ClinicBookingCutoffTest(APITestCase, ClinicAPITestMixin):
         self.admin.phone = "01011112222"
         self.admin.save(update_fields=["phone"])
         self.tenant = data["tenant"]
+        self.lecture = data["lecture"]
         self.day = timezone.localdate() + datetime.timedelta(days=3)
         self.session = self.make_clinic_session(self.tenant, date=self.day, start_time=datetime.time(15))
         self.student, self.other_student = data["students"]
@@ -211,6 +212,77 @@ class ClinicBookingCutoffTest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(values["클리닉시간"], "01:00–02:00")
         self.assertEqual(values["선생님메모"], "상태는 예약 확정입니다. 필기구를 준비해 주세요.")
         self.assertEqual(booking_notice_body("필기구 지참", "pending"), "승인 대기\n필기구 지참")
+
+    def test_default_policy_lists_ongoing_session_and_rejects_ended_slot_at_close(self):
+        self.client.force_authenticate(self.student.user)
+        closing = timezone.make_aware(datetime.datetime.combine(self.day, datetime.time(16)))
+        url = "/api/v1/clinic/sessions/"
+
+        def listed():
+            response = self.client.get(url, {"date": str(self.day)}, **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            rows = response.data["results"] if isinstance(response.data, dict) else response.data
+            return {row["id"] for row in rows}
+
+        with patch("django.utils.timezone.now", return_value=closing - datetime.timedelta(seconds=1)):
+            self.assertIn(self.session.pk, listed())
+            self.assertEqual(self._reserve().status_code, 201)
+        self.client.force_authenticate(self.other_student.user)
+        with patch("django.utils.timezone.now", return_value=closing):
+            self.assertNotIn(self.session.pk, listed())
+            response = self.client.post("/api/v1/clinic/participants/bulk-create/",
+                                        {"session_ids": [self.session.pk]}, format="json", **self.headers)
+            self.assertEqual(response.status_code, 400, response.data)
+            self.assertFalse(SessionParticipant.objects.filter(student=self.other_student).exists())
+            self.client.force_authenticate(self.admin)
+            self.assertIn(self.session.pk, listed())
+            recorded = self.client.post("/api/v1/clinic/participants/", {
+                "session": self.session.pk, "student": self.other_student.pk,
+            }, format="json", **self.headers)
+            self.assertEqual(recorded.status_code, 201, recorded.data)
+
+    def test_default_policy_change_uses_own_range_end_in_open_overnight_session(self):
+        self.session.start_time = datetime.time(23)
+        self.session.duration_minutes = 180
+        self.session.booking_mode = "time_range"
+        self.session.save()
+        original = self.make_clinic_session(self.tenant, date=self.day + datetime.timedelta(days=2))
+        participant = self.make_participant(self.tenant, original, self.student, status="pending")
+        local_day = self.day + datetime.timedelta(days=1)
+        one = timezone.make_aware(datetime.datetime.combine(local_day, datetime.time(1)))
+        self.client.force_authenticate(self.student.user)
+        url = f"/api/v1/clinic/participants/{participant.pk}/change-booking/"
+        def listed():
+            response = self.client.get("/api/v1/clinic/sessions/", {"date": self.day.isoformat()}, **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            rows = response.data["results"] if isinstance(response.data, dict) else response.data
+            return {row["id"] for row in rows}
+
+        with patch("django.utils.timezone.now", return_value=one):
+            self.assertIn(self.session.pk, listed())
+            ended = self.client.post(url, {"new_session_id": self.session.pk, "booking_start_time": "00:00",
+                                         "booking_end_time": "01:00"}, format="json", **self.headers)
+            self.assertEqual(ended.status_code, 400, ended.data)
+            participant.refresh_from_db()
+            self.assertEqual((participant.status, participant.session_id), ("pending", original.pk))
+            changed = self.client.post(url, {"new_session_id": self.session.pk, "booking_start_time": "01:00",
+                                           "booking_end_time": "02:00"}, format="json", **self.headers)
+            self.assertEqual(changed.status_code, 200, changed.data)
+        with patch("django.utils.timezone.now", return_value=one + datetime.timedelta(hours=1)):
+            self.assertNotIn(self.session.pk, listed())
+
+    def test_unrestricted_slot_rechecks_last_course_closure_after_opening(self):
+        self.client.force_authenticate(self.student.user)
+        self.assertEqual(self.client.get(f"/api/v1/clinic/sessions/{self.session.pk}/", **self.headers).status_code, 200)
+        self.client.force_authenticate(self.admin)
+        closed = self.client.patch(f"/api/v1/lectures/lectures/{self.lecture.pk}/",
+                                   {"is_active": False}, format="json", **self.headers)
+        self.assertEqual(closed.status_code, 200, closed.data)
+        self.client.force_authenticate(self.student.user)
+        response = self.client.post("/api/v1/clinic/participants/bulk-create/",
+                                    {"session_ids": [self.session.pk]}, format="json", **self.headers)
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertFalse(SessionParticipant.objects.filter(student=self.student).exists())
 
     def test_change_to_closed_session_preserves_original_until_late_request_is_enabled(self):
         self._settings(booking_cutoff_mode="before_start", booking_cutoff_minutes=60, auto_approve_booking=True)

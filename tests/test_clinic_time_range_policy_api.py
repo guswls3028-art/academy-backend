@@ -192,6 +192,7 @@ class ClinicTimeRangePolicyAPITest(APITestCase, ClinicAPITestMixin):
         fourth.user.tenant = self.tenant
         fourth.user.save(update_fields=["tenant"])
         TenantMembership.ensure_active(tenant=self.tenant, user=fourth.user, role="student")
+        self.make_enrollment(self.tenant, fourth, self.data["lecture"])
         rejected = self._book(fourth, start="10:30", end="11:30")
 
         self.assertEqual(rejected.status_code, 409, rejected.data)

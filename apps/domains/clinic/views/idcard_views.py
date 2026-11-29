@@ -229,6 +229,7 @@ class StudentClinicIdcardView(APIView):
         sessions_by_enrollment = ordered_sessions_by_enrollment(
             tenant=tenant,
             enrollments=enrollments,
+            current_target_pairs=unresolved_pairs,
         )
 
         histories = []
@@ -256,6 +257,7 @@ class StudentClinicIdcardView(APIView):
                     "session_id": int(sess.id),
                     "session_order": sess.order,
                     "session_title": sess.title or "",
+                    "session_display_label": sess.display_label,
                     "passed": not clinic_required,
                     "clinic_required": clinic_required,
                 })
@@ -284,6 +286,7 @@ class StudentClinicIdcardView(APIView):
                 "session_id": int(sess.id),
                 "session_order": sess.order,
                 "session_title": sess.title or "",
+                "session_display_label": sess.display_label,
                 "source_type": getattr(link, "source_type", None),
                 "source_id": getattr(link, "source_id", None),
                 "source_title": source.get("source_title"),
