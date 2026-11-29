@@ -54,7 +54,7 @@ def _participant_schedule(participant):
     )
 
 
-def _valid_booking_projection(*, tenant, student, local_date, required_date=None):
+def _valid_booking_projection(*, tenant, student, local_now, required_date=None):
     """Project pending/confirmed bookings that still affect the passcard."""
     participants = list(
         SessionParticipant.objects.filter(
@@ -62,7 +62,7 @@ def _valid_booking_projection(*, tenant, student, local_date, required_date=None
             student=student,
         )
         .filter(participant_tenant_scope(tenant=tenant))
-        .filter(passcard_visible_booking_q(local_date=local_date))
+        .filter(passcard_visible_booking_q(local_date=local_now.date()))
         .select_related("session")
         .order_by("id")
     )
@@ -77,7 +77,7 @@ def _valid_booking_projection(*, tenant, student, local_date, required_date=None
             SessionParticipant.Status.PENDING,
             SessionParticipant.Status.BOOKED,
         ):
-            is_valid = passcard_booking_is_scheduled(participant=participant, local_date=local_date)
+            is_valid = passcard_booking_is_scheduled(participant=participant, local_now=local_now)
         else:
             # Existing work may remain in progress after midnight, but cannot
             # cover an assessment newer than this clinic's scheduled date.
@@ -214,7 +214,7 @@ class StudentClinicIdcardView(APIView):
         valid_bookings = _valid_booking_projection(
             tenant=tenant,
             student=student,
-            local_date=local_now.date(),
+            local_now=local_now,
             required_date=passcard_required_booking_date(clinic_links),
         )
 

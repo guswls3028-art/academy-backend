@@ -616,8 +616,13 @@ both roles, repeated reads, child selection and recovery with unresolved evidenc
 preserved; active students keep the existing PASS/FAIL/booking contract.
 The response also returns
 the separate `passcard_state` (`PASSED`, `CLINIC_REQUIRED`, or
-`BOOKING_CONFIRMED`). A future-or-today `booked` reservation yields
-`BOOKING_CONFIRMED` without resolving any `ClinicLink`. After check-in, `attended`
+`BOOKING_CONFIRMED`). A `booked` reservation yields `BOOKING_CONFIRMED` until
+the end of the student's reserved time range or, for a fixed slot, the end of the
+session. At the exact closing time, even on the same day, the next fresh passcard
+and staff highlight exclude that reservation. The same cutoff removes expired
+`pending` requests. Sessionless requests have no recorded end time and remain
+eligible through the requested local date, including legacy rows without a start time. Checking the time does
+not change a reservation, its attendance history or any `ClinicLink`. After check-in, `attended`
 keeps that state across local-date changes until `completed_at` is recorded, but only
 for assessments on or before the clinic's scheduled date. Every confirming or visible
 booking must be on or after the latest live unresolved assessment session date across
@@ -643,7 +648,7 @@ inherit this projection.
 
 `name_highlight_clinic_target` is the administrative projection of the same
 student-level state, not an independent attendance flag. It is `true` only while
-the student's passcard is `CLINIC_REQUIRED`. A confirmed future/today booking or an
+the student's passcard is `CLINIC_REQUIRED`. A confirmed booking within its time limit or an
 incomplete `attended` clinic that meets the same assessment-date cutoff changes the
 passcard to `BOOKING_CONFIRMED` and removes
 the yellow name highlight from every unresolved enrollment for that student.

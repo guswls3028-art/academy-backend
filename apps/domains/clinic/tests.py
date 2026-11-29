@@ -301,8 +301,9 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
         from apps.domains.clinic.serializers import ClinicSessionParticipantSerializer
 
         # 승인 대기는 아직 대상자이므로 하이라이트 유지
+        upcoming = self.make_clinic_session(self.a["tenant"], date=timezone.localdate() + datetime.timedelta(days=1))
         p_a = self.make_participant(
-            self.a["tenant"], self.a["clinic_session"],
+            self.a["tenant"], upcoming,
             self.a["students"][0],
             enrollment=self.a["enrollments"][0],
             status="pending",
@@ -2175,8 +2176,9 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             {row["clinic_link_id"]: row["can_submit_homework_files"] for row in reopened["current_targets"]},
             {links[0].id: False, links[1].id: True},
         )
+        next_clinic = self.make_clinic_session(self.tenant, date=timezone.localdate() + datetime.timedelta(days=1))
         self.make_participant(
-            self.tenant, self.data["clinic_session"], self.student,
+            self.tenant, next_clinic, self.student,
             enrollment=enrollment, status="booked",
         )
         booked = assert_same_projection("BOOKING_CONFIRMED")
@@ -2354,9 +2356,12 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             enrollment=enrollment,
             status=SessionParticipant.Status.PENDING,
         )
+        today_session = self.data["clinic_session"]
+        today_session.date = today
+        today_session.save(update_fields=["date"])
         today_booked = self.make_participant(
             self.tenant,
-            self.data["clinic_session"],
+            today_session,
             self.student,
             enrollment=enrollment,
             status=SessionParticipant.Status.BOOKED,
@@ -2369,11 +2374,9 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             status=SessionParticipant.Status.BOOKED,
         )
 
-        resp = self.client.get(
-            "/api/v1/clinic/idcard/",
-            **self._headers(self.tenant),
-        )
-
+        before_closing = timezone.make_aware(datetime.datetime.combine(today, datetime.time(14, 59)))
+        with patch("django.utils.timezone.now", return_value=before_closing):
+            resp = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant))
         self.assertEqual(resp.status_code, 200, resp.data)
         self.assertEqual(resp.data["current_result"], "FAIL")
         self.assertEqual(resp.data["passcard_state"], "BOOKING_CONFIRMED")
@@ -2388,6 +2391,64 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             [booking["participant_id"] for booking in resp.data["valid_bookings"]],
             [today_booked.id, booked.id, pending.id],
         )
+        with patch("django.utils.timezone.now", return_value=before_closing + datetime.timedelta(minutes=1)):
+            refreshed = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant))
+        self.assertEqual(refreshed.data["current_booking"]["participant_id"], booked.id)
+        self.assertEqual([row["participant_id"] for row in refreshed.data["valid_bookings"]], [booked.id, pending.id])
+
+    def test_same_day_participant_range_expires_for_student_and_staff_at_its_own_end(self):
+        from apps.support.clinic.session_dependencies import clinic_highlight_map_for_enrollments
+
+        today = timezone.localdate()
+        enrollment = self.data["enrollments"][0]
+        self._make_live_exam_clinic_link(enrollment, self.data["lec_session"])
+        session = self.make_clinic_session(self.tenant, date=today, start_time=datetime.time(10))
+        session.duration_minutes = 240
+        session.booking_mode = "time_range"
+        session.save(update_fields=["duration_minutes", "booking_mode"])
+        booking = self.make_participant(self.tenant, session, self.student, enrollment=enrollment)
+        booking.booking_start_time, booking.booking_end_time = datetime.time(11), datetime.time(12)
+        booking.save(update_fields=["booking_start_time", "booking_end_time"])
+
+        for status in ("pending", "booked"):
+            booking.status = status
+            booking.save(update_fields=["status"])
+            for at, visible in ((datetime.time(11, 59), True), (datetime.time(12), False)):
+                now = timezone.make_aware(datetime.datetime.combine(today, at))
+                with self.subTest(status=status, at=at), patch("django.utils.timezone.now", return_value=now):
+                    card = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant))
+                    self.assertEqual(card.status_code, 200, card.data)
+                    self.assertEqual(
+                        [row["participant_id"] for row in card.data["valid_bookings"]],
+                        [booking.pk] if visible else [],
+                    )
+                    confirmed = visible and status == "booked"
+                    self.assertEqual(card.data["can_leave"], confirmed)
+                    self.assertEqual(card.data["passcard_state"], "BOOKING_CONFIRMED" if confirmed else "CLINIC_REQUIRED")
+                    highlights = clinic_highlight_map_for_enrollments(tenant=self.tenant, enrollment_ids={enrollment.pk})
+                    self.assertEqual(highlights[enrollment.pk], not confirmed)
+            booking.refresh_from_db()
+            self.assertEqual(booking.status, status)
+
+    def test_sessionless_reservation_remains_valid_through_its_requested_date(self):
+        enrollment = self.data["enrollments"][0]
+        self._make_live_exam_clinic_link(enrollment, self.data["lec_session"])
+        today = timezone.localdate()
+        booking = SessionParticipant.objects.create(
+            tenant=self.tenant, student=self.student, enrollment=enrollment, status="booked",
+            requested_date=today, requested_start_time=datetime.time(13),
+        )
+        late_today = timezone.make_aware(datetime.datetime.combine(today, datetime.time(23, 59)))
+        for start in (datetime.time(13), None):
+            booking.requested_start_time = start
+            booking.save(update_fields=["requested_start_time"])
+            for now, expected in ((late_today, booking.pk), (late_today + datetime.timedelta(minutes=1), None)):
+                with self.subTest(start=start, now=now), patch("django.utils.timezone.now", return_value=now):
+                    card = self.client.get("/api/v1/clinic/idcard/", **self._headers(self.tenant))
+                    self.assertEqual(card.status_code, 200, card.data)
+                    current = card.data["current_booking"]
+                    self.assertEqual(current["participant_id"] if current else None, expected)
+                    self.assertEqual(card.data["can_leave"], expected is not None)
 
     def test_idcard_pending_reservation_is_visible_but_does_not_allow_return(self):
         enrollment = self.data["enrollments"][0]

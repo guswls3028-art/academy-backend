@@ -474,7 +474,7 @@ class SessionScoresView(APIView):
                 is_auto=True,
                 resolved_at__isnull=True,
             )
-            .only("id", "enrollment_id", "session_id", "source_type", "source_id", "meta")
+            .only("id", "enrollment_id", "session_id", "source_type", "source_id", "meta", "is_auto")
             .order_by("id")
         )
         live_clinic_links = filter_live_source_links(clinic_links, tenant=tenant)
