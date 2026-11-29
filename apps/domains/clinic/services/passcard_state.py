@@ -15,9 +15,9 @@ from apps.domains.clinic.time_ranges import participant_booking_window
 
 
 def passcard_required_booking_date(clinic_links: Iterable[Any]):
-    """The latest live assessment date, never the date an old clinic was booked."""
+    """The latest assigned class date, using the local link date for undated work."""
     dates = [
-        link.session.date or timezone.localtime(link.created_at).date()
+        getattr(link, "assessment_date", link.session.date) or timezone.localtime(link.created_at).date()
         for link in clinic_links
     ]
     return max(dates, default=None)
