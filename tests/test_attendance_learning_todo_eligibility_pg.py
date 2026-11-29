@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import timedelta, time
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -362,6 +363,130 @@ class LearningTodoEligibilityPostgresTests(TransactionTestCase):
                 self.assertEqual(saved.status_code, 200, saved.data)
                 self.assertTrue(model.objects.filter(pk=past.pk, enrollment=withdrawn).exists())
                 self.assertTrue(model.objects.filter(session=self.session, enrollment_id=online, **scope).exists())
+
+    def test_video_homework_reloads_across_student_grades_staff_plan_and_completion(self):
+        from apps.domains.clinic.models import Session as ClinicSession, SessionParticipant
+
+        today = timezone.localdate()
+        self.session.date = today - timedelta(days=1)
+        self.session.save()
+        homework = Homework.objects.create(tenant=self.tenant, session=self.session, title="Review homework")
+        enrollment = self.enrollments["ABSENT"]
+        response = self._patch_attendance("ONLINE")
+        self.assertEqual(response.status_code, 200, response.data)
+        assignment = HomeworkAssignment.objects.get(homework=homework, enrollment=enrollment)
+        SessionProgress.objects.filter(session=self.session, enrollment=enrollment).update(completed=True)
+
+        def clinic_rows():
+            response = self.client.get("/api/v1/results/admin/clinic-targets/", **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            return [row for row in response.data if row["source_type"] == "homework" and row["enrollment_id"] == enrollment.pk]
+
+        def student_row():
+            student_client = APIClient()
+            student_client.force_authenticate(enrollment.student.user)
+            response = student_client.get("/api/v1/student/grades/?scope=rows", **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            return next(row for row in response.data["homeworks"] if row["homework_id"] == homework.pk)
+
+        def grade_block():
+            response = self._session_scores()
+            self.assertEqual(response.status_code, 200, response.data)
+            student = next(row for row in response.data["rows"] if row["enrollment_id"] == enrollment.pk)
+            if student["homeworks"][0]["block"].get("submission_state"):
+                self.assertTrue(student["progress_completed"])
+                self.assertFalse(student["assessment_progress_completed"])
+            return student["homeworks"][0]["block"]
+
+        self.assertEqual(clinic_rows()[0]["homework_assignment_id"], assignment.pk)
+        self.assertEqual(clinic_rows()[0]["submission_state"], "needs_submission")
+        self.assertIsNone(clinic_rows()[0]["clinic_link_id"])
+        self.assertEqual(student_row()["submission_state"], "needs_submission")
+        self.assertEqual(grade_block()["submission_state"], "needs_submission")
+        self.assertFalse(ClinicLink.objects.filter(source_type="homework").exists())
+        self.assertFalse(HomeworkScore.objects.exists())
+
+        Submission.objects.create(tenant=self.tenant, enrollment=enrollment, user=enrollment.student.user,
+                                  target_type="homework", target_id=homework.pk, source="online", status="submitted")
+        self.assertEqual(student_row()["submission_state"], "awaiting_review")
+        self.assertEqual(clinic_rows()[0]["submission_state"], "awaiting_review")
+        self.assertEqual(grade_block()["submission_state"], "awaiting_review")
+        booking = ClinicSession.objects.create(tenant=self.tenant, date=today, start_time=time(18), location="A", max_participants=8)
+        participant = SessionParticipant.objects.create(tenant=self.tenant, session=booking, enrollment=enrollment,
+                                                        student=enrollment.student, status="booked")
+        endpoint = f"/api/v1/clinic/participants/{participant.pk}/planned-clinic-links/"
+        plan = {"planned_clinic_link_ids": [], "homework_assignment_id": assignment.pk}
+        for _ in range(2):
+            response = self.client.put(endpoint, plan, format="json", **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["planned_clinic_link_ids"], [clinic_rows()[0]["clinic_link_id"]])
+        self.assertEqual(ClinicLink.objects.filter(source_type="homework").count(), 1)
+        self.assertFalse(ClinicLink.objects.get(source_type="homework").is_auto)
+        correction_url = f"/api/v1/results/admin/sessions/{self.session.pk}/score-correction/"
+        confirm = {"enrollment_id": enrollment.pk, "source_type": "homework", "source_id": homework.pk,
+                   "homework_assignment_id": assignment.pk, "completed": True, "note": "제출물 현장 확인"}
+        stale = {**confirm, "homework_assignment_id": assignment.pk + 1}
+        self.assertEqual(self.client.patch(correction_url, stale, format="json", **self.headers).status_code, 409)
+        for _ in range(2):
+            response = self.client.patch(correction_url, confirm, format="json", **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(clinic_rows(), [])
+        self.assertTrue(grade_block()["teacher_resolved"])
+        self.assertEqual(student_row()["submission_state"], "reviewed")
+        self.assertEqual(self.client.put(endpoint, plan, format="json", **self.headers).status_code, 409)
+        self.assertFalse(HomeworkScore.objects.exists())
+
+    def test_clinic_can_confirm_explicit_missing_assignment_with_partial_class_attendance(self):
+        self.session.date = timezone.localdate() - timedelta(days=1)
+        self.session.save()
+        enrollment = self.enrollments["PRESENT"]
+        self.attendances["PRESENT"].delete()
+        homework = Homework.objects.create(tenant=self.tenant, session=self.session, title="Paper review")
+        assignment = HomeworkAssignment.objects.create(tenant=self.tenant, session=self.session, homework=homework, enrollment=enrollment)
+        HomeworkScore.objects.create(session=self.session, homework=homework, enrollment=enrollment, meta={"status": "NOT_SUBMITTED"})
+        url = f"/api/v1/results/admin/sessions/{self.session.pk}/score-correction/"
+        payload = {"enrollment_id": enrollment.pk, "source_type": "homework", "source_id": homework.pk,
+                   "completed": True, "note": "현장 제출 확인"}
+        grid = self.client.patch(url, payload, format="json", **self.headers)
+        self.assertEqual(grid.status_code, 400, grid.data)
+        confirmed = self.client.patch(url, {**payload, "homework_assignment_id": assignment.pk}, format="json", **self.headers)
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertTrue(confirmed.data["teacher_resolved"])
+
+    def test_due_homework_respects_attendance_date_and_explicit_onsite_reviews(self):
+        from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
+        from apps.support.homework.clinic_assignments import outstanding_homework_assignments
+
+        def due_students():
+            rows = outstanding_homework_assignments(tenant=self.tenant)
+            return {row.enrollment_id for row in rows}
+
+        homework = Homework.objects.create(tenant=self.tenant, session=self.session, title="Practice")
+        for enrollment in self.enrollments.values():
+            HomeworkAssignment.objects.create(tenant=self.tenant, session=self.session, homework=homework, enrollment=enrollment)
+        self.session.date = timezone.localdate() + timedelta(days=1)
+        self.session.save()
+        self.assertEqual(due_students(), set())
+        self.session.date -= timedelta(days=2)
+        self.session.save()
+        self.assertEqual(due_students(), {self.enrollments["ONLINE"].pk})
+        onsite = HomeworkScore.objects.create(
+            session=self.session, homework=homework, enrollment=self.enrollments["PRESENT"], meta={"status": "NOT_SUBMITTED"},
+        )
+        self.assertEqual(due_students(), {onsite.enrollment_id, self.enrollments["ONLINE"].pk})
+        self.assertEqual(outstanding_homework_assignments(tenant=self.other_tenant), [])
+        split = SessionSchedule.objects.create(session=self.session, label="B", date=timezone.localdate() + timedelta(days=1))
+        enrollment = self.enrollments["ONLINE"]
+        SessionScheduleMembership.objects.create(
+            schedule=split, session_enrollment=SessionEnrollment.objects.get(session=self.session, enrollment=enrollment),
+        )
+        self.assertEqual(due_students(), set())
+        split.date = self.session.date
+        split.save()
+        self.assertEqual(due_students(), {enrollment.pk})
+        homework.meta = {"removed_from_session_at": timezone.now().isoformat()}
+        homework.save()
+        self.assertEqual(due_students(), set())
 
     def test_absent_to_online_restores_existing_todos_once_and_projection_reloads(self):
         absent = self.enrollments["ABSENT"]

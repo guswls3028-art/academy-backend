@@ -52,6 +52,8 @@ class AdminClinicTargetSerializer(serializers.Serializer):
     exam_score = serializers.FloatField(allow_null=True)
     cutline_score = serializers.FloatField(allow_null=True)
     homework_score = serializers.FloatField(required=False, allow_null=True)
+    homework_assignment_id = serializers.IntegerField(required=False)
+    submission_state = serializers.ChoiceField(choices=["needs_submission", "awaiting_review"], required=False)
     homework_cutline = serializers.FloatField(required=False, allow_null=True)
     homework_cutline_mode = serializers.ChoiceField(
         choices=["PERCENT", "COUNT"],

@@ -109,6 +109,7 @@ class ClinicNotificationRetryResponseSerializer(serializers.Serializer):
 
 
 class ClinicPlanReplaceSerializer(serializers.Serializer):
+    homework_assignment_id = serializers.IntegerField(min_value=1, required=False)
     planned_clinic_link_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
         allow_empty=True,
@@ -549,6 +550,7 @@ class ParticipantViewSet(
             tenant=getattr(request, "tenant", None),
             participant_id=self.get_object().pk,
             clinic_link_ids=payload.validated_data["planned_clinic_link_ids"],
+            homework_assignment_id=payload.validated_data.get("homework_assignment_id"),
             actor=request.user,
         )
         out = ClinicSessionParticipantSerializer(

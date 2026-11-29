@@ -326,6 +326,31 @@ def locked_clinic_links_for_participant_plan(*, clinic_link_ids):
     )
 
 
+def clinic_link_for_homework_plan(*, tenant, student_id, assignment_id):
+    """Materialize a source link only when staff select an outstanding assignment."""
+    from apps.domains.homework.models import HomeworkAssignment
+    from apps.domains.progress.models import ClinicLink
+    from apps.support.homework.clinic_assignments import outstanding_homework_assignments
+
+    locked = HomeworkAssignment.objects.select_for_update(of=("self",)).filter(
+        tenant=tenant, pk=assignment_id, enrollment__student_id=student_id,
+    ).first()
+    if locked is None:
+        return None
+    rows = outstanding_homework_assignments(tenant=tenant, assignment_id=assignment_id)
+    if not rows:
+        return None
+    assignment = rows[0]
+    if assignment.open_clinic_link_id:
+        return assignment.open_clinic_link_id
+    link = ClinicLink.objects.create(
+        tenant=tenant, enrollment_id=assignment.enrollment_id, session_id=assignment.session_id,
+        source_type="homework", source_id=assignment.homework_id, cycle_no=1, is_auto=False,
+        reason=ClinicLink.Reason.TEACHER_RECOMMEND, meta={"kind": ClinicLink.HOMEWORK_PLAN_KIND},
+    )
+    return link.pk
+
+
 def _clinic_recipient_targets(send_to: str) -> tuple[str, ...]:
     if send_to == "both":
         return ("parent", "student")

@@ -33,6 +33,7 @@ from apps.support.clinic.session_dependencies import (
     clinic_reasons_for_unresolved_auto_links,
     enrollments_for_clinic_tenant,
     locked_clinic_links_for_participant_plan,
+    clinic_link_for_homework_plan,
     preferred_active_enrollment_id_for_student_session,
     send_clinic_event_notification,
     student_has_current_required_clinic_target,
@@ -256,7 +257,7 @@ def _plan_link_is_valid_for_participant(*, participant, clinic_link, target_lect
             SessionParticipant.Status.REJECTED,
         }
         and clinic_link.tenant_id == participant.tenant_id
-        and clinic_link.is_auto
+        and (clinic_link.is_auto or clinic_link.is_homework_plan)
         and clinic_link.resolved_at is None
         and enrollment.tenant_id == participant.tenant_id
         and enrollment.student_id == participant.student_id
@@ -307,6 +308,7 @@ def replace_participant_clinic_plan(
     participant_id: int,
     clinic_link_ids,
     actor,
+    homework_assignment_id=None,
 ) -> SessionParticipant:
     """Replace the exact participant-scoped plan while retaining removal history."""
     try:
@@ -339,6 +341,13 @@ def replace_participant_clinic_plan(
         int(lecture.id) for lecture in participant.session.target_lectures.all()
     }
 
+    if homework_assignment_id is not None:
+        link_id = clinic_link_for_homework_plan(
+            tenant=tenant, student_id=participant.student_id, assignment_id=homework_assignment_id,
+        )
+        if not link_id:
+            raise Conflict("과제 배정 또는 검사 상태가 변경되었습니다. 목록을 다시 확인해 주세요.")
+        normalized_ids = sorted(set(normalized_ids) | {link_id})
     links = locked_clinic_links_for_participant_plan(
         clinic_link_ids=normalized_ids,
     )

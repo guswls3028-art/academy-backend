@@ -79,6 +79,7 @@ from apps.support.results.assessment_correction_dependencies import (
 )
 from apps.support.submissions.homework_acceptance import homework_accepted_keys
 from apps.support.homework.review_lock import lock_homework_review_target
+from apps.support.homework.clinic_assignments import outstanding_homework_assignments
 from apps.support.results.session_scores_dependencies import (
     AssessmentCorrection,
     ClinicLink,
@@ -386,6 +387,11 @@ class SessionScoresView(APIView):
         # 시험/과제를 display_order 기준으로 정렬 (0이면 created_at 순)
         exams = sorted(exams, key=lambda e: (getattr(e, "display_order", 0) or 0, e.created_at, e.id))
         exam_ids = [int(e.id) for e in exams]
+        due_homework = {
+            (row.enrollment_id, row.homework_id): row.submission_state
+            for row in outstanding_homework_assignments(tenant=tenant, enrollment_ids=enrollment_ids, session_id=session.id)
+        } if homeworks else {}
+        due_homework_enrollments = {eid for eid, _ in due_homework}
         homeworks = sorted(homeworks, key=lambda h: (getattr(h, "display_order", 0) or 0, h.created_at, h.id))
         homework_ids = [int(hw.id) for hw in homeworks]
         accepted_homework_keys = homework_accepted_keys(
@@ -1068,6 +1074,8 @@ class SessionScoresView(APIView):
                 )
 
                 block["teacher_accepted"] = (hw.id, session.id, eid) in accepted_homework_keys
+                if (eid, hw.id) in due_homework:
+                    block["submission_state"] = due_homework[eid, hw.id]
                 if block["teacher_accepted"]:
                     block.update(passed=True, clinic_required=False)
 
@@ -1164,7 +1172,8 @@ class SessionScoresView(APIView):
                     "progress_completed": progress_completed,
                     "progress_status": progress_status,
                     "assessment_progress_completed": (
-                        progress_completed and session.session_type != Session.SessionType.SUPPLEMENT
+                        progress_completed and eid not in due_homework_enrollments
+                        and session.session_type != Session.SessionType.SUPPLEMENT
                     ),
                     "name_highlight_clinic_target": name_highlight_clinic_target,
                     "exam_not_submitted_count": exam_absence_count_map.get(eid, 0),
@@ -1207,7 +1216,13 @@ class SessionScoreCorrectionView(APIView):
             lecture__tenant=tenant,
         )
         enrollment_id = int(payload["enrollment_id"])
-        if enrollment_id not in set(
+        source_type = str(payload["source_type"])
+        assignment_id = payload.get("homework_assignment_id")
+        if assignment_id is not None and (source_type != "homework" or not completed):
+            raise ValidationError({"homework_assignment_id": "과제 제출 확인 완료에만 배정 정보를 사용할 수 있습니다."})
+        # Grid corrections use its attendance-first roster. Clinic decisions use the
+        # exact outstanding assignment, validated again under its lock below.
+        if assignment_id is None and enrollment_id not in set(
             session_score_enrollment_ids(tenant=tenant, session=session)
         ):
             raise ValidationError(
@@ -1222,7 +1237,6 @@ class SessionScoreCorrectionView(APIView):
                 {"enrollment_id": "실제 결석 차시의 학습 판정은 변경할 수 없습니다."}
             )
 
-        source_type = str(payload["source_type"])
         source_id = int(payload["source_id"])
         source_updated_at = None
         source_fingerprint = None
@@ -1300,6 +1314,8 @@ class SessionScoreCorrectionView(APIView):
                 raise ValidationError(
                     {"source_id": "이 학생에게 등록된 과제가 아닙니다."}
                 )
+            if assignment_id is not None and homework_assignment.pk != assignment_id:
+                return Response({"detail": "과제 배정이 변경되었습니다. 목록을 다시 확인해 주세요."}, status=409)
             homework_score = (
                 HomeworkScore.objects
                 .select_for_update()
@@ -1377,6 +1393,14 @@ class SessionScoreCorrectionView(APIView):
             )
             or ""
         )
+        if assignment_id is not None:
+            if existing_correction and existing_correction.completed and existing_correction.note == next_note:
+                return Response(assessment_correction_payload(
+                    source_type=source_type, score=score, max_score=max_score,
+                    source_fingerprint=source_fingerprint, correction=existing_correction,
+                ))
+            if not outstanding_homework_assignments(tenant=tenant, assignment_id=assignment_id):
+                return Response({"detail": "이미 처리했거나 검사 대상이 변경된 과제입니다. 목록을 다시 확인해 주세요."}, status=409)
         if completed and len(next_note.strip()) < 2:
             raise ValidationError(
                 {"note": "통과 또는 완료 처리 사유를 2자 이상 입력해 주세요."}

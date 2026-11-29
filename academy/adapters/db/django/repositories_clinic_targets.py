@@ -143,11 +143,15 @@ def explicit_not_submitted_exam_targets(*, tenant, section_id: int | None = None
 
 
 def clinic_links_for_admin_targets(*, tenant, include_resolved: bool):
+    from django.db.models import Q
     from apps.domains.progress.models import ClinicLink
 
+    visible = Q(is_auto=True)
+    if include_resolved:
+        visible |= Q(source_type="homework", meta__kind=ClinicLink.HOMEWORK_PLAN_KIND, resolved_at__isnull=False)
     links = (
         ClinicLink.objects.filter(
-            is_auto=True,
+            visible,
             tenant=tenant,
             enrollment__tenant=tenant,
             enrollment__student__tenant=tenant,
