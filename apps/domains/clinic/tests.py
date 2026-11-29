@@ -301,8 +301,9 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
         from apps.domains.clinic.serializers import ClinicSessionParticipantSerializer
 
         # 승인 대기는 아직 대상자이므로 하이라이트 유지
+        upcoming = self.make_clinic_session(self.a["tenant"], date=timezone.localdate() + datetime.timedelta(days=1))
         p_a = self.make_participant(
-            self.a["tenant"], self.a["clinic_session"],
+            self.a["tenant"], upcoming,
             self.a["students"][0],
             enrollment=self.a["enrollments"][0],
             status="pending",
