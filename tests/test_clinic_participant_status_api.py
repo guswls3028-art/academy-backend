@@ -109,6 +109,42 @@ class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin)
         self.client.force_authenticate(user=self.admin)
         return slot, self.make_participant(self.tenant, slot, self.student), self._headers(self.tenant)
 
+    def test_range_start_reminder_stops_after_staff_changes_the_room(self):
+        from apps.domains.clinic.models import SessionParticipant
+        from apps.domains.messaging.models import AutoSendConfig, MessageTemplate, ScheduledNotification
+        from apps.domains.messaging.scheduled import _clinic_participant_reminder_is_stale
+        from apps.support.clinic.session_dependencies import send_due_clinic_reminders
+        from apps.worker.messaging_worker.sqs_main import _assert_clinic_reminder_delivery_active
+
+        day = timezone.localdate() + timedelta(days=1)
+        slot = self.data["clinic_session"]
+        slot.date, slot.start_time, slot.duration_minutes, slot.booking_mode = day, time(15), 120, "time_range"
+        slot.location = "기존 강의실"
+        slot.save()
+        self.student.phone = "01011112222"
+        self.student.save(update_fields=["phone"])
+        SessionParticipant.objects.create(tenant=self.tenant, student=self.student, session=slot, status="booked",
+                                          booking_start_time=time(16), booking_end_time=time(17))
+        template = MessageTemplate.objects.create(tenant=self.tenant, category="clinic", name="재촉", body="#{장소}에서 시작합니다.")
+        AutoSendConfig.objects.create(tenant=self.tenant, trigger="clinic_reminder", enabled=True, minutes_before=30, template=template)
+        now = timezone.make_aware(datetime.combine(day, time(15, 30)))
+        self.client.force_authenticate(user=self.admin)
+        with patch("django.utils.timezone.now", return_value=now):
+            result = send_due_clinic_reminders(now=now, tenant_id=self.tenant.pk)
+            self.assertEqual(result["sent"], 1, result)
+            row = ScheduledNotification.objects.get(tenant=self.tenant, trigger="clinic_reminder")
+            message = {"event_type": "clinic_reminder", "domain_object_id": row.origin_id, "origin_id": row.origin_id,
+                       "business_idempotency_key": row.business_idempotency_key}
+            self.assertFalse(_clinic_participant_reminder_is_stale(row))
+            _assert_clinic_reminder_delivery_active(message, business_tenant_id=self.tenant.pk)
+        with patch("django.utils.timezone.now", return_value=now + timedelta(minutes=1)):
+            edited = self.client.patch(f"/api/v1/clinic/sessions/{slot.pk}/", {"location": "변경 강의실"},
+                                       format="json", **self._headers(self.tenant))
+            self.assertEqual(edited.status_code, 200, edited.data)
+            self.assertTrue(_clinic_participant_reminder_is_stale(row))
+            with self.assertRaisesRegex(ValueError, "clinic_booking_closed"):
+                _assert_clinic_reminder_delivery_active(message, business_tenant_id=self.tenant.pk)
+
     def test_fixed_booking_updates_invalidate_prior_delivery_and_allow_new_staff_requests(self):
         from apps.domains.messaging.models import ScheduledNotification
         from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current

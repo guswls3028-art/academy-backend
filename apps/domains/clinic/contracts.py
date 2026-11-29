@@ -99,7 +99,8 @@ def is_clinic_participant_reminder_active(*, tenant_id: int, participant_id: int
     return bool(until and timezone.now() < until and reminder_matches_booking(booking, evidence=booking_evidence, issued_at=issued_at))
 
 
-def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=None) -> bool:
+def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=None, booking_evidence=None,
+                                     issued_at=None, delivery_until=None) -> bool:
     """Validate an exact time-range reminder again before queue/provider dispatch."""
     match = re.fullmatch(r"clinic_booking:(\d+):(\d+):(\d{8}):(\d{4})", origin_id)
     if not match:
@@ -109,7 +110,8 @@ def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=Non
         start = timezone.make_aware(datetime.strptime(date_text + time_text, "%Y%m%d%H%M"))
     except ValueError:
         return False
-    if start <= (now or timezone.now()):
+    current = now or timezone.now()
+    if current >= (delivery_until or start):
         return False
     participant = SessionParticipant.objects.select_related("session").filter(
         id=int(participant_id), tenant_id=tenant_id,
@@ -118,14 +120,19 @@ def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=Non
         booking_start_time=start.time(), booking_end_time__isnull=False,
         status=SessionParticipant.Status.BOOKED,
         student__tenant_id=tenant_id, student__deleted_at__isnull=True,
-        checked_out_at__isnull=True,
+        checked_in_at__isnull=True, checked_out_at__isnull=True, completed_at__isnull=True,
     ).first()
     if not participant:
+        return False
+    if (issued_at is not None or booking_evidence is not None) and not reminder_matches_booking(
+        participant, evidence=booking_evidence, issued_at=issued_at,
+    ):
         return False
     session = participant.session
     opening, closing = session_window(session)
     booking_start, ending = participant_booking_window(participant)
-    return booking_start == start.replace(tzinfo=None) and opening <= booking_start < ending <= closing
+    return (booking_start == start.replace(tzinfo=None) and opening <= booking_start < ending <= closing
+            and current < timezone.make_aware(ending, timezone.get_default_timezone()))
 
 
 __all__ = [

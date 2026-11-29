@@ -1,5 +1,6 @@
 """Clinic message presentation and delivery checks."""
 import re
+from datetime import datetime
 
 from .default_templates import DEFAULT_TEMPLATES
 
@@ -24,13 +25,12 @@ def booking_notice_body(saved_body, state):
 def clinic_reminder_is_current(*, tenant_id, payload, origin_id="", issued_at=None):
     """Apply the same booking guard before claiming an outbox and before provider delivery."""
     from apps.domains.clinic.contracts import is_clinic_booking_reminder_active, is_clinic_participant_reminder_active
+    from django.utils import timezone
 
     from .models import ScheduledNotification
 
     domain_id = str(payload.get("domain_object_id") or "")
     origin = str(origin_id or payload.get("origin_id") or domain_id)
-    if (domain_id or origin).startswith("clinic_booking:"):
-        return is_clinic_booking_reminder_active(tenant_id=tenant_id, origin_id=domain_id or origin)
     if payload.get("target_type") == "messaging_observer" and origin.startswith("outbox:"):
         original_id = re.fullmatch(r"outbox:([1-9]\d*)", origin)
         if not original_id:
@@ -42,17 +42,36 @@ def clinic_reminder_is_current(*, tenant_id, payload, origin_id="", issued_at=No
             return False
         origin, payload, issued_at = original["origin_id"], original["payload"], original["created_at"]
         domain_id = str(payload.get("domain_object_id") or "")
+    range_booking = (domain_id or origin).startswith("clinic_booking:")
     single = re.fullmatch(r"clinic_participant:([1-9]\d*):manual_reminder:.+", origin)
     session = re.fullmatch(r"clinic_session:([1-9]\d*):reminder", origin)
-    if not single and not session:
+    if not (range_booking or single or session):
         return not (domain_id.startswith("clinic_reminder_booking:") or ":manual_reminder:" in origin or
                     (origin.startswith("clinic_session:") and origin.endswith(":reminder")))
     evidence = domain_id if domain_id.startswith("clinic_reminder_booking:") else None
-    if not evidence and issued_at is None and payload.get("business_idempotency_key"):
-        issued_at = ScheduledNotification.objects.filter(
+    needs_receipt = not evidence or payload.get("source_use_case") == "clinic.booking_reminder"
+    if needs_receipt and issued_at is None and payload.get("business_idempotency_key"):
+        # Read the original receipt when the queue does not carry the schedule snapshot.
+        original = ScheduledNotification.objects.filter(
             tenant_id=tenant_id, trigger="clinic_reminder", origin_id=origin,
             business_idempotency_key=payload["business_idempotency_key"],
-        ).values_list("created_at", flat=True).first()
+        ).values("payload", "created_at").first()
+        if not original:
+            return False
+        payload, issued_at = original["payload"], original["created_at"]
+    delivery_until = None
+    if "clinic_reminder_until" in payload:
+        try:
+            delivery_until = datetime.fromisoformat(payload["clinic_reminder_until"])
+        except (TypeError, ValueError):
+            return False
+        if timezone.is_naive(delivery_until) or timezone.now() >= delivery_until:
+            return False
+    if range_booking:
+        return is_clinic_booking_reminder_active(
+            tenant_id=tenant_id, origin_id=domain_id or origin, issued_at=issued_at,
+            booking_evidence=payload.get("clinic_reminder_booking"), delivery_until=delivery_until,
+        )
     check = {"tenant_id": tenant_id, "booking_evidence": evidence, "issued_at": issued_at}
     if single:
         return is_clinic_participant_reminder_active(**check, participant_id=int(single[1]))

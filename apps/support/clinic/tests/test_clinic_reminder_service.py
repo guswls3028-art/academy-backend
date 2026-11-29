@@ -259,7 +259,7 @@ class ClinicReminderServiceTest(TestCase):
         self.assertEqual(result["sessions_due"], 1)
         self.assertEqual(result["attempted"], 1)
         self.assertEqual(result["sent"], 1)
-        mock_send.assert_called_once_with(session_id=due_session.id, now=now)
+        mock_send.assert_called_once_with(session_id=due_session.id, now=now, scheduled_until=now + timedelta(minutes=30))
 
     @patch("apps.domains.messaging.policy.get_owner_tenant_id")
     @patch("apps.domains.messaging.policy.is_messaging_disabled", return_value=False)
@@ -320,6 +320,17 @@ class ClinicReminderServiceTest(TestCase):
             trigger="clinic_reminder",
         )
         self.assertEqual(outbox.origin_id, f"clinic_session:{due_session.id}:reminder")
+        from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
+
+        self.assertEqual(outbox.payload["source_use_case"], "clinic.booking_reminder")
+        with patch("django.utils.timezone.now", return_value=due_at):
+            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload))
+        with patch("django.utils.timezone.now", return_value=due_at + timedelta(minutes=30)):
+            self.assertFalse(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload))
+            # A staff attendance prompt remains eligible while the student is expected in the room.
+            manual = {**outbox.payload, "source_use_case": "clinic.reminder"}
+            manual.pop("clinic_reminder_until")
+            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=manual))
         self.assertEqual(outbox.payload["message_mode"], "alimtalk")
         self.assertEqual(
             outbox.payload["template_id"],
@@ -357,6 +368,32 @@ class ClinicReminderServiceTest(TestCase):
             status=SessionParticipant.Status.BOOKED,
             booking_start_time=start, booking_end_time=end,
         )
+
+    @patch("apps.domains.messaging.policy.get_owner_tenant_id")
+    @patch("apps.domains.messaging.policy.is_messaging_disabled", return_value=False)
+    def test_zero_minute_setting_delivers_both_booking_modes_during_the_scheduler_window(self, _disabled, owner):
+        from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
+
+        owner.return_value = self.tenant.id
+        self._range_booking()
+        person = self._student("032", "정시학생")
+        fixed = ClinicSession.objects.create(tenant=self.tenant, title="정시", date=self.session.date, start_time=time(20),
+                                             duration_minutes=60, location="2층", max_participants=10)
+        SessionParticipant.objects.create(tenant=self.tenant, session=fixed, student=person, status="booked")
+        template = MessageTemplate.objects.create(tenant=self.tenant, category="clinic", name="시작", body="#{시간} 시작합니다.")
+        AutoSendConfig.objects.filter(tenant=self.tenant, trigger="clinic_reminder").update(minutes_before=0, template=template)
+        start = self._at(20)
+        tick = start + timedelta(seconds=23)
+        with patch("django.utils.timezone.now", return_value=tick):
+            sent = send_due_clinic_reminders(now=tick, window_minutes=5, tenant_id=self.tenant.pk)
+            self.assertEqual(sent["sent"], 2)
+            rows = list(ScheduledNotification.objects.filter(tenant=self.tenant, trigger="clinic_reminder"))
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload) for r in rows))
+            again = send_due_clinic_reminders(now=tick, window_minutes=5, tenant_id=self.tenant.pk)
+            self.assertEqual(again["sent"], 0)
+        with patch("django.utils.timezone.now", return_value=start + timedelta(minutes=5)):
+            self.assertFalse(any(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload) for r in rows))
 
     def _at(self, hour, minute=0):
         return timezone.make_aware(datetime(2026, 5, 15, hour, minute))

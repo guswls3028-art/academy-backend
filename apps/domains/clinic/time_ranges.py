@@ -93,7 +93,7 @@ def manual_reminder_until(participant) -> datetime.datetime | None:
     return timezone.make_aware(closing, timezone.get_default_timezone())
 
 
-def manual_reminder_booking(participant):
+def reminder_booking_evidence(participant):
     """Identify the reservation and schedule represented by a reminder at admission."""
     start, end = participant_booking_window(participant)
     changed_at = participant.status_changed_at
@@ -108,7 +108,7 @@ def manual_reminder_booking(participant):
 
 def reminder_matches_booking(participant, *, evidence, issued_at):
     if evidence:
-        return evidence == manual_reminder_booking(participant)
+        return evidence == reminder_booking_evidence(participant)
     # An old queued message did not record its personal window or presentation.
     return bool(
         issued_at and participant.created_at <= issued_at and participant.session.updated_at <= issued_at

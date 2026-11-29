@@ -28,7 +28,7 @@ def test_cancelled_range_booking_never_crosses_provider_boundary(active, client)
         template_id="KA", replacements=[], before_provider_call=boundary,
     )
     client.return_value.send.assert_not_called()
-    active.assert_called_once_with(tenant_id=11, origin_id=payload["origin_id"])
+    active.assert_called_once_with(tenant_id=11, origin_id=payload["origin_id"], booking_evidence=None, issued_at=None, delivery_until=None)
     assert result["provider_called"] is False
     assert result["reason"] == "clinic_booking_closed"
     assert _send_failure_disposition(result["reason"], provider_send_started=False) == "terminal"
