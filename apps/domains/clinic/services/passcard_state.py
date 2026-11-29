@@ -43,20 +43,12 @@ def _scheduled_booking_q(*, statuses: Iterable[str], local_date) -> Q:
     )
 
 
-def passcard_booking_is_scheduled(*, participant, local_date=None) -> bool:
-    local_date = local_date or timezone.localdate()
-    session = participant.session
-    schedule_date = session.date if session else participant.requested_date
-    if not schedule_date:
-        return False
-    if schedule_date >= local_date:
-        return True
-    if session is None or schedule_date != local_date - timedelta(days=1):
-        return False
+def passcard_booking_is_scheduled(*, participant, local_now) -> bool:
+    if not participant.session_id:
+        # Standalone requests have no closing time; their date is the saved boundary.
+        return bool(participant.requested_date and participant.requested_date >= local_now.date())
     _, closing = participant_booking_window(participant)
-    current = timezone.localtime()
-    boundary = current.replace(tzinfo=None) if current.date() == local_date else datetime.combine(local_date, time.min)
-    return closing > boundary
+    return closing > local_now.replace(tzinfo=None)
 
 
 def passcard_visible_booking_q(*, local_date=None) -> Q:
@@ -98,13 +90,16 @@ def passcard_confirmed_student_ids(
         return set()
     from apps.support.clinic.idcard_dependencies import passcard_required_dates_by_student
 
+    local_now = timezone.localtime()
+    if local_date is not None and local_date != local_now.date():
+        local_now = datetime.combine(local_date, time.min)
     participants = list(
         SessionParticipant.objects.filter(
             tenant=tenant,
             student_id__in=normalized_ids,
         )
         .filter(participant_tenant_scope(tenant=tenant))
-        .filter(passcard_confirming_booking_q(local_date=local_date))
+        .filter(passcard_confirming_booking_q(local_date=local_now.date()))
         .select_related("session")
     )
     if not participants:
@@ -122,6 +117,6 @@ def passcard_confirmed_student_ids(
         )
         and (
             participant.status == SessionParticipant.Status.ATTENDED
-            or passcard_booking_is_scheduled(participant=participant, local_date=local_date)
+            or passcard_booking_is_scheduled(participant=participant, local_now=local_now)
         )
     }

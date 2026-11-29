@@ -37,13 +37,13 @@ def classify_source_links(
     links: Iterable[Any],
     *,
     tenant: Any,
-    hide_pending_omr: bool = False,
+    current_targets: bool = False,
 ) -> list[tuple[Any, str | None]]:
     """
     Classify ClinicLinks against their current source and student assignment.
 
-    ``None`` means the source link is live. Pending OMR is hidden only for
-    read-side callers; it must never be audit-closed by repair tooling.
+    Pending OMR and file acceptance affect the current target projection only.
+    Repair tooling must not close a source because of these reversible states.
     """
     links_list = list(links)
     if not links_list:
@@ -102,7 +102,7 @@ def classify_source_links(
                 enrollment__tenant=tenant,
             ).values_list("exam_id", "enrollment_id")
         }
-        if hide_pending_omr:
+        if current_targets:
             Result = apps.get_model("results", "Result")
             candidate_results = Result.objects.filter(
                 target_type="exam",
@@ -129,6 +129,7 @@ def classify_source_links(
 
     live_homework_pairs: set[tuple[int, int]] = set()
     live_homework_assignment_triples: set[tuple[int, int, int]] = set()
+    accepted_homework_keys: set[tuple[int, int, int]] = set()
     if homework_ids and session_ids:
         Homework = apps.get_model("homework_results", "Homework")
         live_homework_pairs = {
@@ -151,6 +152,14 @@ def classify_source_links(
                 session_id__in=session_ids,
             ).values_list("homework_id", "session_id", "enrollment_id")
         }
+        if current_targets:
+            from apps.support.submissions.homework_acceptance_queries import homework_accepted_keys
+
+            accepted_homework_keys = homework_accepted_keys(
+                tenant=tenant,
+                enrollment_ids={link.enrollment_id for link in links_list},
+                homework_ids=homework_ids,
+            )
 
     classified: list[tuple[Any, str | None]] = []
     for link in links_list:
@@ -184,6 +193,8 @@ def classify_source_links(
                 enrollment_id,
             ) not in live_homework_assignment_triples:
                 classified.append((link, "homework_enrollment_unassigned"))
+            elif (homework_id, session_id, enrollment_id) in accepted_homework_keys and link.is_auto:
+                classified.append((link, "homework_file_accepted"))
             else:
                 classified.append((link, None))
             continue
@@ -212,7 +223,7 @@ def filter_live_source_links(
     return [
         link
         for link, non_live_reason in classify_source_links(
-            links, tenant=tenant, hide_pending_omr=True
+            links, tenant=tenant, current_targets=True
         )
         if non_live_reason is None
     ]

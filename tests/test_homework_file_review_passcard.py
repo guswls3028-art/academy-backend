@@ -96,6 +96,50 @@ class HomeworkFileReviewPasscardTests(HomeworkMediaFixtureMixin, TestCase):
 
         return headers, score, file_review, manual_review, score_block, legacy_review_version, upload, fingerprint, change_score
 
+    def test_file_acceptance_removes_only_its_current_target_and_revocation_restores_it(self):
+        headers, _, file_review, _, score_block, _, _, _, _ = self._homework_review_http_fixture(start_graded=False)
+        Link = django_apps.get_model("progress", "ClinicLink")
+        link = Link.objects.create(
+            tenant=self.tenant, enrollment=self.enrollment, session=self.session,
+            source_type="homework", source_id=self.homework.pk, is_auto=True, reason="AUTO_FAILED",
+        )
+        learner = APIClient()
+        learner.force_authenticate(self.student_user)
+
+        def assert_card(state, targets):
+            response = learner.get("/api/v1/clinic/idcard/", **headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["passcard_state"], state)
+            self.assertEqual({row["clinic_link_id"] for row in response.data["current_targets"]}, targets)
+            history = next(row for row in response.data["histories"] if row["session_id"] == self.session.pk)
+            self.assertEqual(history["clinic_required"], bool(targets))
+            staff = APIClient()
+            staff.force_authenticate(self.teacher)
+            targets_response = staff.get("/api/v1/results/admin/clinic-targets/", **headers)
+            self.assertEqual(targets_response.status_code, 200, targets_response.data)
+            self.assertEqual({row["clinic_link_id"] for row in targets_response.data}, targets)
+
+        assert_card("CLINIC_REQUIRED", {link.pk})
+        accepted = file_review(True)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertTrue(score_block()["teacher_accepted"])
+        assert_card("PASSED", set())
+        exam = django_apps.get_model("exams", "Exam").objects.create(
+            tenant=self.tenant, title="Independent exam", exam_type="regular", is_active=True,
+        )
+        exam.sessions.add(self.session)
+        exam_link = Link.objects.create(
+            tenant=self.tenant, enrollment=self.enrollment, session=self.session,
+            source_type="exam", source_id=exam.pk, is_auto=True, reason="AUTO_FAILED",
+        )
+        assert_card("CLINIC_REQUIRED", {exam_link.pk})
+        revoked = file_review(False, accepted.data["teacher_accepted_updated_at"])
+        self.assertEqual(revoked.status_code, 200, revoked.data)
+        assert_card("CLINIC_REQUIRED", {link.pk, exam_link.pk})
+        self.assertIsNone(score_block()["score"])
+        link.refresh_from_db()
+        self.assertIsNone(link.resolved_at)
+
     def test_file_pass_does_not_create_or_replace_a_manual_review(self):
         from apps.support.progress.session_calculator_dependencies import homework_teacher_approval_passed
 
