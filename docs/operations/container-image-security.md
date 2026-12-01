@@ -807,6 +807,10 @@ Tools는 headless 파일 변환을 위해 CUPS 클라이언트 라이브러리�
 바꾸며 실제 버전 `2.4.10-3+deb13u2+academy1`을 기록한다. SSL을 끄거나 자체 인증서
 검증을 구현하지 않는다. [upstream 빌드 안내](https://github.com/OpenPrinting/cups/blob/v2.4.10/INSTALL.md)를 따른다.
 
+CUPS의 `testlang`을 먼저 완료한 뒤 나머지 단위 검사를 병렬 실행한다.
+`testppd`가 같은 디렉터리에 만드는 `zh_TW` 링크가 언어 검사의 번역 목록에 섞이면
+해당 언어 파일을 제공하지 않는 2.4.10의 검사 결과가 달라진다.
+
 검증 조건은 upstream library unit tests, 기존 ELF symbol 보존, OpenSSL 실제 연결,
 옵션 API 정상/없는 값 처리, GnuTLS 패키지 의존·물리 라이브러리 부재, 한글 DOCX→PDF의
 실제 텍스트 보존이다. 기존 개발 Excel/PPT/R2·preprod·여섯 이미지 scan·운영 게이트도

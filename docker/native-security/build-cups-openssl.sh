@@ -38,6 +38,9 @@ tar -xJf "${work_root}/debian.tar.xz" -C "${source_root}"
     grep '^#define HAVE_OPENSSL 1' config.h
     if grep '^#define HAVE_GNUTLS 1' config.h; then exit 1; fi
     make -C cups -j "$(nproc)" all
+    # testlang enumerates locale/ and testppd can seed it with an unavailable
+    # zh_TW catalog. Finish the language test before the other unit targets start.
+    make -C cups testlang
     make -C cups -j "$(nproc)" unittests
 )
 
