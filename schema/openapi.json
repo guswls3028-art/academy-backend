@@ -18030,6 +18030,9 @@
             "nullable": true,
             "type": "number"
           },
+          "submission_state": {
+            "$ref": "#/components/schemas/SubmissionStateEnum"
+          },
           "teacher_accepted": {
             "type": "boolean"
           },
