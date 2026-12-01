@@ -239,24 +239,25 @@ creating a branch. Use a Codespace for new dependency installs and builds.
 For a small recovery task that needs a local worktree, `-AllowLowDisk` explicitly
 permits `Start`; keep installs and builds remote and close the worktree afterward.
 
-Before editing, record the emitted base SHA and confirm the intended paths with:
+Before editing, record the emitted base SHA and confirm the intended paths.
+An inspection immediately following a successful `Start` can reuse its fetch:
 
 ```powershell
 pwsh -NoProfile -File $sessionHelper -WorkspaceRoot C:\academy `
-  -Action Inspect -Session attendance-019fb78c -Repository both
+  -Action Inspect -Session attendance-019fb78c -Repository both -SkipFetch
 ```
 
 After creation, lifecycle commands may use that owned checkout's current helper.
 Keep using `-Session` for inspection; canonical synchronization remains separate
 and must not overwrite foreign changes or run while another task owns release.
 
-`Inspect` resolves the fetched main revision once per repository and reuses its
-ahead/behind result to recognize already merged worktrees. Divergent branches
-still receive the full merge/patch/tree-equivalence check. This only reduces
-read-only Git process overhead; `Close` retains its independent fresh-revision,
-dirty/ignored-data and race checks before any removal.
-The lifecycle contract limits inspection of a merged backend/frontend pair to
-12 Git subprocesses (previously 16). Compare timings on the same worktrees and
+`Inspect` normally fetches main once per repository. It reads each worktree's
+branch, HEAD and dirty entries together. At the fetched main revision the
+ahead/behind counts are both zero. For other revisions it compares that exact
+HEAD with main and checks merge, patch and tree equivalence when HEAD is ahead.
+`Close` independently checks fresh revisions, local data and races before removal.
+The lifecycle contract limits inspection of a backend/frontend pair at main to
+8 Git subprocesses with `-SkipFetch`. Compare timings on the same worktrees and
 alternate baseline/current runs; wall-clock timing is diagnostic, not a release gate.
 
 ## Work and integration
