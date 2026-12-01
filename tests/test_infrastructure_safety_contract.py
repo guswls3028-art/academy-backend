@@ -1089,7 +1089,11 @@ def test_ecr_repositories_are_latest_only_mutable_and_verified() -> None:
     prepare = _job_block(workflow, "prepare-build")
     ecr = ECR_RESOURCE.read_text(encoding="utf-8-sig")
 
-    for source in (prepare, ecr):
+    controller_path = ".github/scripts/converge_ecr_repositories.py"
+    verify_repositories = prepare.index(f"python3 {controller_path}")
+    assert prepare.index("deployment_lock.py renew") < verify_repositories < prepare.index("Build and push academy-base")
+    controller = (REPO_ROOT / controller_path).read_text(encoding="utf-8")
+    for source in (controller, ecr):
         assert "IMMUTABLE_WITH_EXCLUSION" in source
         assert "filterType=WILDCARD,filter=latest" in source
         assert "put-image-tag-mutability" in source

@@ -136,20 +136,10 @@ function Get-WorktreePaths([string]$Root) {
     return $paths
 }
 
-function Get-IntegrationState([string]$Root, [string]$MainSha = "", [string]$HeadSha = "") {
-    if (-not $MainSha) {
-        $MainSha = @(Invoke-GitChecked -Root $Root -Arguments @(
-            "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"
-        ))[0]
-    }
-    if (-not $HeadSha) {
-        $HeadSha = @(Invoke-GitChecked -Root $Root -Arguments @(
-            "rev-parse", "--verify", "HEAD^{commit}"
-        ))[0]
-    }
-    if (Test-GitSuccess -Root $Root -Arguments @(
+function Get-IntegrationState([string]$Root, [string]$MainSha, [string]$HeadSha, [switch]$KnownAhead) {
+    if (-not $KnownAhead -and (Test-GitSuccess -Root $Root -Arguments @(
         "merge-base", "--is-ancestor", $HeadSha, $MainSha
-    )) {
+    ))) {
         return "ancestor"
     }
     # git cherry omits merges, including their potentially unique resolutions.
@@ -235,29 +225,36 @@ function Invoke-Inspect {
             }
             $total++
             $status = @(Invoke-GitChecked -Root $path -Arguments @(
-                "status", "--porcelain=v1", "--untracked-files=normal"
+                "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=normal"
             ))
-            if ($status.Count -gt 0) { $dirty++ }
-            $branch = Get-BranchName $path
-            $relation = @(
-                Invoke-GitChecked -Root $path -Arguments @(
-                    "rev-list", "--left-right", "--count", "$mainSha...HEAD"
-                )
-            )[0] -split '\s+'
-            # No exclusive HEAD commits already proves ancestry. Reuse that
-            # graph result for the common merged case instead of spawning
-            # three more Git processes for every old worktree.
+            $headSha = $null
+            $branch = $null
+            $dirtyCount = 0
+            foreach ($line in $status) {
+                if ($line -cmatch '^# branch\.oid ([0-9a-f]+)$') { $headSha = $Matches[1] }
+                elseif ($line -cmatch '^# branch\.head (.+)$') { $branch = $Matches[1] }
+                elseif ($line -cnotlike '# *') { $dirtyCount++ }
+            }
+            if (-not $headSha -or -not $branch) { throw "Cannot resolve worktree HEAD and branch: $path" }
+            if ($dirtyCount -gt 0) { $dirty++ }
+            # Compare the status snapshot to origin/main, regardless of the branch's configured upstream.
+            $relation = @(0, 0)
+            if ($headSha -cne $mainSha) {
+                $relation = @(Invoke-GitChecked -Root $path -Arguments @(
+                    "rev-list", "--left-right", "--count", "$mainSha...$headSha"
+                ))[0] -split '\s+'
+            }
             $integration = if ([int]$relation[1] -eq 0) {
                 "ancestor"
             } else {
-                Get-IntegrationState -Root $path -MainSha $mainSha
+                Get-IntegrationState -Root $path -MainSha $mainSha -HeadSha $headSha -KnownAhead
             }
             Write-Output (
                 'SESSION_WORKTREE_STATUS repo={0} path="{1}" branch={2} dirty={3} behind={4} ahead={5} integration={6}' -f
                 $name,
                 $path,
                 $branch,
-                $status.Count,
+                $dirtyCount,
                 $relation[0],
                 $relation[1],
                 $integration

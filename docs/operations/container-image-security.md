@@ -5,6 +5,13 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+후보 빌드 전에 `prepare-build`가 배포 잠금을 갱신하고 여섯 ECR 저장소를
+이름으로 한 번에 조회한다. 모두 `IMMUTABLE_WITH_EXCLUSION`, 단 하나의
+`WILDCARD=latest` 예외, `scanOnPush=true`이면 쓰기 없이 빌드를 진행한다.
+설정이 다른 항목만 수정하고, ECR이 저장소 부재를 보고하면 개별 조회로
+확인한 누락 저장소만 생성한다. 변경 후에는 여섯 저장소를 다시 조회한다.
+조회 권한 오류, 응답의 저장소 이름 불일치, 복구 후의 설정 불일치는 빌드를 차단한다.
+
 ## 2026-11-25 glibc stable 수정 검증 및 High 예외 종료
 
 Debian trixie stable의 `glibc 2.41-12+deb13u5`는
