@@ -83,6 +83,7 @@ def _create_scheduled_notification_unlocked(
     dispatch_key = uuid4()
     durable_payload = dict(payload)
     grade_homework_review = durable_payload.pop(OUTBOX_GUARD_KEY, None)
+    clinic_reminder_guard = durable_payload.pop("_clinic_reminder_guard", None)
     if grade_homework_review is not None:
         durable_payload["domain_object_id"] = OUTBOX_REFERENCE_PREFIX + dispatch_key.hex
     durable_payload["occurrence_key"] = (
@@ -122,6 +123,7 @@ def _create_scheduled_notification_unlocked(
         send_at=send_at,
         payload=durable_payload,
         grade_homework_review=grade_homework_review,
+        clinic_reminder_guard=clinic_reminder_guard,
         dispatch_key=dispatch_key,
         business_idempotency_key=business_key,
         recipient_fingerprint=recipient_fingerprint,
@@ -739,32 +741,13 @@ def _claim_due_notifications(
 def _clinic_participant_reminder_is_stale(notification) -> bool:
     if notification.trigger != "clinic_reminder":
         return False
-    origin_id = str(notification.origin_id or "")
+    from .clinic_booking_notices import clinic_reminder_is_current
+
     payload = getattr(notification, "payload", None)
-    if isinstance(payload, dict) and str(payload.get("domain_object_id") or "").startswith("clinic_booking:"):
-        # Explicit observer copies keep their own provenance but the same booking.
-        origin_id = str(payload["domain_object_id"])
-    if origin_id.startswith("clinic_booking:"):
-        from apps.domains.clinic.contracts import is_clinic_booking_reminder_active
-
-        return not is_clinic_booking_reminder_active(
-            tenant_id=notification.tenant_id, origin_id=origin_id,
-        )
-    prefix = "clinic_participant:"
-    marker = ":manual_reminder:"
-    if not origin_id.startswith(prefix) or marker not in origin_id:
-        return False
-    participant_text = origin_id[len(prefix):].split(marker, 1)[0]
-    try:
-        participant_id = int(participant_text)
-    except (TypeError, ValueError):
-        return True
-
-    from apps.domains.clinic.contracts import is_clinic_participant_reminder_active
-
-    return not is_clinic_participant_reminder_active(
-        participant_id=participant_id,
-        tenant_id=notification.tenant_id,
+    return not clinic_reminder_is_current(
+        tenant_id=notification.tenant_id, payload=payload if isinstance(payload, dict) else {},
+        origin_id=notification.origin_id, issued_at=getattr(notification, "created_at", None),
+        guard=getattr(notification, "clinic_reminder_guard", None),
     )
 
 

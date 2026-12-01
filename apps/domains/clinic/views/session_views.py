@@ -70,6 +70,17 @@ class ClinicAvailabilityResponseSerializer(serializers.Serializer):
 # ============================================================
 # Session
 # ============================================================
+class ClinicSessionReminderResponseSerializer(serializers.Serializer):
+    ok = serializers.BooleanField(required=False)
+    status = serializers.CharField()
+    attempted = serializers.IntegerField(required=False)
+    sent = serializers.IntegerField(required=False)
+    skipped = serializers.IntegerField(required=False)
+    deduplicated = serializers.IntegerField(required=False)
+    detail = serializers.CharField(required=False)
+    message = serializers.CharField(required=False)
+
+
 class SessionViewSet(viewsets.ModelViewSet):
     """
     ✅ 클리닉 세션 CRUD
@@ -418,6 +429,7 @@ class SessionViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
+    @extend_schema(request=None, responses={200: ClinicSessionReminderResponseSerializer, 409: ClinicSessionReminderResponseSerializer})
     @action(detail=True, methods=["post"])
     def send_reminder(self, request, pk=None):
         """
@@ -428,6 +440,8 @@ class SessionViewSet(viewsets.ModelViewSet):
         result = send_clinic_session_reminder(session_id=session.id)
         if result.get("status") == "not_found":
             return Response(result, status=status.HTTP_404_NOT_FOUND)
+        if result.get("status") == "booking_closed":
+            return Response(result, status=status.HTTP_409_CONFLICT)
         return Response({"ok": True, **result})
 
     # ------------------------------------------------------------

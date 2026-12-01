@@ -1994,6 +1994,12 @@
             "readOnly": true,
             "type": "string"
           },
+          "manual_reminder_until": {
+            "format": "date-time",
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
           "memo": {
             "nullable": true,
             "type": "string"
@@ -2144,6 +2150,7 @@
           "lecture_color",
           "lecture_current",
           "lecture_title",
+          "manual_reminder_until",
           "name_highlight_clinic_target",
           "planned_clinic_link_ids",
           "preferred_end_time",
@@ -2540,6 +2547,38 @@
         "required": [
           "student",
           "tenant"
+        ],
+        "type": "object"
+      },
+      "ClinicSessionReminderResponse": {
+        "properties": {
+          "attempted": {
+            "type": "integer"
+          },
+          "deduplicated": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "sent": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
         ],
         "type": "object"
       },
@@ -27707,6 +27746,16 @@
             },
             "description": ""
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicReminderResponse"
+                }
+              }
+            },
+            "description": ""
+          },
           "404": {
             "content": {
               "application/json": {
@@ -28527,32 +28576,22 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClinicSession"
+                  "$ref": "#/components/schemas/ClinicSessionReminderResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicSessionReminderResponse"
                 }
               }
             },
@@ -50797,6 +50836,16 @@
         },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicReminderResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
             "content": {
               "application/json": {
                 "schema": {

@@ -73,7 +73,7 @@ class ClinicReminderServiceTest(TestCase):
             status=SessionParticipant.Status.CANCELLED,
         )
 
-        result = send_clinic_reminder_for_students(session_id=self.session.id)
+        result = send_clinic_reminder_for_students(session_id=self.session.id, now=self._at(18))
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["attempted"], 1)
@@ -259,7 +259,7 @@ class ClinicReminderServiceTest(TestCase):
         self.assertEqual(result["sessions_due"], 1)
         self.assertEqual(result["attempted"], 1)
         self.assertEqual(result["sent"], 1)
-        mock_send.assert_called_once_with(session_id=due_session.id)
+        mock_send.assert_called_once_with(session_id=due_session.id, now=now, scheduled_until=now + timedelta(minutes=30))
 
     @patch("apps.domains.messaging.policy.get_owner_tenant_id")
     @patch("apps.domains.messaging.policy.is_messaging_disabled", return_value=False)
@@ -320,6 +320,17 @@ class ClinicReminderServiceTest(TestCase):
             trigger="clinic_reminder",
         )
         self.assertEqual(outbox.origin_id, f"clinic_session:{due_session.id}:reminder")
+        from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
+
+        self.assertEqual(outbox.payload["source_use_case"], "clinic.booking_reminder")
+        with patch("django.utils.timezone.now", return_value=due_at):
+            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload, guard=outbox.clinic_reminder_guard))
+        with patch("django.utils.timezone.now", return_value=due_at + timedelta(minutes=30)):
+            self.assertFalse(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=outbox.payload, guard=outbox.clinic_reminder_guard))
+            # A staff attendance prompt remains eligible while the student is expected in the room.
+            manual = {**outbox.payload, "source_use_case": "clinic.reminder"}
+            self.assertTrue(clinic_reminder_is_current(tenant_id=self.tenant.id, payload=manual,
+                                                      guard={"booking": outbox.clinic_reminder_guard["booking"]}))
         self.assertEqual(outbox.payload["message_mode"], "alimtalk")
         self.assertEqual(
             outbox.payload["template_id"],
@@ -357,6 +368,41 @@ class ClinicReminderServiceTest(TestCase):
             status=SessionParticipant.Status.BOOKED,
             booking_start_time=start, booking_end_time=end,
         )
+
+    @patch("apps.domains.messaging.policy.get_owner_tenant_id")
+    @patch("apps.domains.messaging.policy.is_messaging_disabled", return_value=False)
+    def test_zero_minute_setting_delivers_both_booking_modes_during_the_scheduler_window(self, _disabled, owner):
+        from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
+
+        owner.return_value = self.tenant.id
+        self._range_booking()
+        person = self._student("032", "정시학생")
+        fixed = ClinicSession.objects.create(tenant=self.tenant, title="정시", date=self.session.date, start_time=time(20),
+                                             duration_minutes=60, location="2층", max_participants=10)
+        SessionParticipant.objects.create(tenant=self.tenant, session=fixed, student=person, status="booked")
+        template = MessageTemplate.objects.create(tenant=self.tenant, category="clinic", name="시작", body="#{시간} 시작합니다.")
+        AutoSendConfig.objects.filter(tenant=self.tenant, trigger="clinic_reminder").update(minutes_before=0, template=template)
+        start = self._at(20)
+        tick = start + timedelta(seconds=23)
+        with patch("django.utils.timezone.now", return_value=tick):
+            sent = send_due_clinic_reminders(now=tick, window_minutes=5, tenant_id=self.tenant.pk)
+            self.assertEqual(sent["sent"], 2)
+            rows = list(ScheduledNotification.objects.filter(tenant=self.tenant, trigger="clinic_reminder"))
+            self.assertEqual(len(rows), 2)
+            from inspect import signature
+            from apps.domains.messaging.services.queue_service import enqueue_alimtalk
+
+            for row in rows:
+                # During a rolling deployment the preceding dispatcher accepts these same provider arguments.
+                arguments = {key: val for key, val in row.payload.items() if key != "recipient_fingerprint"}
+                signature(enqueue_alimtalk).bind(**arguments, trusted_business_tenant_id=self.tenant.pk)
+                self.assertEqual(row.payload["domain_object_id"], row.origin_id)
+                self.assertEqual(set(row.clinic_reminder_guard), {"booking", "until"})
+            self.assertTrue(all(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload, guard=r.clinic_reminder_guard) for r in rows))
+            again = send_due_clinic_reminders(now=tick, window_minutes=5, tenant_id=self.tenant.pk)
+            self.assertEqual(again["sent"], 0)
+        with patch("django.utils.timezone.now", return_value=start + timedelta(minutes=5)):
+            self.assertFalse(any(clinic_reminder_is_current(tenant_id=self.tenant.pk, payload=r.payload, guard=r.clinic_reminder_guard) for r in rows))
 
     def _at(self, hour, minute=0):
         return timezone.make_aware(datetime(2026, 5, 15, hour, minute))
@@ -480,6 +526,7 @@ class ClinicReminderServiceTest(TestCase):
             "participant_id": participant.id,
             "send_to": "both",
             "request_id": uuid4(),
+            "now": self._at(20),
         }
         first = send_clinic_reminder_for_participant(**args)
         self.assertEqual(first, {"status": "ok", "sent": 1, "skipped": 1, "retryable": True})
@@ -501,6 +548,23 @@ class ClinicReminderServiceTest(TestCase):
         result = send_clinic_reminder_for_participant(**{**args, "request_id": uuid4()})
         self.assertEqual(result["status"], "invalid_status")
         self.assertEqual(outboxes.count(), 2)
+
+    @patch("apps.domains.messaging.services.notification_service.send_event_notification", return_value=True)
+    def test_repeats_stop_before_the_earlier_of_personal_or_session_end(self, send):
+        participant = self._range_booking(start=time(19), end=time(20, 30))
+        for closing in (time(20, 30), time(20, 20)):
+            with self.subTest(closing=closing):
+                # A staff schedule adjustment can shorten a previously accepted reservation.
+                self.session.duration_minutes = (closing.hour - 17) * 60 + closing.minute
+                self.session.save(update_fields=["duration_minutes"])
+                result = send_clinic_reminder_for_participant(
+                    tenant_id=self.tenant.pk, participant_id=participant.pk, now=self._at(20),
+                    repeat_interval_minutes=10, repeat_until=self._at(21),
+                )
+                self.assertEqual(result["sent"], 1)
+                expected = [self._at(20, minute) for minute in (10, 20) if minute < closing.minute]
+                self.assertEqual([call.kwargs["send_at"] for call in send.call_args_list if "send_at" in call.kwargs], expected)
+                send.reset_mock()
 
     def test_range_pending_dispatch_rechecks_cancellation_time_and_tenant(self):
         from apps.domains.messaging.scheduled import _clinic_participant_reminder_is_stale

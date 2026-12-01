@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.domains.clinic.models import SessionParticipant
-from apps.domains.clinic.time_ranges import participant_booking_window, session_window
+from apps.domains.clinic.time_ranges import manual_reminder_until, participant_booking_window, reminder_matches_booking, session_window
 from apps.shared.utils.student_contact import contact_phone
 
 
@@ -71,10 +71,8 @@ def participant_tenant_scope(*, tenant) -> Q:
     )
 
 
-def is_clinic_participant_reminder_active(*, participant_id: int, tenant_id: int) -> bool:
-    """Return whether a manual reminder still belongs to an active booking."""
-    return SessionParticipant.objects.filter(
-        id=participant_id,
+def clinic_reminder_bookings(tenant_id: int):
+    return SessionParticipant.objects.select_related("session").filter(
         tenant_id=tenant_id,
         status=SessionParticipant.Status.BOOKED,
         session__tenant_id=tenant_id,
@@ -82,10 +80,27 @@ def is_clinic_participant_reminder_active(*, participant_id: int, tenant_id: int
         student__deleted_at__isnull=True,
         checked_in_at__isnull=True,
         checked_out_at__isnull=True,
-    ).exists()
+        completed_at__isnull=True,
+    )
 
 
-def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=None) -> bool:
+def is_clinic_participant_reminder_active(*, tenant_id: int, participant_id: int | None = None,
+                                         session_id: int | None = None, student_id: int | None = None,
+                                         booking_evidence=None, issued_at=None) -> bool:
+    bookings = clinic_reminder_bookings(tenant_id)
+    if participant_id is not None:
+        bookings = bookings.filter(pk=participant_id)
+    elif session_id is not None and student_id is not None:
+        bookings = bookings.filter(session_id=session_id, student_id=student_id)
+    else:
+        return False
+    booking = bookings.first()
+    until = manual_reminder_until(booking) if booking else None
+    return bool(until and timezone.now() < until and reminder_matches_booking(booking, evidence=booking_evidence, issued_at=issued_at))
+
+
+def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=None, booking_evidence=None,
+                                     issued_at=None, delivery_until=None) -> bool:
     """Validate an exact time-range reminder again before queue/provider dispatch."""
     match = re.fullmatch(r"clinic_booking:(\d+):(\d+):(\d{8}):(\d{4})", origin_id)
     if not match:
@@ -95,7 +110,8 @@ def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=Non
         start = timezone.make_aware(datetime.strptime(date_text + time_text, "%Y%m%d%H%M"))
     except ValueError:
         return False
-    if start <= (now or timezone.now()):
+    current = now or timezone.now()
+    if current >= (delivery_until or start):
         return False
     participant = SessionParticipant.objects.select_related("session").filter(
         id=int(participant_id), tenant_id=tenant_id,
@@ -104,14 +120,19 @@ def is_clinic_booking_reminder_active(*, tenant_id: int, origin_id: str, now=Non
         booking_start_time=start.time(), booking_end_time__isnull=False,
         status=SessionParticipant.Status.BOOKED,
         student__tenant_id=tenant_id, student__deleted_at__isnull=True,
-        checked_out_at__isnull=True,
+        checked_in_at__isnull=True, checked_out_at__isnull=True, completed_at__isnull=True,
     ).first()
     if not participant:
+        return False
+    if (issued_at is not None or booking_evidence is not None) and not reminder_matches_booking(
+        participant, evidence=booking_evidence, issued_at=issued_at,
+    ):
         return False
     session = participant.session
     opening, closing = session_window(session)
     booking_start, ending = participant_booking_window(participant)
-    return booking_start == start.replace(tzinfo=None) and opening <= booking_start < ending <= closing
+    return (booking_start == start.replace(tzinfo=None) and opening <= booking_start < ending <= closing
+            and current < timezone.make_aware(ending, timezone.get_default_timezone()))
 
 
 __all__ = [

@@ -219,15 +219,12 @@ def _is_non_retryable_send_failure(reason: str) -> bool:
 
 
 def _assert_clinic_reminder_delivery_active(data: dict, *, business_tenant_id: int) -> None:
-    """A queued range reminder cannot outlive its exact active booking."""
+    """Recheck the booking when a queued reminder reaches the provider."""
     if data.get("event_type") != "clinic_reminder":
         return
-    origin = str(data.get("domain_object_id") or data.get("origin_id") or "")
-    if not origin.startswith("clinic_booking:"):
-        return
-    from apps.domains.clinic.contracts import is_clinic_booking_reminder_active
+    from apps.domains.messaging.clinic_booking_notices import clinic_reminder_is_current
 
-    if not is_clinic_booking_reminder_active(tenant_id=business_tenant_id, origin_id=origin):
+    if not clinic_reminder_is_current(tenant_id=business_tenant_id, payload=data):
         raise ValueError("clinic_booking_closed")
 
 

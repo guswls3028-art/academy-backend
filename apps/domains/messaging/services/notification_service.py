@@ -302,6 +302,14 @@ def send_event_notification(
     }
     if trigger == "clinic_reservation_created" and (context or {}).get("_booking_teacher_id"):
         payload["clinic_teacher_reference_id"] = context["_booking_teacher_id"]
+    if trigger == "clinic_reminder" and (context or {}).get("_clinic_reminder_booking"):
+        booking = context["_clinic_reminder_booking"]
+        guard = {"booking": booking}
+        if context.get("_clinic_reminder_until"):
+            guard["until"] = context["_clinic_reminder_until"]
+        payload["_clinic_reminder_guard"] = guard
+        if context.get("_clinic_reminder_reissue"):
+            payload["occurrence_key"] = f"{stable_occurrence}:{booking}"
 
     if send_at is not None:
         try:
