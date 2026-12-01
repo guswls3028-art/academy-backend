@@ -5,6 +5,11 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+공통 이미지의 Cyrus SASL 패키지 두 개는 Debian의 2026-11-14 보관본에서 받는다.
+sid 목록에서 검토된 버전이 교체된 뒤에도 같은 바이너리를 빌드에 사용하기 위한 설정이다.
+임시 다운로드 목록의 서명과 패키지 버전 `2.1.28+dfsg1-12`, arm64·amd64별
+SHA-256, 기존 라이브러리 심볼을 검사한다. [Debian 보관본](https://snapshot.debian.org/archive/debian/20261114T090000Z/dists/sid/)
+
 후보 빌드 전에 `prepare-build`가 배포 잠금을 갱신하고 여섯 ECR 저장소를
 이름으로 한 번에 조회한다. 모두 `IMMUTABLE_WITH_EXCLUSION`, 단 하나의
 `WILDCARD=latest` 예외, `scanOnPush=true`이면 쓰기 없이 빌드를 진행한다.
