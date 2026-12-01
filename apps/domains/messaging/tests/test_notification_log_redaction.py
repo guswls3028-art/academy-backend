@@ -37,6 +37,39 @@ class NotificationLogRedactionTests(TestCase):
         )
         TenantMembership.ensure_active(tenant=self.tenant, user=self.admin, role="owner")
 
+    def test_retiring_proxy_source_keeps_receipt_and_original_scope(self):
+        from apps.domains.messaging.credit_services import reserve_notification_credits, rollback_notification_credits
+        from apps.domains.messaging.selectors import notification_logs_for_business_tenant
+
+        source = Tenant.objects.create(name="원학원", code="retired-source")
+        other = Tenant.objects.create(name="다른 학원", code="active-source")
+        direct = NotificationLog.objects.create(tenant=self.tenant, success=True)
+        active = NotificationLog.objects.create(tenant=self.tenant, source_tenant=other, success=True)
+        proxy = NotificationLog.objects.create(
+            tenant=self.tenant, source_tenant=source, success=True,
+            message_mode="alimtalk", notification_type="withdrawal_complete",
+            business_idempotency_key="original-withdrawal",
+        )
+        source_id = source.pk
+        self.assertTrue(notification_logs_for_business_tenant(source).filter(pk=proxy.pk).exists())
+        Tenant.objects.filter(pk=source_id).delete()
+        proxy.refresh_from_db()
+        self.assertEqual(proxy.retired_source_tenant_id, source_id)
+        self.assertIsNone(proxy.source_tenant_id)
+        self.assertIsNone(proxy.active_business_tenant_id)
+        self.assertEqual(proxy.business_idempotency_key, "original-withdrawal")
+        self.assertEqual(list(notification_logs_for_business_tenant(self.tenant)), [direct])
+        self.assertEqual(list(notification_logs_for_business_tenant(other)), [active])
+        self.assertFalse(notification_logs_for_business_tenant(source_id).exists())
+        with self.assertRaisesMessage(ValueError, "notification_billing_tenant_mismatch"):
+            reserve_notification_credits(notification_log_id=proxy.pk, billing_tenant_id=self.tenant.pk, amount="1")
+        with self.assertRaisesMessage(ValueError, "notification_billing_tenant_mismatch"):
+            rollback_notification_credits(notification_log_id=proxy.pk, billing_tenant_id=self.tenant.pk)
+        request = self.factory.get(f"/api/v1/messaging/log/{proxy.pk}/")
+        force_authenticate(request, user=self.admin)
+        request.tenant = self.tenant
+        self.assertEqual(NotificationLogDetailView.as_view()(request, pk=proxy.pk).status_code, 404)
+
     def test_sensitive_notification_type_does_not_store_message_body(self):
         created = create_notification_log(
             tenant_id=self.tenant.id,
