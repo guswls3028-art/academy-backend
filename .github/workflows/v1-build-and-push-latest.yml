@@ -737,39 +737,7 @@ jobs:
         uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2
 
       - name: Ensure ECR repos
-        run: |
-          set -euo pipefail
-          for repo in academy-base academy-api academy-video-worker academy-messaging-worker academy-ai-worker-cpu academy-tools-worker; do
-            if ! aws ecr describe-repositories --repository-names "$repo" --region ${{ env.AWS_REGION }} >/dev/null 2>&1; then
-              aws ecr create-repository \
-                --repository-name "$repo" \
-                --image-tag-mutability IMMUTABLE_WITH_EXCLUSION \
-                --image-tag-mutability-exclusion-filters filterType=WILDCARD,filter=latest \
-                --image-scanning-configuration scanOnPush=true \
-                --region ${{ env.AWS_REGION }} >/dev/null
-            else
-              aws ecr put-image-tag-mutability \
-                --repository-name "$repo" \
-                --image-tag-mutability IMMUTABLE_WITH_EXCLUSION \
-                --image-tag-mutability-exclusion-filters filterType=WILDCARD,filter=latest \
-                --region ${{ env.AWS_REGION }} >/dev/null
-              aws ecr put-image-scanning-configuration \
-                --repository-name "$repo" \
-                --image-scanning-configuration scanOnPush=true \
-                --region ${{ env.AWS_REGION }} >/dev/null
-            fi
-            CONFIG=$(aws ecr describe-repositories --repository-names "$repo" --region ${{ env.AWS_REGION }} --query 'repositories[0]' --output json)
-            if ! jq -e '
-              .imageTagMutability == "IMMUTABLE_WITH_EXCLUSION" and
-              .imageScanningConfiguration.scanOnPush == true and
-              (.imageTagMutabilityExclusionFilters | length == 1) and
-              (.imageTagMutabilityExclusionFilters[0].filterType == "WILDCARD") and
-              (.imageTagMutabilityExclusionFilters[0].filter == "latest")
-            ' <<< "$CONFIG" >/dev/null; then
-              echo "::error::ECR tag mutability is not latest-only mutable for $repo"
-              exit 1
-            fi
-          done
+        run: python3 .github/scripts/converge_ecr_repositories.py
 
       # ── Base image (only when base-relevant files change) ──
       - name: Build and push academy-base (arm64)

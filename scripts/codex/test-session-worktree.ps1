@@ -123,9 +123,9 @@ try {
     Assert-True (
         @($inspectOutput -match "SESSION_WORKTREE_STATUS").Count -eq 2
     ) "Scoped Inspect must report only the requested paired worktrees."
-    Assert-True (@($inspectOutput -match "integration=ancestor").Count -eq 2) "Inspect must classify merged worktrees correctly."
+    Assert-True (@($inspectOutput -match 'branch=codex/contract-test-\S+ dirty=0 behind=0 ahead=0 integration=ancestor$').Count -eq 2) "Inspect must report each clean named branch at the fetched main revision."
     Assert-True ($inspectCounts.MergeBase -eq 0) "Merged inspection must reuse the ahead count instead of repeating ancestry queries."
-    Assert-True ($inspectCounts.Git -le 12) "Paired merged inspection must not regress its Git subprocess budget."
+    Assert-True ($inspectCounts.Git -le 8) "Paired inspection at the fetched main revision must not regress its Git subprocess budget."
 
     Set-Content -LiteralPath (Join-Path $backendWorktree "dirty.txt") -Value "dirty" -Encoding UTF8
     $dirtyRefused = $false
@@ -524,6 +524,9 @@ try {
         Assert-True (Test-Path -LiteralPath $detachedPath) "A detached identity mismatch removed data."
     }
     Set-Content -LiteralPath (Join-Path $detachedPath "detached-unique.txt") -Value "keep" -Encoding UTF8
+    $detachedInspect = @(& $scriptUnderTest -Action Inspect -Session detached-test -Repository backend `
+        -WorkspaceRoot $fixtureRoot -SkipFetch)
+    Assert-True (@($detachedInspect -match 'branch=\(detached\) dirty=1 behind=0 ahead=0 integration=ancestor$').Count -eq 1) "Inspect must report a detached HEAD and count its untracked file."
     foreach ($committed in @($false, $true)) {
         if ($committed) {
             [void](Invoke-Git -Root $detachedPath -Arguments @("add", "detached-unique.txt"))

@@ -42,7 +42,7 @@ $requiredProductionMarkers = @(
     "Gate all candidate images on completed ECR critical scan",
     "scripts/v1/ecr-critical-scan-gate.py",
     "docs/ssot/ecr-critical-risk-acceptance.json",
-    ".imageScanningConfiguration.scanOnPush == true",
+    "python3 .github/scripts/converge_ecr_repositories.py",
     "needs.build-and-push.result == 'success'",
     "contents: read",
     'ssh-key: ${{ secrets.ACADEMY_RELEASE_DEPLOY_KEY }}'
