@@ -70,6 +70,19 @@ class NotificationLogRedactionTests(TestCase):
         request.tenant = self.tenant
         self.assertEqual(NotificationLogDetailView.as_view()(request, pk=proxy.pk).status_code, 404)
 
+    def test_source_retirement_waits_for_unresolved_proxy_delivery(self):
+        from django.db.models.deletion import ProtectedError
+        from django.db import transaction
+
+        source = Tenant.objects.create(name="진행 중", code="in-flight-proxy")
+        proxy = NotificationLog.objects.create(tenant=self.tenant, source_tenant=source, status="sending")
+        with self.assertRaises(ProtectedError), transaction.atomic():
+            source.delete()
+        proxy.refresh_from_db()
+        self.assertEqual(proxy.source_tenant_id, source.pk)
+        self.assertIsNone(proxy.retired_source_tenant_id)
+        self.assertTrue(Tenant.objects.filter(pk=source.pk).exists())
+
     def test_sensitive_notification_type_does_not_store_message_body(self):
         created = create_notification_log(
             tenant_id=self.tenant.id,

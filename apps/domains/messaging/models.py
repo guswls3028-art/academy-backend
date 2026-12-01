@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from django.db import models
 from django.core.exceptions import ValidationError
+from django.db.models.deletion import ProtectedError
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 
@@ -153,11 +154,13 @@ class NotificationLog(models.Model):
 
 @receiver(pre_delete, sender="core.Tenant")
 def preserve_proxy_log_source(sender, instance, using, **kwargs):
-    # Serialize concurrent source-FK inserts with the deletion transaction.
-    if sender._base_manager.using(using).select_for_update().filter(pk=instance.pk).exists():
-        NotificationLog.objects.using(using).filter(source_tenant_id=instance.pk).exclude(
-            tenant_id=instance.pk,
-        ).update(retired_source_tenant_id=instance.pk)
+    # A source FK insert must settle before its receipt can be retired.
+    if not sender._base_manager.using(using).select_for_update().filter(pk=instance.pk).exists():
+        return
+    proxy = NotificationLog.objects.using(using).filter(source_tenant_id=instance.pk).exclude(tenant_id=instance.pk)
+    if proxy.exclude(status__in=("sent", "failed")).exists():
+        raise ProtectedError("Resolve pending proxy deliveries before retiring their source academy.", [instance])
+    proxy.update(retired_source_tenant_id=instance.pk)
 
 
 class AlimtalkChannelBinding(models.Model):

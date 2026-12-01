@@ -72,7 +72,8 @@ def notification_logs_for_business_tenant(tenant):
     tenant_id = int(getattr(tenant, "id", tenant))
     return NotificationLog.objects.filter(
         Q(source_tenant_id=tenant_id)
-        | Q(source_tenant_id__isnull=True, retired_source_tenant_id__isnull=True, tenant_id=tenant_id)
+        | Q(source_tenant_id__isnull=True, tenant_id=tenant_id),
+        retired_source_tenant_id__isnull=True,
     )
 
 
