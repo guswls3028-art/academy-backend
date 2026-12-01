@@ -375,21 +375,14 @@ class HomeworkScoreViewSet(ModelViewSet):
                 )
                 progress_info = {"dispatched": True, "reason": None}
 
-            try:
-                with transaction.atomic():
-                    sync_homework_clinic_link(
-                        enrollment_id=score_obj.enrollment_id,
-                        session=score_obj.session,
-                        homework_id=score_obj.homework_id,
-                        passed=bool(score_obj.passed),
-                        score=score_obj.score,
-                        max_score=score_obj.max_score,
-                    )
-            except Exception:
-                logger.exception(
-                    "partial_update: clinic link sync failed (hw=%s, enrollment=%s)",
-                    score_obj.homework_id, score_obj.enrollment_id,
-                )
+            sync_homework_clinic_link(
+                enrollment_id=score_obj.enrollment_id,
+                session=score_obj.session,
+                homework_id=score_obj.homework_id,
+                passed=bool(score_obj.passed),
+                score=score_obj.score,
+                max_score=score_obj.max_score,
+            )
 
         data = self.get_serializer(score_obj).data
         data["progress"] = progress_info
@@ -606,21 +599,14 @@ class HomeworkScoreViewSet(ModelViewSet):
                         obj.meta = existing_meta or None
                         obj.save(update_fields=["meta", "updated_at"])
 
-                try:
-                    with transaction.atomic():
-                        sync_homework_clinic_link(
-                            enrollment_id=enrollment_id,
-                            session=session,
-                            homework_id=homework_id,
-                            passed=bool(obj.passed),
-                            score=obj.score,
-                            max_score=obj.max_score,
-                        )
-                except Exception:
-                    logger.exception(
-                        "quick_patch: clinic link sync failed (hw=%s, enrollment=%s)",
-                        homework_id, enrollment_id,
-                    )
+                sync_homework_clinic_link(
+                    enrollment_id=enrollment_id,
+                    session=session,
+                    homework_id=homework_id,
+                    passed=bool(obj.passed),
+                    score=obj.score,
+                    max_score=obj.max_score,
+                )
 
                 schedule_homework_score_progress(
                     session_id=session.id, enrollment_ids=[enrollment_id],

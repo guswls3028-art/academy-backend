@@ -33,6 +33,7 @@ class ScoreBlockSerializer(serializers.Serializer):
     passed = serializers.BooleanField(allow_null=True)
     clinic_required = serializers.BooleanField()
     teacher_accepted = serializers.BooleanField(required=False)
+    submission_state = serializers.ChoiceField(choices=["needs_submission", "awaiting_review"], required=False)
 
     is_locked = serializers.BooleanField()
     lock_reason = serializers.CharField(allow_null=True, allow_blank=True)
@@ -174,6 +175,7 @@ class SessionScoreRowSerializer(serializers.Serializer):
 
 
 class AssessmentCorrectionUpdateSerializer(serializers.Serializer):
+    homework_assignment_id = serializers.IntegerField(min_value=1, required=False)
     enrollment_id = serializers.IntegerField(min_value=1)
     source_type = serializers.ChoiceField(choices=["exam", "homework"])
     source_id = serializers.IntegerField(min_value=1)

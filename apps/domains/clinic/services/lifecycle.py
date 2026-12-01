@@ -33,6 +33,7 @@ from apps.support.clinic.session_dependencies import (
     clinic_reasons_for_unresolved_auto_links,
     enrollments_for_clinic_tenant,
     locked_clinic_links_for_participant_plan,
+    clinic_link_for_homework_plan,
     preferred_active_enrollment_id_for_student_session,
     send_clinic_event_notification,
     student_has_current_required_clinic_target,
@@ -256,7 +257,7 @@ def _plan_link_is_valid_for_participant(*, participant, clinic_link, target_lect
             SessionParticipant.Status.REJECTED,
         }
         and clinic_link.tenant_id == participant.tenant_id
-        and clinic_link.is_auto
+        and (clinic_link.is_auto or clinic_link.is_homework_plan)
         and clinic_link.resolved_at is None
         and enrollment.tenant_id == participant.tenant_id
         and enrollment.student_id == participant.student_id
@@ -307,6 +308,7 @@ def replace_participant_clinic_plan(
     participant_id: int,
     clinic_link_ids,
     actor,
+    homework_assignment_id=None,
 ) -> SessionParticipant:
     """Replace the exact participant-scoped plan while retaining removal history."""
     try:
@@ -339,6 +341,13 @@ def replace_participant_clinic_plan(
         int(lecture.id) for lecture in participant.session.target_lectures.all()
     }
 
+    if homework_assignment_id is not None:
+        link_id = clinic_link_for_homework_plan(
+            tenant=tenant, student_id=participant.student_id, assignment_id=homework_assignment_id,
+        )
+        if not link_id:
+            raise Conflict("과제 배정 또는 검사 상태가 변경되었습니다. 목록을 다시 확인해 주세요.")
+        normalized_ids = sorted(set(normalized_ids) | {link_id})
     links = locked_clinic_links_for_participant_plan(
         clinic_link_ids=normalized_ids,
     )
@@ -1046,7 +1055,7 @@ def _lock_active_student_for_booking(*, tenant, student):
     return locked_student
 
 
-def _validate_student_session_eligibility(*, tenant, student, session) -> None:
+def _validate_student_session_eligibility(*, tenant, student, session, require_active_enrollment=True) -> None:
     if not session:
         return
     if getattr(session, "tenant_id", None) != getattr(tenant, "id", None):
@@ -1063,9 +1072,11 @@ def _validate_student_session_eligibility(*, tenant, student, session) -> None:
         if not student.school_type or session.target_school_type != student.school_type:
             raise PermissionDenied("해당 클리닉은 다른 학교 유형 대상입니다.")
     target_lecture_ids = set(session.target_lectures.values_list("id", flat=True))
-    if target_lecture_ids:
+    if target_lecture_ids or require_active_enrollment:
         enrolled_lecture_ids = active_enrolled_lecture_ids_for_student(tenant, student)
-        if not target_lecture_ids & enrolled_lecture_ids:
+        if require_active_enrollment and not enrolled_lecture_ids:
+            raise PermissionDenied("활성 수강이 있어야 클리닉을 신청할 수 있습니다.")
+        if target_lecture_ids and not target_lecture_ids & enrolled_lecture_ids:
             raise PermissionDenied("해당 클리닉은 특정 강의 수강생 대상입니다.")
 
 
@@ -1461,7 +1472,6 @@ def create_participant(
         source = SessionParticipant.Source.STUDENT_REQUEST
         if not session:
             raise ValidationError({"detail": "등록 가능한 클리닉을 선택해주세요. 해당 날짜에 열린 클리닉만 신청할 수 있습니다."})
-        _validate_student_session_eligibility(tenant=tenant, student=request_student, session=session)
         if not student_request_memo:
             student_request_memo = memo
         memo = ""
@@ -1495,6 +1505,7 @@ def create_participant(
     )
     late_request = False
     if request_student:
+        _validate_student_session_eligibility(tenant=tenant, student=request_student, session=session)
         requested_status, late_request = student_booking_status(tenant, session, booking_start_time, booking_end_time)
     if session:
         _assert_session_capacity(
@@ -1528,12 +1539,15 @@ def create_participant(
         participant_role = "target"
     participant_role = validated_data.get("participant_role") or participant_role
 
-    if not enrollment_id and student:
+    if request_student or (not enrollment_id and student):
         enrollment_id = _preferred_active_enrollment_id(
             tenant=tenant,
             student=student,
             session=session,
+            preferred_enrollment_id=enrollment_id,
         )
+    if request_student and enrollment_id is None:
+        raise PermissionDenied("신청할 수 있는 활성 수강이 없습니다.")
 
     clinic_reason = (
         validated_data["clinic_reason"]
@@ -1820,7 +1834,9 @@ def change_participant_booking(
     except Session.DoesNotExist as exc:
         raise NotFound("변경할 세션을 찾을 수 없습니다.") from exc
 
-    _validate_student_session_eligibility(tenant=tenant, student=booking_student, session=new_session)
+    _validate_student_session_eligibility(
+        tenant=tenant, student=booking_student, session=new_session, require_active_enrollment=not is_staff_change,
+    )
     booking_start_time, booking_end_time = _validated_booking_range(
         session=new_session,
         booking_start_time=booking_start_time,
@@ -1868,6 +1884,8 @@ def change_participant_booking(
         session=new_session,
         preferred_enrollment_id=old_booking.enrollment_id,
     )
+    if not is_staff_change and enrollment_id is None:
+        raise PermissionDenied("변경할 수 있는 활성 수강이 없습니다.")
 
     try:
         new_booking = SessionParticipant.objects.create(
@@ -1882,6 +1900,10 @@ def change_participant_booking(
             ),
             enrollment_id=enrollment_id,
             participant_role="manual",
+            clinic_reason=(
+                old_booking.clinic_reason if old_booking.enrollment_id == enrollment_id
+                else _clinic_reason_for_enrollment(tenant=tenant, enrollment_id=enrollment_id)
+            ),
             memo=old_booking.memo or "",
             student_request_memo=next_student_request_memo or "",
             requested_after_cutoff=late_request,

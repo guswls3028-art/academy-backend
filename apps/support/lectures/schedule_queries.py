@@ -6,15 +6,17 @@ from apps.domains.lectures.services.schedules import schedule_enrollment_ids
 from apps.support.lectures.schedule_dependencies import Attendance, SessionEnrollment
 
 
-def student_schedule_annotations(*, tenant, student, session_ref="pk", date_ref="date"):
+def student_schedule_annotations(*, tenant, student, session_ref="pk", date_ref="date", enrollment_ref=None, end_time_ref=None):
     schedule = SessionScheduleMembership.objects.filter(
         schedule__session_id=OuterRef(session_ref), schedule__session__lecture__tenant=tenant,
         session_enrollment__session_id=OuterRef(session_ref), session_enrollment__tenant=tenant,
         session_enrollment__enrollment__tenant=tenant,
         session_enrollment__enrollment__student=student,
     ).order_by("pk")
+    if enrollment_ref is not None:
+        schedule = schedule.filter(session_enrollment__enrollment_id=OuterRef(enrollment_ref))
     configured = SessionSchedule.objects.filter(session_id=OuterRef(session_ref), session__lecture__tenant=tenant)
-    return {
+    annotations = {
         "schedule_configured": Exists(configured),
         "effective_date": Case(
             When(Exists(configured), then=Subquery(schedule.values("schedule__date")[:1])),
@@ -23,6 +25,11 @@ def student_schedule_annotations(*, tenant, student, session_ref="pk", date_ref=
         "schedule_label": Subquery(schedule.values("schedule__label")[:1]),
         "schedule_start_time": Subquery(schedule.values("schedule__start_time")[:1]),
     }
+    if end_time_ref is not None:
+        annotations["effective_end_time"] = Case(
+            When(Exists(configured), then=Subquery(schedule.values("schedule__end_time")[:1])), default=F(end_time_ref),
+        )
+    return annotations
 
 
 def staff_schedule_progress_annotations(*, tenant, day):

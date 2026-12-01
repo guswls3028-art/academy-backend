@@ -1,13 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 import uuid
-from threading import Event
+from threading import Barrier, Event
 from time import monotonic, sleep
 from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.apps import apps
-from django.db import close_old_connections, connection, transaction
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.test import TestCase, TransactionTestCase
 from django.urls import resolve, reverse
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -24,6 +24,7 @@ from apps.domains.progress.test_support import (
     submit_homework_retake_fixture,
 )
 from apps.domains.students.models import Student
+from apps.support.homework_results.score_dependencies import sync_homework_clinic_link
 from apps.support.submissions.dependencies import homework_submission_revisions
 
 
@@ -31,6 +32,7 @@ User = get_user_model()
 ScoreEditDraft = apps.get_model("results", "ScoreEditDraft")
 Submission = apps.get_model("submissions", "Submission")
 SubmissionMedia = apps.get_model("submissions", "SubmissionMedia")
+ClinicLink = apps.get_model("progress", "ClinicLink")
 
 
 class HomeworkQuickPatchScopeTests(TestCase):
@@ -372,6 +374,64 @@ class HomeworkQuickPatchScopeTests(TestCase):
         self.assertEqual(response.data["id"], score.id)
         self.assertEqual(score.score, 80)
         self.assertEqual(score.reviewed_submission_revision, "")
+
+    def test_quick_patch_rolls_back_clinic_insert_failure_and_retries_empty_cell(self):
+        payload = {
+            "session_id": self.session.id,
+            "homework_id": self.homework.id,
+            "enrollment_id": self.assigned_enrollment.id,
+            "score": 30,
+            "expected_updated_at": None,
+        }
+        original_save = ClinicLink.save
+
+        def violate_required_field(link, *args, **kwargs):
+            link.reason = None
+            return original_save(link, *args, **kwargs)
+
+        with self.captureOnCommitCallbacks() as callbacks:
+            with patch.object(ClinicLink, "save", violate_required_field), self.assertRaises(IntegrityError):
+                self._quick_patch(payload)
+        self.assertEqual(callbacks, [])
+        self.assertFalse(HomeworkScore.objects.filter(homework=self.homework).exists())
+        self.assertFalse(ClinicLink.objects.filter(tenant=self.tenant).exists())
+
+        saved = self._quick_patch(payload)
+        score = HomeworkScore.objects.get(pk=saved.data["id"])
+        self.assertEqual((score.score, score.clinic_required), (30, True))
+        link = ClinicLink.objects.get(tenant=self.tenant, enrollment=score.enrollment,
+                                      session=self.session, source_type="homework", source_id=self.homework.id)
+        self.assertEqual((link.cycle_no, link.resolved_at), (1, None))
+
+    def test_partial_update_rolls_back_clinic_resolution_failure_and_retries(self):
+        failed = self._quick_patch({
+            "session_id": self.session.id,
+            "homework_id": self.homework.id,
+            "enrollment_id": self.assigned_enrollment.id,
+            "score": 30,
+        })
+        score = HomeworkScore.objects.get(pk=failed.data["id"])
+        link = ClinicLink.objects.get(tenant=self.tenant, source_id=self.homework.id)
+        previous_version = score.updated_at
+        with self.captureOnCommitCallbacks() as callbacks:
+            with patch.object(ClinicLink, "save", side_effect=RuntimeError("clinic resolution failed")):
+                with self.assertRaisesRegex(RuntimeError, "clinic resolution failed"):
+                    self._partial_update(score, {"score": 95})
+        self.assertEqual(callbacks, [])
+        score.refresh_from_db()
+        link.refresh_from_db()
+        self.assertEqual((score.score, score.clinic_required, score.updated_at), (30, True, previous_version))
+        self.assertIsNone(link.resolved_at)
+        self.assertEqual(link.resolution_history, [])
+
+        self._partial_update(score, {"score": 95})
+        self._partial_update(score, {"score": 95})
+        score.refresh_from_db()
+        link.refresh_from_db()
+        self.assertEqual((score.score, score.passed, score.clinic_required), (95, True, False))
+        self.assertEqual(link.resolution_type, ClinicLink.ResolutionType.HOMEWORK_PASS)
+        self.assertIsNotNone(link.resolved_at)
+        self.assertEqual(len(link.resolution_history), 1)
 
     def test_explicit_score_review_captures_current_submission_revision(self):
         submission = Submission.objects.create(
@@ -783,6 +843,35 @@ class HomeworkQuickPatchCreateRaceTests(TransactionTestCase):
             return response.status_code, dict(response.data)
         finally:
             close_old_connections()
+
+    @skipUnless(connection.vendor == "postgresql", "unique create race requires PostgreSQL")
+    def test_concurrent_clinic_insert_keeps_both_transactions_usable(self):
+        inserts = Barrier(2, timeout=10)
+        original_save = ClinicLink.save
+
+        def concurrent_insert(link, *args, **kwargs):
+            inserts.wait()
+            return original_save(link, *args, **kwargs)
+
+        def sync_and_read():
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    sync_homework_clinic_link(
+                        enrollment_id=self.enrollment.pk, session=self.session,
+                        homework_id=self.homework.pk, passed=False, score=30, max_score=100,
+                    )
+                    return ClinicLink.objects.get(
+                        tenant=self.tenant, enrollment=self.enrollment, session=self.session,
+                        source_type="homework", source_id=self.homework.pk, resolved_at=None,
+                    ).pk
+            finally:
+                close_old_connections()
+
+        with patch.object(ClinicLink, "save", concurrent_insert), ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(sync_and_read)
+            second = pool.submit(sync_and_read)
+            self.assertEqual(first.result(timeout=20), second.result(timeout=20))
 
     @skipUnless(connection.vendor == "postgresql", "unique create race requires PostgreSQL")
     def test_expected_empty_cell_create_race_allows_one_winner_and_one_conflict(self):

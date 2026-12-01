@@ -134,6 +134,9 @@
             "nullable": true,
             "type": "integer"
           },
+          "homework_assignment_id": {
+            "type": "integer"
+          },
           "homework_cutline": {
             "format": "double",
             "nullable": true,
@@ -273,6 +276,9 @@
           "student_phone": {
             "default": "",
             "type": "string"
+          },
+          "submission_state": {
+            "$ref": "#/components/schemas/SubmissionStateEnum"
           }
         },
         "required": [
@@ -1558,6 +1564,10 @@
       },
       "ClinicPlanReplaceRequest": {
         "properties": {
+          "homework_assignment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "planned_clinic_link_ids": {
             "items": {
               "minimum": 1,
@@ -24381,6 +24391,14 @@
           "session_title"
         ],
         "type": "object"
+      },
+      "SubmissionStateEnum": {
+        "description": "* `needs_submission` - needs_submission\n* `awaiting_review` - awaiting_review",
+        "enum": [
+          "needs_submission",
+          "awaiting_review"
+        ],
+        "type": "string"
       },
       "SubmissionStatusEnum": {
         "description": "* `submitted` - Submitted\n* `dispatched` - Dispatched\n* `extracting` - Extracting\n* `answers_ready` - Answers Ready\n* `grading` - Grading\n* `done` - Done\n* `failed` - Failed\n* `needs_identification` - Needs Identification\n* `superseded` - Superseded",

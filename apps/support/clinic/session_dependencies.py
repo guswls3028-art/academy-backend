@@ -76,7 +76,7 @@ def preferred_active_enrollment_id_for_student_session(
     booking never points at the student's latest unrelated course.
     """
     from apps.domains.enrollment.selectors import active_enrollments_for_student
-    from apps.domains.progress.models import ClinicLink
+    from apps.support.clinic.idcard_dependencies import unresolved_auto_clinic_links
 
     enrollments = active_enrollments_for_student(tenant=tenant, student=student)
     if session is not None:
@@ -86,40 +86,26 @@ def preferred_active_enrollment_id_for_student_session(
         if target_lecture_ids:
             enrollments = enrollments.filter(lecture_id__in=target_lecture_ids)
 
-    candidate_ids = list(enrollments.values_list("id", flat=True))
+    candidate_ids = list(enrollments.order_by("-enrolled_at", "-id").values_list("id", flat=True))
     if not candidate_ids:
         return None
+    if len(candidate_ids) == 1:
+        return int(candidate_ids[0])
 
     preferred_id = (
         int(preferred_enrollment_id)
         if preferred_enrollment_id in candidate_ids
         else None
     )
-    unresolved = ClinicLink.objects.filter(
-        tenant=tenant,
-        enrollment_id__in=candidate_ids,
-        is_auto=True,
-        resolved_at__isnull=True,
-    )
-    if preferred_id and unresolved.filter(enrollment_id=preferred_id).exists():
+    targets = unresolved_auto_clinic_links(tenant=tenant, enrollment_ids=candidate_ids)
+    if preferred_id and any(link.enrollment_id == preferred_id for link in targets):
         return preferred_id
-
-    unresolved_id = (
-        unresolved.order_by("-created_at", "-id")
-        .values_list("enrollment_id", flat=True)
-        .first()
-    )
-    if unresolved_id:
-        return int(unresolved_id)
+    if targets:
+        return int(targets[0].enrollment_id)
     if preferred_id:
         return preferred_id
 
-    enrollment_id = (
-        enrollments.order_by("-enrolled_at", "-id")
-        .values_list("id", flat=True)
-        .first()
-    )
-    return int(enrollment_id) if enrollment_id else None
+    return int(candidate_ids[0])
 
 
 def active_students_for_clinic_tenant(tenant):
@@ -343,6 +329,31 @@ def locked_clinic_links_for_participant_plan(*, clinic_link_ids):
         .select_related("enrollment", "session")
         .order_by("id")
     )
+
+
+def clinic_link_for_homework_plan(*, tenant, student_id, assignment_id):
+    """Materialize a source link only when staff select an outstanding assignment."""
+    from apps.domains.homework.models import HomeworkAssignment
+    from apps.domains.progress.models import ClinicLink
+    from apps.support.homework.clinic_assignments import outstanding_homework_assignments
+
+    locked = HomeworkAssignment.objects.select_for_update(of=("self",)).filter(
+        tenant=tenant, pk=assignment_id, enrollment__student_id=student_id,
+    ).first()
+    if locked is None:
+        return None
+    rows = outstanding_homework_assignments(tenant=tenant, assignment_id=assignment_id)
+    if not rows:
+        return None
+    assignment = rows[0]
+    if assignment.open_clinic_link_id:
+        return assignment.open_clinic_link_id
+    link = ClinicLink.objects.create(
+        tenant=tenant, enrollment_id=assignment.enrollment_id, session_id=assignment.session_id,
+        source_type="homework", source_id=assignment.homework_id, cycle_no=1, is_auto=False,
+        reason=ClinicLink.Reason.TEACHER_RECOMMEND, meta={"kind": ClinicLink.HOMEWORK_PLAN_KIND},
+    )
+    return link.pk
 
 
 def _clinic_recipient_targets(send_to: str) -> tuple[str, ...]:
