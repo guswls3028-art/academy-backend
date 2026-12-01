@@ -18,10 +18,10 @@ case "${architecture}" in
     *) echo "Unsupported Cyrus package architecture: ${architecture}" >&2; exit 1 ;;
 esac
 
-# Authenticate Debian's fixed packages in a temporary, download-only APT state.
-# Never add unstable to the builder/runtime sources or upgrade its dependencies.
+# Use a dated, signed index that still lists both reviewed binaries. Only this
+# temporary download source uses historical metadata, as in fetch-fixed-libpq.sh.
 mkdir -p "${work_root}/lists/partial" "${output_root}"
-printf '%s\n' 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian sid main' >"${work_root}/sources.list"
+printf '%s\n' 'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261114T090000Z/ sid main' >"${work_root}/sources.list"
 apt_fixed() {
     apt-get -o "Dir::Etc::sourcelist=${work_root}/sources.list" \
         -o 'Dir::Etc::sourceparts=-' -o "Dir::State::lists=${work_root}/lists" "$@"
