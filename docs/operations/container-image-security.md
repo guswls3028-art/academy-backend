@@ -5,6 +5,23 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+### util-linux 2.41.6 호환 빌드
+
+12월 2일 검증 이미지 5개에서 Debian `util-linux 2.41.5-0+deb13u1`의
+CVE-2026-76642, CVE-2026-78408, CVE-2026-78409, CVE-2026-78410이 High로
+보고됐다. 검증 이미지 세트 발행이 중단됐고 해당 실행의 임시 태그 5개를 정리했다.
+[검증 실행](https://github.com/guswls3028-art/academy-backend/actions/runs/46767339209)
+
+공통 이미지는 공식 2.41 유지보수판과 trixie의 기존 Debian 패키징을 조합한다.
+`build-util-linux.sh`가 두 소스의 SHA-256과 Debian이 배포하는 업스트림 키로
+서명을 확인한다. 안정판에서 가져온 패치 두 개는 2.41.6에 이미 포함됐음을
+대조하고 Debian 패키지 빌드와 단위 검사를 일반 사용자로 실행한다.
+[공식 릴리스](https://github.com/util-linux/util-linux/releases/tag/v2.41.6) · [Debian 패키지 상태](https://security-tracker.debian.org/tracker/source-package/util-linux)
+
+런타임은 기존에 설치된 이 소스의 패키지를 같은 빌드에서 교체한다.
+`verify-util-linux.sh`는 각 패키지의 원본 버전, APT 의존성, 파일시스템 조회와
+파일 잠금을 확인한다. 배포에는 여섯 이미지의 완료 스캔과 기존 격리 실사용 검사가 필요하다.
+
 공통 이미지의 Cyrus SASL 패키지 두 개는 Debian의 2026-11-14 보관본에서 받는다.
 sid 목록에서 검토된 버전이 교체된 뒤에도 같은 바이너리를 빌드에 사용하기 위한 설정이다.
 임시 다운로드 목록의 서명과 패키지 버전 `2.1.28+dfsg1-12`, arm64·amd64별
