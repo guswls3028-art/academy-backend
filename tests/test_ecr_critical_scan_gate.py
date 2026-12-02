@@ -497,9 +497,9 @@ def test_base_image_requires_security_fixed_util_linux() -> None:
 
     assert "from=util-linux-build,source=/out" in dockerfile
     assert "sh /usr/local/bin/verify-util-linux.sh" in dockerfile
-    assert "package_version=2.41.6-0+deb13u1+academy1" in build
+    assert "package_version=2.41.6-0+deb13u1+academy2" in build
     assert "gpgv --keyring" in build
-    assert "version=2.41.6-0+deb13u1+academy1" in verify
+    assert "version=2.41.6-0+deb13u1+academy2" in verify
     assert '${source:Version}' in verify
 
 
