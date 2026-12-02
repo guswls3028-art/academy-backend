@@ -62,6 +62,25 @@ printf '%s\n' upstream-stable-update.patch >> "${series}"
 mv debian/changelog.new debian/changelog
 
 apt-get build-dep -y --no-install-recommends --no-remove "${source_root}"
+# BuildKit may deny the all-options personality change. Probe with the
+# distribution binary under the test user, then require the same denial
+# from the built binary. Keep every option and every subtest running.
+if [ "$(uname -m)" = aarch64 ] && grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status; then
+    denied='setarch: failed to set personality to aarch64: Operation not permitted'
+    if setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs \
+        env LC_ALL=C /usr/bin/setarch aarch64 -vRFZLXBIST3 echo success \
+        > "${work_root}/probe.out" 2> "${work_root}/probe.err"; then
+        test "$(tail -n 1 "${work_root}/probe.out")" = success
+    else
+        test "$?" -eq 1
+        test "$(cat "${work_root}/probe.err")" = "${denied}"
+        fixture=tests/expected/misc/setarch-options
+        test "$(tail -n 2 "${fixture}")" = "$(printf "Execute command \`echo'.\nsuccess")"
+        head -n -2 "${fixture}" > "${fixture}.restricted"
+        mv "${fixture}.restricted" "${fixture}"
+        printf '%s\n' "${denied}" >> "${fixture}.err"
+    fi
+fi
 chown -R nobody:nogroup "${work_root}"
 # Build and run the distribution tests as an unprivileged user.
 setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs \
