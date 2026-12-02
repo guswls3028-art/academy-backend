@@ -15,7 +15,9 @@ CVE-2026-76642, CVE-2026-78408, CVE-2026-78409, CVE-2026-78410이 High로
 공통 이미지는 공식 2.41 유지보수판과 trixie의 기존 Debian 패키징을 조합한다.
 `build-util-linux.sh`가 두 소스의 SHA-256과 Debian이 배포하는 업스트림 키로
 서명을 확인한다. 안정판에서 가져온 패치 두 개는 2.41.6에 이미 포함됐음을
-대조하고 Debian 패키지 빌드와 단위 검사를 일반 사용자로 실행한다.
+대조한다. ARM64에서 확인된 누락 헤더와 후속 보안 수정을 포함한 공식 유지보수 브랜치의
+변경분(`ba905a187495`까지)을 SHA-256으로 고정해 적용한다. Debian 패키지 빌드와
+단위 검사는 일반 사용자로 실행한다.
 [공식 릴리스](https://github.com/util-linux/util-linux/releases/tag/v2.41.6) · [Debian 패키지 상태](https://security-tracker.debian.org/tracker/source-package/util-linux)
 
 런타임은 기존에 설치된 이 소스의 패키지를 같은 빌드에서 교체한다.
