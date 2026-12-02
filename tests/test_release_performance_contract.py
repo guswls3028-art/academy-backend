@@ -34,8 +34,17 @@ def test_selected_base_build_refreshes_apt_packages() -> None:
     dockerfile = _read(REPO_ROOT / "docker" / "Dockerfile.base")
     workflow = _read(WORKFLOW)
 
-    assert dockerfile.count("ARG APT_REFRESH_TOKEN=manual") == 2
-    assert dockerfile.count('RUN test -n "${APT_REFRESH_TOKEN}"') == 2
+    stages = re.split(r"^FROM [^\n]+\n", dockerfile, flags=re.MULTILINE)[1:]
+    assert len(stages) == 3
+    for stage in stages:
+        assert "ARG APT_REFRESH_TOKEN=manual" in stage
+        # The package bind mount may precede the command in the same RUN.
+        assert re.search(
+            r'^RUN (?:--mount=[^\s]+\s+)?test -n "\$\{APT_REFRESH_TOKEN\}"\s+'
+            r'&& sh /usr/local/bin/upgrade-apt\.sh',
+            stage.replace("\\\n", " "),
+            re.MULTILINE,
+        )
     assert (
         "build-args: APT_REFRESH_TOKEN="
         "${{ github.run_id }}-${{ github.run_attempt }}"

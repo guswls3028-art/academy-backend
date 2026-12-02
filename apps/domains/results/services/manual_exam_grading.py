@@ -42,7 +42,7 @@ from apps.domains.results.services.exam_result_excel_import import (
 from apps.support.exams.numeric_short_answer import (
     math_numeric_short_answer_question_ids,
 )
-from apps.support.omr.contract_builder import supports_essay_score_marks
+from apps.support.results.paper_grading import effective_grid_exam
 from apps.support.omr.essay_score_marks import essay_score_marks_enabled_for_exam
 from apps.support.omr.score_shape import get_exam_score_shape
 from apps.support.results.admin_exam_dependencies import (
@@ -159,6 +159,10 @@ def build_manual_grading_sheet(*, exam: Any, tenant: Any) -> dict[str, Any]:
         if "시험 문항을 먼저 등록해 주세요." not in str(exc):
             raise
         questions = []
+    exam = effective_grid_exam(
+        exam, has_choices=any(q.kind == "choice" for q in questions),
+        has_essays=any(q.kind == "essay" and q.has_assigned_points for q in questions),
+    )
     candidates = _exam_candidates(exam=exam, tenant=tenant)
     editable_ids = _editable_question_ids(exam=exam, questions=questions)
     question_answer_types = _question_answer_types(
@@ -196,7 +200,7 @@ def build_manual_grading_sheet(*, exam: Any, tenant: Any) -> dict[str, Any]:
         question.number: question
         for question in questions
         if question.kind == "essay" and question.has_assigned_points and question.question_id in editable_ids
-    } if supports_essay_score_marks(exam) else {}
+    } if exam.manual_grading_method == "score" else {}
     essay_reads = omr_essay_score_reads_for_manual_grading(
         tenant=tenant,
         exam_id=int(exam.id),
@@ -303,6 +307,7 @@ def build_manual_grading_sheet(*, exam: Any, tenant: Any) -> dict[str, Any]:
         ],
         "rows": rows,
         "omr_essay_score_marks": {
+            "auto_apply_supported": True,
             "enabled": essay_score_marks_enabled_for_exam(exam=exam, tenant=tenant),
             "beta": True,
             "proposal_count": proposal_count,
@@ -386,6 +391,10 @@ def plan_manual_grading(
     payload: Any,
 ) -> ManualGradePlan:
     questions = _question_specs(exam=exam, tenant=tenant)
+    exam = effective_grid_exam(
+        exam, has_choices=any(q.kind == "choice" for q in questions),
+        has_essays=any(q.kind == "essay" and q.has_assigned_points for q in questions),
+    )
     candidates = _exam_candidates(exam=exam, tenant=tenant)
     editable_ids = _editable_question_ids(exam=exam, questions=questions)
     questions, question_score_updates, original_question_scores, score_errors = (

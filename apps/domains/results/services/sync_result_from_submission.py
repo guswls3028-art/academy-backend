@@ -38,6 +38,7 @@ from apps.support.results.exam_policy_dependencies import (
 )
 from apps.support.omr.score_adjustment import get_score_adjustment_from_answers
 from apps.support.omr.score_shape import get_exam_score_shape
+from apps.support.results.paper_grading import confirmed_paper_scores
 from apps.support.exams.numeric_short_answer import (
     math_numeric_short_answer_question_ids,
     numeric_short_answer_matches,
@@ -382,6 +383,17 @@ def sync_result_from_exam_submission(
                 attempt=attempt,
                 score_shape=score_shape,
             )
+    # First attachment only. Regrades, manual placeholders and reassignment
+    # must never replay a scanned score over an existing teacher decision.
+    paper_items = []
+    if (created_attempt and essay_question_ids and is_omr_scan_submission(submission)
+            and not former_enrollment):
+        paper_items = confirmed_paper_scores(
+            submission=submission, sheet=sheet, questions=questions, score_shape=score_shape,
+        )
+        if paper_items:
+            existing_subjective = sum(item["score"] for item in paper_items) + score_adjustment.subjective
+
     result_total = (
         existing_manual_total
         if existing_manual_total is not None
@@ -516,8 +528,9 @@ def sync_result_from_exam_submission(
 
     # Review selections belong to the student's sitting, including its replacement scan.
     keep_review_marks = preserve_existing_subjective and is_omr_scan_submission(submission)
-    for item in items_payload:
+    for item in [*items_payload, *paper_items]:
         ResultFact.objects.create(
+            meta=item.get("meta", {}),
             target_type="exam",
             target_id=int(exam.id),
             enrollment_id=int(enrollment_id),
@@ -538,7 +551,7 @@ def sync_result_from_exam_submission(
             "source": item["source"],
         }
         if not keep_review_marks:
-            item_defaults["include_in_wrong_note"] = False
+            item_defaults["include_in_wrong_note"] = bool(item.get("meta") and not item["is_correct"])
         ResultItem.objects.update_or_create(
             result=result, question_id=item["question_id"], defaults=item_defaults,
         )

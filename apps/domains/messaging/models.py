@@ -8,6 +8,9 @@ from uuid import uuid4
 
 from django.db import models
 from django.core.exceptions import ValidationError
+from django.db.models.deletion import ProtectedError
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 
 
 MAX_MESSAGE_TEMPLATE_BODY_LENGTH = 5_000
@@ -110,6 +113,10 @@ class NotificationLog(models.Model):
         db_index=True,
         help_text="오너 대리발송의 원 소속 테넌트",
     )
+    retired_source_tenant_id = models.BigIntegerField(
+        null=True, editable=False, help_text="삭제된 원학원의 대리발송 이력 보존용 ID",
+    )
+
     target_type = models.CharField(max_length=30, blank=True, default="", db_index=True, help_text="student, parent, account 등")
     target_id = models.CharField(max_length=80, blank=True, default="", db_index=True, help_text="대상 식별자")
     target_name = models.CharField(max_length=80, blank=True, default="", help_text="대상 표시명")
@@ -136,6 +143,24 @@ class NotificationLog(models.Model):
                 name="idx_notif_origin_time",
             ),
         ]
+
+
+    @property
+    def active_business_tenant_id(self) -> int | None:
+        if self.retired_source_tenant_id is not None:
+            return None
+        return self.source_tenant_id or self.tenant_id
+
+
+@receiver(pre_delete, sender="core.Tenant")
+def preserve_proxy_log_source(sender, instance, using, **kwargs):
+    # A source FK insert must settle before its receipt can be retired.
+    if not sender._base_manager.using(using).select_for_update().filter(pk=instance.pk).exists():
+        return
+    proxy = NotificationLog.objects.using(using).filter(source_tenant_id=instance.pk).exclude(tenant_id=instance.pk)
+    if proxy.exclude(status__in=("sent", "failed")).exists():
+        raise ProtectedError("Resolve pending proxy deliveries before retiring their source academy.", [instance])
+    proxy.update(retired_source_tenant_id=instance.pk)
 
 
 class AlimtalkChannelBinding(models.Model):

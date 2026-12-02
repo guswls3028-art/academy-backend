@@ -407,6 +407,7 @@ class Command(BaseCommand):
                     }
                     evidence = self._delete_scenario_tenant(existing)
                     deleted.update(evidence["deleted"])
+                    deleted["users"] += evidence["deleted"]["retired_staff_users"]
                     residue = evidence["remaining"]
 
             remaining = self._remaining_for_code(tenant_code)
@@ -447,6 +448,7 @@ class Command(BaseCommand):
                         "deleted": {
                             **deleted["counts"],
                             "users": deleted["users"],
+                            "retired_staff_users": deleted["retired_staff_users"],
                             "activity_audits": deleted["activity_audits"],
                             "outstanding_tokens": deleted["outstanding_tokens"],
                             "clinic_mock_receipts": deleted["clinic_mock_receipts"],
@@ -496,6 +498,7 @@ class Command(BaseCommand):
                 reset_counts = self._tenant_counts(existing)
                 evidence = self._delete_scenario_tenant(existing)
                 reset_counts["clinic_mock_receipts"] = evidence["deleted"]["clinic_mock_receipts"]
+                reset_counts["retired_staff_users"] = evidence["deleted"]["retired_staff_users"]
 
             tenant, _ = Tenant.objects.get_or_create(
                 code=tenant_code,
@@ -954,8 +957,12 @@ class Command(BaseCommand):
             if model.objects.filter(related_scope).exclude(**exact_scope).exists():
                 raise CommandError("Cross-tenant payroll references prevent scenario deletion.")
         # Validate the whole bounded payroll graph before even token/audit deletion.
-        evidence = Command._cleanup_ephemeral_evidence(tenant)
-        notification_ids = Command._delete_clinic_mock_receipts(tenant)
+        retired_ids = Command._retired_scenario_staff_ids(tenant)
+        evidence = Command._cleanup_ephemeral_evidence(tenant, retired_ids)
+        notification_ids = Command._delete_clinic_mock_receipts(tenant, {str(pk) for pk in retired_ids})
+        audit_ids = set(OpsAuditLog.objects.filter(target_tenant=tenant)
+                        .filter(Q(actor_user_id__in=retired_ids) | Q(target_user_id__in=retired_ids))
+                        .values_list("pk", flat=True))
         # PROTECT is checked while Django collects the tenant cascade, before
         # any collected WorkRecord is deleted. Keep the product FK unchanged.
         WorkRecord = apps.get_model("staffs", "WorkRecord")
@@ -963,16 +970,63 @@ class Command(BaseCommand):
         if deleted != len(record_ids):
             raise CommandError("Scenario payroll deletion count mismatch.")
         tenant.delete()
+        Command._delete_retired_scenario_staff(retired_ids, audit_ids)
         if notification_ids:
             # The source FK uses SET_NULL. Check the original PKs independently of that FK.
             NotificationLog = apps.get_model("messaging", "NotificationLog")
             if NotificationLog.objects.filter(pk__in=notification_ids).exists():
                 raise CommandError("Isolated clinic cleanup left a verified mock receipt.")
         evidence["deleted"]["clinic_mock_receipts"] = len(notification_ids)
+        evidence["deleted"]["retired_staff_users"] = len(retired_ids)
         return evidence
 
     @staticmethod
-    def _delete_clinic_mock_receipts(tenant) -> list[int]:
+    def _retired_scenario_staff_ids(tenant) -> list[int]:
+        # Staff retirement clears the preferred tenant and preserves the inactive membership.
+        User = get_user_model()
+        candidates = list(User.objects.select_for_update().filter(
+            tenant__isnull=True, is_active=False, is_superuser=False,
+            username__startswith=f"t{tenant.pk}_", tenant_memberships__tenant=tenant,
+            tenant_memberships__role__in=("staff", "teacher"), tenant_memberships__is_active=False,
+        ).order_by("pk").values_list("pk", "date_joined"))
+        if not candidates:
+            return []
+        started = Command._scenario_ownership_start(tenant)
+        if started is None or any(joined < started for _, joined in candidates):
+            raise CommandError("Retired staff account predates the exact QA ownership seal.")
+        ids = [pk for pk, _ in candidates]
+        memberships = list(TenantMembership.objects.select_for_update().filter(user_id__in=ids)
+                           .order_by("user_id", "pk").values_list("user_id", "tenant_id", "is_active", "role"))
+        if ([m[0] for m in memberships] != ids
+                or any(t != tenant.pk or active or role not in ("staff", "teacher") for _, t, active, role in memberships)):
+            raise CommandError("Retired scenario staff ownership is ambiguous.")
+        return ids
+
+    @staticmethod
+    def _delete_retired_scenario_staff(ids, audit_ids):
+        if not ids:
+            return
+        from django.db.models.deletion import Collector
+
+        User = get_user_model()
+        users = User.objects.filter(pk__in=ids, tenant__isnull=True, is_active=False, is_superuser=False)
+        collector = Collector(using=users.db)
+        collector.collect(list(users))
+        if (set(collector.data) != {User} or {u.pk for u in collector.data[User]} != set(ids)
+                or any(q.exists() for q in collector.fast_deletes)):
+            raise CommandError("Retired scenario staff still has dependent rows after tenant cleanup.")
+        for (field, value), batches in collector.field_updates.items():
+            for batch in batches:
+                affected = {obj.pk for obj in batch}
+                if affected and (field.model is not OpsAuditLog or field.name not in ("actor_user", "target_user")
+                                 or value is not None or not affected.issubset(audit_ids)):
+                    raise CommandError("Retired scenario staff still has references outside its verified audit rows.")
+        count, _ = collector.delete()
+        if count != len(ids) or User.objects.filter(pk__in=ids).exists():
+            raise CommandError("Retired scenario staff deletion count mismatch.")
+
+    @staticmethod
+    def _delete_clinic_mock_receipts(tenant, retired_staff_ids=()) -> list[int]:
         """Reconcile common-owner receipts with the sealed source's automatic clinic outbox."""
         from apps.core.services.development_qa_clinic_receipts import TRIGGERS, verified_route
 
@@ -1030,7 +1084,7 @@ class Command(BaseCommand):
             }
             if any(getattr(row, field) != value for field, value in expected.items()):
                 raise CommandError("Cannot verify an automatic clinic mock receipt against its source outbox.")
-            if not verified_route(box, row):
+            if not verified_route(box, row, retired_staff_ids=retired_staff_ids):
                 raise CommandError("Cannot verify the original development clinic recipient.")
 
         ids = [row.pk for row in rows]
@@ -1040,10 +1094,11 @@ class Command(BaseCommand):
         return ids
 
     @staticmethod
-    def _cleanup_ephemeral_evidence(tenant) -> dict[str, dict[str, int]]:
+    def _cleanup_ephemeral_evidence(tenant, retired_staff_ids=()) -> dict[str, dict[str, int]]:
         """Delete only transient evidence owned by one exact disposable scenario."""
 
         user_ids = list(tenant.users.values_list("id", flat=True))
+        user_ids.extend(retired_staff_ids)
         token_rows = OutstandingToken.objects.filter(user_id__in=user_ids)
         token_ids = list(token_rows.values_list("id", flat=True))
         activity_rows = Command._owned_activity_rows(tenant=tenant, user_ids=user_ids)

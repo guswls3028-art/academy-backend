@@ -2,7 +2,7 @@
 
 The flag lives on the structure-owning ``Sheet`` because the PDF renderer and
 the AI worker payload both build their OMR contract from that sheet. Reads of
-the printed strips are grading-grid proposals only; see docs/domain/omr.md.
+complete and verified strips finalize the grade. See docs/domain/omr.md.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from apps.support.omr.contract_builder import (
 )
 
 
-SCORE_METHOD_REQUIRED = "스캔한 점수를 제안받으려면 서술형 채점 방식을 문항별 점수 입력으로 설정해 주세요."
+SCORE_METHOD_REQUIRED = "시험의 채점 방식을 확인해 주세요."
 
 
 def _state(*, sheet, exam, contract=None) -> dict[str, Any]:
@@ -35,6 +35,7 @@ def _state(*, sheet, exam, contract=None) -> dict[str, Any]:
             "essay_count": 0,
             "max_score": ESSAY_SCORE_GRID_MAX,
             "beta": True,
+            "auto_apply_supported": True,
         }
     contract = contract or build_omr_sheet_contract(sheet=sheet, exam=exam)
     essays = [question for question in contract.questions if question.kind == "essay"]
@@ -52,6 +53,7 @@ def _state(*, sheet, exam, contract=None) -> dict[str, Any]:
         "essay_count": len(essays),
         "max_score": ESSAY_SCORE_GRID_MAX,
         "beta": True,
+        "auto_apply_supported": True,
     }
 
 

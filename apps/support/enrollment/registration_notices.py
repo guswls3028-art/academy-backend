@@ -1,16 +1,16 @@
 """Register a lecture roster and its staff-selected account notices as one decision."""
 
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
 from apps.domains.enrollment.models import Enrollment, EnrollmentNoticeRecipient, EnrollmentNoticeRegistration
 from apps.domains.enrollment.selectors import get_lecture_for_tenant_or_404
 from apps.domains.enrollment.services.lifecycle import bulk_create_enrollments
-from apps.domains.messaging.models import NotificationLog, ScheduledNotification
+from apps.domains.messaging.models import ScheduledNotification
 from apps.domains.messaging.permissions import can_send_messages
 from apps.domains.messaging.security import build_recipient_fingerprint
+from apps.domains.messaging.selectors import notification_logs_for_business_tenant
 from apps.domains.students.models import Student
 from apps.domains.students.services.account_notice import PENDING_NOTICE_CLEARED
 from .notice_contacts import registration_notice_contact
@@ -140,8 +140,7 @@ def verify_registration_notice(*, tenant, actor_id, lecture, request_id, log_id)
     registration = find_registration(tenant=tenant, actor_id=actor_id, lecture=lecture, request_id=request_id)
     if not registration:
         raise NotFound("등록 결과를 찾을 수 없습니다.")
-    log = NotificationLog.objects.filter(
-        Q(source_tenant=tenant) | Q(source_tenant__isnull=True, tenant=tenant),
+    log = notification_logs_for_business_tenant(tenant).filter(
         pk=log_id, message_mode="alimtalk",
     ).exclude(business_idempotency_key="").first()
     if not log:
@@ -169,8 +168,7 @@ def registration_result(registration):
         tenant_id=tenant_id, pk__in=[r.outbox_id for r in recipients if r.outbox_id],
     ).values_list("pk", "status"))
     keys = [r.business_key for r in recipients if r.business_key]
-    logs = {row.business_idempotency_key: row for row in NotificationLog.objects.filter(
-        Q(source_tenant_id=tenant_id) | Q(source_tenant__isnull=True, tenant_id=tenant_id),
+    logs = {row.business_idempotency_key: row for row in notification_logs_for_business_tenant(tenant_id).filter(
         message_mode="alimtalk", business_idempotency_key__in=keys,
     ).only("id", "business_idempotency_key", "status", "success", "provider_message_id", "provider_reference_kind")}
     students = {sid: {"id": sid, "name": names.get(sid, "삭제된 학생")} for sid in registration.student_ids}

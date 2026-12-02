@@ -969,6 +969,69 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 other.refresh_from_db()
                 self.assertEqual(other.source_tenant_id, foreign.pk)
 
+    def test_destroy_after_clinic_teacher_retirement_requires_original_signature_and_exclusive_scope(self):
+        from apps.core.management.commands import setup_ymath_realuse_scenario as scenario
+        from apps.core.services.tenant_access import deactivate_tenant_membership
+        from apps.domains.messaging.security import build_recipient_fingerprint, redact_terminal_delivery_payload
+        from apps.domains.messaging.services.queue_service import build_enqueued_business_key
+
+        owner = Tenant.objects.create(code=scenario.DEVELOPMENT_MESSAGING_OWNER_CODE,
+                                      name=scenario.DEVELOPMENT_MESSAGING_OWNER_NAME)
+        code = "qa-ymath-realuse-retired-teacher"
+        self._call_command(tenant_code=code)
+        tenant = Tenant.objects.get(code=code)
+        User = get_user_model()
+        teacher = User.objects.create(tenant=tenant, username=f"t{tenant.pk}_qa-teacher", phone="01095000001")
+        TenantMembership.objects.create(tenant=tenant, user=teacher, role="teacher")
+        trigger, origin = "clinic_reservation_created", "clinic_participant:12"
+        fp = build_recipient_fingerprint(teacher.phone)
+        payload = {"tenant_id": owner.pk, "source_tenant_id": tenant.pk, "message_mode": "alimtalk",
+                   "event_type": trigger, "origin_type": f"clinic.{trigger}", "origin_id": origin,
+                   "occurrence_key": f"{trigger}:{origin}", "target_type": "clinic_teacher", "target_id": teacher.pk,
+                   "recipient_fingerprint": fp, "to": teacher.phone}
+        with (override_settings(OWNER_TENANT_ID=owner.pk, SOLAPI_KAKAO_PF_ID="development-mock-pfid"),
+              patch.dict(os.environ, {"SOLAPI_MOCK": "true", "ACADEMY_RUNTIME_ENV": "development"})):
+            key = build_enqueued_business_key(tenant_id=tenant.pk, payload=payload)
+            redacted = redact_terminal_delivery_payload(trigger=trigger, payload=payload)
+            identity = dict(business_idempotency_key=key, recipient_fingerprint=fp,
+                            origin_type=payload["origin_type"], origin_id=origin)
+            box = ScheduledNotification.objects.create(tenant=tenant, trigger=trigger, send_at=timezone.now(),
+                                                      status="sent", payload=redacted, **identity)
+            receipt = NotificationLog.objects.create(
+                tenant=owner, source_tenant=tenant, notification_type=trigger, status="sent", success=True,
+                target_type="clinic_teacher", target_id=str(teacher.pk), message_mode="alimtalk",
+                provider_message_id="mock-000000000001", **identity,
+            )
+            deactivate_tenant_membership(user=teacher, tenant=tenant, allowed_roles=("teacher",))
+            teacher.refresh_from_db()
+            self.assertFalse(teacher.is_active)
+            self.assertIsNone(teacher.tenant_id)
+            own_audit = OpsAuditLog.objects.create(action="qa.retirement", target_tenant=tenant, target_user=teacher)
+            for change, message in (
+                (lambda: TenantMembership.objects.create(tenant=owner, user=teacher, role="staff", is_active=False),
+                 "ownership is ambiguous"),
+                (lambda: ScheduledNotification.objects.filter(pk=box.pk).update(
+                    payload={**redacted, "qa_clinic_route_proof": "invalid"}), "original development clinic recipient"),
+                (lambda: OpsAuditLog.objects.create(action="foreign", target_user=teacher, target_tenant=owner),
+                 "references outside"),
+            ):
+                with transaction.atomic():
+                    change()
+                    with self.assertRaisesRegex(CommandError, message):
+                        self._call_command(tenant_code=code, destroy=True)
+                    self.assertTrue(NotificationLog.objects.filter(pk=receipt.pk, source_tenant=tenant).exists())
+                    self.assertTrue(User.objects.filter(pk=teacher.pk).exists())
+                    transaction.set_rollback(True)
+            result = json.loads(self._call_command(tenant_code=code, destroy=True).splitlines()[-1])
+            self.assertEqual(result["deleted"]["retired_staff_users"], 1)
+            self.assertEqual(result["deleted"]["clinic_mock_receipts"], 1)
+            self.assertFalse(User.objects.filter(pk=teacher.pk).exists())
+            self.assertFalse(NotificationLog.objects.filter(pk=receipt.pk).exists())
+            own_audit.refresh_from_db()
+            self.assertIsNone(own_audit.target_user_id)
+            self.assertEqual(result["remaining"], {"tenants": 0, "users": 0})
+            self.assertIn("YMATH_REALUSE_SCENARIO_ABSENT", self._call_command(tenant_code=code, destroy=True))
+
     def _payroll_cleanup_graph(self, code, *, scenario=True):
         if scenario:
             self._call_command(tenant_code=code, student_count=1, session_count=1)

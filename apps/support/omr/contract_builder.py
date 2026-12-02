@@ -77,10 +77,7 @@ def _build_contract(sheet, template_exam, questions, counts, n_choices, requeste
 
 
 def supports_essay_score_marks(exam) -> bool:
-    return (
-        getattr(exam, "manual_grading_method", None) == "score"
-        and getattr(exam, "grading_mode", None) in {"mixed", "written"}
-    )
+    return getattr(exam, "grading_mode", None) in {"choice", "mixed", "written"}
 
 
 def essay_score_marks_scan_shape(contract: OMRSheetContract) -> str:

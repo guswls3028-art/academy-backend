@@ -74,10 +74,12 @@ def terminal_proof(payload, trigger):
     return _signer().signature(_route(payload, key, fingerprint))
 
 
-def verified_route(box, row):
+def verified_route(box, row, *, retired_staff_ids=()):
     payload = box.payload
     owned, phone = target_contact(box.tenant_id, row.target_type, row.target_id)
-    if owned is False:
+    # A signed delivery can precede retirement of a staff-only scenario account.
+    retired_teacher = row.target_type == "clinic_teacher" and row.target_id in retired_staff_ids
+    if owned is False and not (retired_teacher and FIELD in payload):
         return False
     if FIELD in payload:
         route = _route(payload, box.business_idempotency_key, box.recipient_fingerprint)

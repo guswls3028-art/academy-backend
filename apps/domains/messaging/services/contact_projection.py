@@ -15,7 +15,7 @@ def current_recipient_phones(tenant, logs):
     """
     targets = {}
     for log in logs:
-        if (log.source_tenant_id or log.tenant_id) != tenant.pk:
+        if log.active_business_tenant_id != tenant.pk:
             continue
         target_id = str(log.target_id or "")
         if log.target_type in {"student", "parent"} and re.fullmatch(r"[1-9][0-9]{0,17}", target_id):

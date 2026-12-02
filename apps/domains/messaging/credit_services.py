@@ -80,10 +80,7 @@ def reserve_notification_credits(
         return Tenant.objects.get(pk=billing_tenant_id).credit_balance
     with transaction.atomic():
         notification = NotificationLog.objects.select_for_update().get(pk=notification_log_id)
-        expected_billing_tenant_id = int(
-            notification.source_tenant_id or notification.tenant_id
-        )
-        if expected_billing_tenant_id != int(billing_tenant_id):
+        if notification.active_business_tenant_id != int(billing_tenant_id):
             raise ValueError("notification_billing_tenant_mismatch")
         if notification.amount_deducted == amt:
             return Tenant.objects.get(pk=billing_tenant_id).credit_balance
@@ -110,10 +107,7 @@ def rollback_notification_credits(
 
     with transaction.atomic():
         notification = NotificationLog.objects.select_for_update().get(pk=notification_log_id)
-        expected_billing_tenant_id = int(
-            notification.source_tenant_id or notification.tenant_id
-        )
-        if expected_billing_tenant_id != int(billing_tenant_id):
+        if notification.active_business_tenant_id != int(billing_tenant_id):
             raise ValueError("notification_billing_tenant_mismatch")
         amount = notification.amount_deducted
         tenant = Tenant.objects.select_for_update().get(pk=billing_tenant_id)
