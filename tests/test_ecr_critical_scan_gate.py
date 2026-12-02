@@ -490,15 +490,17 @@ def test_base_image_requires_security_fixed_openssl() -> None:
 
 
 def test_base_image_requires_security_fixed_util_linux() -> None:
-    dockerfile = (
-        Path(__file__).parents[1] / "docker" / "Dockerfile.base"
-    ).read_text(encoding="utf-8")
+    docker = Path(__file__).parents[1] / "docker"
+    dockerfile = (docker / "Dockerfile.base").read_text(encoding="utf-8")
+    build = (docker / "native-security" / "build-util-linux.sh").read_text(encoding="utf-8")
+    verify = (docker / "native-security" / "verify-util-linux.sh").read_text(encoding="utf-8")
 
-    assert "util-linux \\" in dockerfile
-    assert (
-        'dpkg --compare-versions "$util_linux_version" ge "2.41.5-0+deb13u1"'
-        in dockerfile
-    )
+    assert "from=util-linux-build,source=/out" in dockerfile
+    assert "sh /usr/local/bin/verify-util-linux.sh" in dockerfile
+    assert "package_version=2.41.6-0+deb13u1+academy1" in build
+    assert "gpgv --keyring" in build
+    assert "version=2.41.6-0+deb13u1+academy1" in verify
+    assert '${source:Version}' in verify
 
 
 def test_base_image_backports_new_native_library_fixes_without_acceptance() -> None:
@@ -910,14 +912,11 @@ def test_runtime_base_is_digest_pinned_without_unused_postgres_client() -> None:
         encoding="utf-8"
     )
     from_lines = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
-    assert len(from_lines) == 2
-    assert all(
-        line.startswith(
-            "FROM python:3.11-slim@sha256:"
-            "90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff"
-        )
-        for line in from_lines
+    pinned = (
+        "FROM python:3.11-slim@sha256:"
+        "90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff"
     )
+    assert from_lines == [f"{pinned} AS builder", f"{pinned} AS util-linux-build", pinned]
     assert "postgresql-client" not in dockerfile
 
 

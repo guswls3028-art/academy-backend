@@ -7,6 +7,7 @@ for package in apt libapt-pkg7.0; do
 done
 # The final image runs as appuser; check dependencies without taking root locks.
 apt-get --simulate check
+sh /usr/local/bin/verify-util-linux.sh
 
 test "$(dpkg-query -W -f='${Version}' libexpat1)" = '2.9.0+academy1-1'
 test "$(dpkg-query -W -f='${Source}' libexpat1)" = 'expat'
