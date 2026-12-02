@@ -27,6 +27,8 @@ from apps.support.results.tests.omr_subjective_completion_fixtures import (
     ExamEnrollment,
     ExamQuestion,
     Lecture,
+    OMRRecognitionRun,
+    OMRStudentMatch,
     Session,
     SessionEnrollment,
     Sheet,
@@ -111,8 +113,6 @@ class OmrEssayScoreProposalTests(TestCase):
             exam_question_id=self.choice.id, answer="1",
         )
         if verified:
-            from apps.domains.submissions.models import OMRRecognitionRun, OMRStudentMatch
-
             snapshot = build_omr_sheet_contract(sheet=self.sheet, exam=self.exam).to_dict()
             if stale:
                 snapshot["questions"][-1]["exam_question_id"] += 1
@@ -157,7 +157,7 @@ class OmrEssayScoreProposalTests(TestCase):
         exam.save(update_fields=["manual_grading_method"])
         paper = self._api("post", "preview/", options, exam=exam)
         self.assertEqual(paper.content.count(b'class="bu essay-score-bubble"'), 18)
-        self.assertNotIn(b'class="es-a"', paper.content)
+        self.assertIn(b'class="es-a"', paper.content)
         saved = self._api("patch", "essay-score-marks/", {"enabled": False}, exam=exam)
         self.assertFalse(saved.data["enabled"])
         hidden = self._api("post", "preview/", options, exam=exam)
@@ -318,8 +318,8 @@ class OmrEssayScoreProposalTests(TestCase):
 
         self.exam.manual_grading_method = Exam.ManualGradingMethod.CORRECTNESS
         self.exam.save(update_fields=["manual_grading_method"])
-        self.assertNotIn("essay_score_marks", build_omr_payload(scan)["template_meta"])
-        self.assertNotIn("essay_score_questions", build_omr_payload(scan)["template_meta"])
+        self.assertEqual(build_omr_payload(scan)["template_meta"]["essay_score_marks"], printed_marks)
+        self.assertEqual(build_omr_payload(scan)["template_meta"]["essay_score_questions"], grid)
         self.exam.manual_grading_method = Exam.ManualGradingMethod.SCORE
         self.exam.save(update_fields=["manual_grading_method"])
         self.assertEqual(build_omr_payload(scan)["template_meta"]["essay_score_marks"], printed_marks)
@@ -511,7 +511,9 @@ class OmrEssayScoreProposalTests(TestCase):
         }]})
         self.assertTrue(plan.can_apply, plan.errors)
         apply_manual_grading(plan=plan, user_id=self.staff.pk)
-        grade_submission(scan.pk, force_regrade=True)
+        from apps.support.submissions.dependencies import regrade_exam_submissions
+        summary = regrade_exam_submissions(tenant=self.tenant, exam_id=self.exam.pk, actor="test")
+        self.assertFalse(summary["failed"])
         result.refresh_from_db()
         self.exam.refresh_from_db()
         self.assertEqual(result.total_score, 89)
