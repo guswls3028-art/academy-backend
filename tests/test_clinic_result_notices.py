@@ -14,7 +14,7 @@ from apps.support.progress.clinic_resolution_notification_dependencies import se
 
 class ClinicResultNotices(ClinicTestMixin, TestCase):
     def setUp(self):
-        d = self.make_tenant("result_notice", student_count=1)
+        d = self.setup_full_tenant("result_notice", student_count=1)
         self.tenant = d["tenant"]
         self.session = d["lec_session"]
         self.enrollment = d["enrollments"][0]
@@ -87,7 +87,7 @@ class ClinicResultNotices(ClinicTestMixin, TestCase):
         self.send.assert_not_called()
 
     def test_unrelated_exam_cannot_supply_title(self):
-        other = self.make_tenant("result_other", student_count=1)
+        other = self.setup_full_tenant("result_other", student_count=1)
         foreign = Exam.objects.create(tenant=other["tenant"], title="비공개", exam_type="regular")
         self.link.source_id = foreign.pk
         self.link.save(update_fields=["source_id"])
