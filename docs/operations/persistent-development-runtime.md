@@ -359,6 +359,36 @@ payload를 복구한 증거가 아니며 다른 수치 불일치 가능성도 �
 하지 않고 별도 exact-target 복구 검토를 요구한다. 운영 행이나 비밀값을 복제하지
 않는다. Port document는 remote8000/local18000으로 고정하며 host/shell 입력이 없다.
 
+#### 원 실행 46600732594/1의 개발 학원 1596 복구
+
+이 건의 별도 운영자 절차는 [1596 복구 도구](../../infra/operations/development_1596/)와
+[`Review development academy 1596 recovery`](../../.github/workflows/review-development-1596-recovery.yml)가 소유한다.
+원 실행에서 만든 기본 학원 1596과 보조 학원 1597의 부재를 확인한다. 쓰기 대상은 1596에
+귀속된 합성 데이터다. 공용 발신 주체의 모의 계정 알림 21건은 원래 PK와 내용, 삭제된 원학원 ID를
+보존한다. 담당자는 작업 전후에 공용 직원의 조회 범위와 수동 퇴원 확인 2건의 연결을 대조한다.
+
+1. 현재 main의 운영자 도구에서 #897의 이력 보존 변경을 포함한 통합 PR #899의 병합 SHA,
+   해당 PR 품질 검사, 동일 SHA의 정규 릴리스 성공과 여섯 이미지의 태그·digest를 확인한다.
+   실패한 PR 빌드나 별도 수동 이미지를 사용하지 않는다. 정규 릴리스에서 이전 개발 인스턴스
+   종료를 확인하고 공유 잠금 `operator-development-1596-46600732594-1`을 취득한다.
+   개발 인스턴스의 검증 태그와 실행 중인 API·Tools·AI·Messaging 이미지가 모두 일치해야 한다.
+2. `python -m infra.operations.development_1596.controller Register --release-run RUN`으로
+   고정 문서 `academy-development-1596-reviewed-recovery` 버전 1을 등록하고 내용을 다시 읽는다.
+   같은 명령의 `Plan`은 읽기 전용 트랜잭션에서 원 생성 기록, 38개 계정, 23개 모의 발송 서명,
+   34개 완료 AI 작업과 원래 워커 수신 기록, Redis·R2, 삭제 및 FK 변경 대상의 지문을 확인한다.
+   계획과 문서의 SHA-256 및 SSM 명령 ID를 운영자 기록에 보존한다.
+3. 보호 workflow를 main에서 그 두 SHA-256으로 실행한다. 담당자는 정확한 실행·대상·영향과
+   현재 실행 순번을 검토한 뒤 공식 environment review를 제출한다. 문서와 컨트롤러는 첫 attempt의
+   성공, 한 시간 이내의 승인, 승인자의 설정된 역할, 현재 main 및 두 지문을 각각 대조한다.
+4. `Apply --release-run RUN --plan PLAN_SHA256 --review REVIEW_RUN`은 잠금 아래에서 같은
+   대상을 다시 계산한다. DB 변경과 감사 영수증은 한 트랜잭션으로 커밋한다. 삭제 수나 보존 기록,
+   타 학원 귀속, 캐시·스토리지 상태가 달라지면 롤백한다. 응답 소실 시 먼저 새 SSM 명령의
+   `Inspect --release-run RUN --plan PLAN_SHA256`으로 커밋 여부와 원래 객체 ID들을 확인한다.
+   같은 계획으로 이미 커밋한 실행은 영수증을 재사용한다.
+5. 독립 Inspect와 영향 화면 검증 후 원래 학원과 교차 범위 잔여 0, 알림 21건의 원래 내용과
+   공용 직원 조회 0을 기록한다. 사용이 끝난 전용 SSM 문서와 소유 잠금을 정리한다.
+   제품 운영 승격은 정식 릴리스 게이트를 따른다.
+
 SSM Command API의 `GetCommandInvocation`은 resource-level 제한을 지원하지 않으므로
 개발 명령 출력에만 한정된 권한이라고 주장할 수 없다. 새 역할은 SendCommand,
 GetCommandInvocation/ListCommandInvocations/ListCommands를 명시적으로 거부하고

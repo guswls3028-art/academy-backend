@@ -1,0 +1,21 @@
+{
+  "tenant": 1596,
+  "cross_tenant": 1597,
+  "source_run": 46600732594,
+  "attempt": 1,
+  "source_sha": "cf82b9549f7c65c78055ad07b2da148152700291",
+  "setup_audit_id": 94675,
+  "source_code_sha256": "5bf063388a76c99922374b52c7d16f5438654b527608b3bd0545cb4c291ff0a6",
+  "run_from": "2026-12-01T07:51:54+00:00",
+  "run_to": "2026-12-01T09:02:02+00:00",
+  "delete_rows": 664,
+  "delete_ids_sha256": "d28f145acaff3fa23ff5dcd85d75e8c482b87da222b9efe6eff89419fd5f97f9",
+  "fk_updates_sha256": "6758e218d81bee73a7ee8345983419dc231f19b83eb24d836f6c9a0f360b3f6a",
+  "account_ids_sha256": "44f1fca3a9388395d8c5c2705e2d7fe834378c1e97cfc4885e18c29446af3320",
+  "automatic_receipt_ids_sha256": "c20481a0d4e24c7daeda6df07bc3186f68309c171a624e495e26d8aea6830cc0",
+  "automatic_outbox_ids_sha256": "e4214533caa022547f4aa0a36e44a27d5c55913dd94f6144290bbb195d9e4231",
+  "retained_ids_sha256": "7411fea68f31d7057b16e7fbe802447cf1e7b3db23619f74223ff9febe8e206b",
+  "retained_content_sha256": "6aaa025917f287553f6207f4fd12ee7ed5b0fe2a74c753e1ea514aff81161387",
+  "withdrawal_confirmations_sha256": "91e5cb857bb5c7a55c65b68fa9cbd4d2506a84dc48a4e5e689041d7b7caba4b7",
+  "ai_job_ids_sha256": "98197e4314989753bb12ee15690ec74ed4e2613f8e10b967f103faf7979b8595"
+}

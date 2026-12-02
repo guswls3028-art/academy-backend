@@ -1,0 +1,51 @@
+name: Review development academy 1596 recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_sha256:
+        description: SHA-256 of the independently checked 1596 development recovery plan
+        type: string
+        required: true
+      document_sha256:
+        description: SHA-256 of the fixed operator document registered in Systems Manager
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: review-original-development-academy-1596
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Check the two exact review fingerprints
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      PLAN_SHA256: ${{ inputs.plan_sha256 }}
+      DOCUMENT_SHA256: ${{ inputs.document_sha256 }}
+    steps:
+      - name: Require a first-attempt dispatch from main
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          [[ "$PLAN_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$DOCUMENT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf 'Original failed run 46600732594/1. Only development academy 1596.\n\nPlan `%s`\n\nFixed document `%s`\n' \
+            "$PLAN_SHA256" "$DOCUMENT_SHA256" >> "$GITHUB_STEP_SUMMARY"
+
+  review:
+    name: Authorize 1596 ${{ inputs.plan_sha256 }} ${{ inputs.document_sha256 }}
+    needs: validate
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Record the protected decision for the operator
+        shell: bash
+        run: |
+          printf '%s\n' 'Reviewed only the exact development recovery plan and registered document identified by this job.' >> "$GITHUB_STEP_SUMMARY"
