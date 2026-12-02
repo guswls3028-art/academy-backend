@@ -2,40 +2,40 @@
   "schemaVersion": 1,
   "status": "successful",
   "complete": true,
-  "generatedAt": "2026-12-02T10:48:18+00:00",
-  "gitSha": "a1c7add3451807b35278e31bae7e6b5f89d47225",
-  "releaseImageTag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
+  "generatedAt": "2026-12-02T13:38:39+00:00",
+  "gitSha": "e8f915c2f89f9f60563265c328f3c3e5f9e64bd8",
+  "releaseImageTag": "sha-e8f915c2f89f9f60563265c328f3c3e5f9e64bd8-run-46892351456-1",
   "images": {
     "academy-base": {
       "digest": "sha256:02d2aeb292aaf2bb203ce86f1f168ceee976b4c95e1baee5c7450255e4087bab",
       "tag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
-      "source": "built"
+      "source": "prior-success"
     },
     "academy-api": {
-      "digest": "sha256:255aecee3278ed1cff4ec8117aaa6420a3fd70aeff7e51cabd5721f8b8ac58d0",
-      "tag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
+      "digest": "sha256:47354dbc71e72f7f204f48b9e6f52fcd832845150b4e043b1883cb805b0d3138",
+      "tag": "sha-e8f915c2f89f9f60563265c328f3c3e5f9e64bd8-run-46892351456-1",
       "source": "built"
     },
     "academy-video-worker": {
-      "digest": "sha256:a679166b93bd13679bd9a71f1fcc1833d2eba662b8e5ea5cec51f52d70e8636c",
-      "tag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
+      "digest": "sha256:9ce72ae1cf13928479c71e4f4489ff9e09e2892d177364df67b7cfaf1ed4eb4a",
+      "tag": "sha-e8f915c2f89f9f60563265c328f3c3e5f9e64bd8-run-46892351456-1",
       "source": "built"
     },
     "academy-messaging-worker": {
-      "digest": "sha256:fbcfe6b62a67eed3c5fe1e67c432ae79c83a144f143ef229ae70edd88b7a2cbb",
-      "tag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
+      "digest": "sha256:ffc5c79db333e0b8bfba071cc60884453fb8b9a9bed7f49d7aa3fbd7164e06c6",
+      "tag": "sha-e8f915c2f89f9f60563265c328f3c3e5f9e64bd8-run-46892351456-1",
       "source": "built"
     },
     "academy-ai-worker-cpu": {
-      "digest": "sha256:c1bf7d42d6d5e68680c4fccbe47b7f3e5262fbc569ae2c396b1e5d61f635f081",
-      "tag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
+      "digest": "sha256:3ab2cd4408b82ed7b0c84ffb69509d94fa713e2277021a1d38e7df87cfbf7c3c",
+      "tag": "sha-e8f915c2f89f9f60563265c328f3c3e5f9e64bd8-run-46892351456-1",
       "source": "built"
     },
     "academy-tools-worker": {
-      "digest": "sha256:6798eb72d10c834d390076ce293589a3b9b609be97b7dc10b1b3a59025ca080f",
-      "tag": "sha-a1c7add3451807b35278e31bae7e6b5f89d47225-run-46854750328-1",
+      "digest": "sha256:1a6f0bea3729758db4ee9503151c768d58b7aa6e0351bb41d38e06e4c8d6f016",
+      "tag": "sha-e8f915c2f89f9f60563265c328f3c3e5f9e64bd8-run-46892351456-1",
       "source": "built"
     }
   },
-  "verifiedAt": "2026-12-02T11:17:19+00:00"
+  "verifiedAt": "2026-12-02T14:05:26+00:00"
 }
