@@ -110,8 +110,10 @@ RUN pip install --upgrade pip \
 RUN /usr/bin/python3 /usr/local/bin/verify-tesseract.py
 
 FROM python:3.11-slim@sha256:90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff AS util-linux-build
+ARG APT_REFRESH_TOKEN=manual
 COPY docker/native-security/upgrade-apt.sh docker/native-security/build-util-linux.sh /usr/local/bin/
-RUN sh /usr/local/bin/upgrade-apt.sh \
+RUN test -n "${APT_REFRESH_TOKEN}" \
+    && sh /usr/local/bin/upgrade-apt.sh \
     && apt-get install -y --no-install-recommends build-essential ca-certificates curl dpkg-dev gnupg gpgv patch quilt xz-utils \
     && sh /usr/local/bin/build-util-linux.sh /out
 
