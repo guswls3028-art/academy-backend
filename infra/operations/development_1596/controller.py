@@ -1,8 +1,6 @@
 """Register and invoke the fixed development operator document under the existing deployment lock."""
 
 import argparse
-import hashlib
-import io
 import json
 from pathlib import Path
 import re
@@ -10,10 +8,9 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 
 from .admission import REPO, require, verify_approval
-from .document import HERE, SOURCE, render
+from .document import HERE, RELEASE_PR, render, validate_manifest
 
 
 ROOT = HERE.parents[2]
@@ -22,17 +19,15 @@ LOCK_OWNER = "operator-development-1596-46600732594-1"
 REGION = "ap-northeast-2"
 
 
-def cmd(args, *, json_result=False, binary=False):
+def cmd(args, *, json_result=False):
     proc = subprocess.run(args, capture_output=True, timeout=90)
     require(proc.returncode == 0, f"{Path(args[0]).name}_{args[1]}_failed")
-    if binary:
-        return proc.stdout
     text = proc.stdout.decode("utf8").strip()
     return json.loads(text) if json_result else text
 
 
-def api(path, *, binary=False):
-    return cmd(["gh", "api", f"repos/{REPO}/{path}"], json_result=not binary, binary=binary)
+def api(path):
+    return cmd(["gh", "api", f"repos/{REPO}/{path}"], json_result=True)
 
 
 def aws(service, action, *args):
@@ -41,41 +36,37 @@ def aws(service, action, *args):
     )
 
 
-def candidate(run_id):
-    prefix = f"actions/runs/{run_id}"
-    run = api(prefix)
+def release(run_id):
+    manifest = json.loads((ROOT / "docs/reports/release-manifest.latest.json").read_text(encoding="utf8"))
+    validate_manifest(manifest)
+    source = manifest["gitSha"]
+    pr = api(f"pulls/{RELEASE_PR}")
+    run = api(f"actions/runs/{run_id}")
     require(
-        (run["event"], run["path"], run["head_branch"], run["run_attempt"], run["conclusion"])
-        == ("workflow_dispatch", ".github/workflows/candidate-build-only.yml", "main", 1, "success"),
-        "incomplete_candidate",
+        pr["merged"] is True
+        and pr["base"]["ref"] == "main"
+        and pr["merge_commit_sha"] == source
+        and run["event"] in ("push", "workflow_dispatch")
+        and (run["path"], run["head_branch"], run["head_sha"], run["status"], run["conclusion"])
+        == (".github/workflows/v1-build-and-push-latest.yml", "main", source, "completed", "success")
+        and manifest["releaseImageTag"] == f"sha-{source}-run-{run_id}-{run['run_attempt']}",
+        "wrong_release_run",
     )
-    name = f"candidate-complete-{run_id}-1"
-    artifacts = api(prefix + "/artifacts?name=" + name)
-    require(artifacts["total_count"] == 1, "missing_qa_receipt")
-    artifact = artifacts["artifacts"][0]
+    cmd(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", source, "HEAD"])
+    cmd(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", "69f0a539bff8cf0c3d20419d9650e2369c4f9f5a", source])
+    quality = api(f"actions/workflows/quality-gate.yml/runs?event=pull_request&head_sha={pr['head']['sha']}")
     require(
-        artifact["name"] == name and not artifact["expired"] and artifact["size_in_bytes"] < 30000, "invalid_qa_receipt"
+        quality["workflow_runs"]
+        and quality["workflow_runs"][0]["head_sha"] == pr["head"]["sha"]
+        and quality["workflow_runs"][0]["conclusion"] == "success",
+        "missing_product_quality_gate",
     )
-    raw = api(f"actions/artifacts/{artifact['id']}/zip", binary=True)
-    require("sha256:" + hashlib.sha256(raw).hexdigest() == artifact["digest"], "qa_artifact_digest")
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        require(
-            z.namelist() == ["candidate-build-only.json"] and z.infolist()[0].file_size < 30000,
-            "invalid_receipt_member",
-        )
-        receipt = json.loads(z.read("candidate-build-only.json"))
-    require(
-        receipt["runId"] == run_id
-        and receipt["sourceSha"] == SOURCE
-        and receipt["controllerMainSha"] == run["head_sha"],
-        "wrong_image_receipt",
-    )
-    for image in receipt["images"].values():
+    for repo, image in manifest["images"].items():
         actual = aws(
             "ecr",
             "describe-images",
             "--repository-name",
-            image["repository"],
+            repo,
             "--image-ids",
             "imageTag=" + image["tag"],
         )
@@ -83,10 +74,10 @@ def candidate(run_id):
             len(actual["imageDetails"]) == 1 and actual["imageDetails"][0]["imageDigest"] == image["digest"],
             "ecr_digest_changed",
         )
-    return receipt
+    return manifest
 
 
-def active_instance(api_digest):
+def active_instance(expected_release):
     response = aws(
         "ec2",
         "describe-instances",
@@ -101,7 +92,6 @@ def active_instance(api_digest):
     require(len(hosts) == 1, "development_host_not_unique")
     host = hosts[0]
     tags = {t["Key"]: t["Value"] for t in host["Tags"]}
-    expected_release = "manual-sha256-" + api_digest.removeprefix("sha256:")
     require(
         tags.get("VerifiedReleaseId") == tags.get("ReleaseId") == expected_release,
         "active_development_image_unverified",
@@ -190,7 +180,7 @@ def invoke(instance, stage, plan, review, document_hash):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=("Register", "Plan", "Apply", "Inspect"))
-    parser.add_argument("--candidate-run", required=True, type=int)
+    parser.add_argument("--release-run", required=True, type=int)
     parser.add_argument("--plan", default="none")
     parser.add_argument("--review", default="none")
     opts = parser.parse_args()
@@ -204,9 +194,9 @@ def main():
         "controller_not_clean_current_main",
     )
     cmd([sys.executable, str(ROOT / "scripts/v1/deployment_lock.py"), "assert-owned", "--owner", LOCK_OWNER])
-    receipt = candidate(opts.candidate_run)
-    raw = render(current, receipt)
-    host = active_instance(receipt["images"]["api"]["digest"])
+    manifest = release(opts.release_run)
+    raw = render(current, manifest)
+    host = active_instance(manifest["releaseImageTag"])
     if opts.stage == "Register":
         matches = aws("ssm", "list-documents", "--filters", f"Key=Name,Values={NAME}", "Key=Owner,Values=Self")
         if not any(row["Name"] == NAME for row in matches["DocumentIdentifiers"]):

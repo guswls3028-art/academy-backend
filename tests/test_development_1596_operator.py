@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 
-from infra.operations.development_1596 import admission as approval, document
+from infra.operations.development_1596 import admission as approval, controller, document
 
 
 class ExactRecoveryTests(unittest.TestCase):
@@ -78,29 +78,62 @@ class ExactRecoveryTests(unittest.TestCase):
         with self.assertRaises(approval.RecoveryError):
             self.verify()
 
-    def test_document_binds_fixed_images_and_only_accepts_narrow_data_parameters(self):
-        images = {
-            svc: {
-                "repository": repo,
-                "digest": "sha256:" + "a" * 64,
-                "reused": False,
-                "sourceSha": document.SOURCE,
-                "tag": f"qa-pr-897-{document.SOURCE}-run-77-1",
-            }
-            for svc, (_, repo) in document.SERVICES.items()
-        }
-        receipt = {
-            "kind": "candidate-build-only-qa-images",
+    def manifest(self):
+        tag = f"sha-{self.source}-run-77-1"
+        repos = {repo for _, repo in document.SERVICES.values()} | {"academy-base", "academy-video-worker"}
+        return {
+            "status": "successful",
             "complete": True,
             "schemaVersion": 1,
-            "qualityRunAttempt": 1,
-            "prNumber": 897,
-            "sourceSha": document.SOURCE,
-            "qualityRunId": 46755440035,
-            "runAttempt": 1,
-            "runId": 77,
-            "images": {"base": {}, **images},
+            "gitSha": self.source,
+            "releaseImageTag": tag,
+            "verifiedAt": self.now.isoformat(),
+            "images": {repo: {"tag": tag, "source": "built", "digest": "sha256:" + "a" * 64} for repo in repos},
         }
+
+    def test_release_binds_merged_product_successful_run_quality_and_ecr(self):
+        manifest = self.manifest()
+        run = {
+            "event": "push",
+            "path": ".github/workflows/v1-build-and-push-latest.yml",
+            "head_branch": "main",
+            "head_sha": self.source,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+        }
+        pr = {"merged": True, "base": {"ref": "main"}, "head": {"sha": "f" * 40}, "merge_commit_sha": self.source}
+        quality = {"head_sha": pr["head"]["sha"], "conclusion": "success"}
+        image = {"imageDigest": manifest["images"]["academy-api"]["digest"]}
+        responses = {
+            "pulls/899": pr,
+            "actions/runs/77": run,
+            "actions/workflows/quality-gate.yml/runs?event=pull_request&head_sha=" + "f" * 40: {
+                "workflow_runs": [quality]
+            },
+        }
+        with (
+            patch.object(controller.Path, "read_text", return_value=json.dumps(manifest)),
+            patch.object(controller, "api", side_effect=responses.__getitem__),
+            patch.object(controller, "cmd") as git,
+            patch.object(controller, "aws", return_value={"imageDetails": [image]}) as ecr,
+        ):
+            self.assertEqual(controller.release(77), manifest)
+            self.assertEqual(git.call_count, 2)
+            self.assertEqual(ecr.call_count, 6)
+            for target, change in (
+                (pr, {"merged": False}),
+                (pr, {"merge_commit_sha": "b" * 40}),
+                (run, {"run_attempt": 2}),
+                (run, {"conclusion": "failure"}),
+                (quality, {"conclusion": "failure"}),
+                (image, {"imageDigest": "wrong"}),
+            ):
+                with patch.dict(target, change), self.assertRaises(approval.RecoveryError):
+                    controller.release(77)
+
+    def test_document_binds_fixed_images_and_only_accepts_narrow_data_parameters(self):
+        receipt = self.manifest()
         data = json.loads(document.render(self.source, receipt))
         self.assertEqual(set(data["parameters"]), {"Stage", "Plan", "Review", "DocumentDigest"})
         self.assertTrue(all(spec["interpolationType"] == "ENV_VAR" for spec in data["parameters"].values()))
@@ -108,6 +141,6 @@ class ExactRecoveryTests(unittest.TestCase):
         run = data["mainSteps"][0]["inputs"]["runCommand"][0]
         self.assertNotIn("{{ Plan }}", run)
         self.assertIn("academy-api python -", run)
-        receipt["images"]["api"]["reused"] = True
+        receipt["images"]["academy-api"]["source"] = "prior-success"
         with self.assertRaises(approval.RecoveryError):
             document.render(self.source, receipt)

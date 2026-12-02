@@ -1,4 +1,4 @@
-"""Render a fixed Command document using the reviewed controller and complete QA image receipt."""
+"""Render a fixed Command document using the reviewed controller and verified release manifest."""
 
 import argparse
 import hashlib
@@ -10,7 +10,7 @@ from .admission import digest, require
 
 
 HERE = Path(__file__).resolve().parent
-SOURCE = "92f48faf556ed2366d4d110830eac4a8b8cacf87"
+RELEASE_PR = 899
 REGISTRY = "809466760795.dkr.ecr.ap-northeast-2.amazonaws.com"
 SERVICES = {
     "api": ("academy-api", "academy-api"),
@@ -20,43 +20,44 @@ SERVICES = {
 }
 
 
-def render(controller, receipt):
-    require(re.fullmatch("[a-f0-9]{40}", controller), "invalid_controller")
+def validate_manifest(manifest):
+    source = manifest["gitSha"]
+    tag = manifest["releaseImageTag"]
     require(
-        receipt["kind"] == "candidate-build-only-qa-images"
-        and receipt["complete"] is True
-        and receipt["schemaVersion"] == 1
-        and receipt["qualityRunAttempt"] == 1
-        and receipt["prNumber"] == 897
-        and receipt["sourceSha"] == SOURCE
-        and receipt["qualityRunId"] == 46755440035
-        and receipt["runAttempt"] == 1
-        and set(receipt["images"]) == {"api", "messaging", "ai", "tools", "base"},
-        "unrecognized_candidate",
+        manifest["status"] == "successful"
+        and manifest["complete"] is True
+        and manifest["schemaVersion"] == 1
+        and manifest["verifiedAt"]
+        and re.fullmatch("[a-f0-9]{40}", source)
+        and re.fullmatch(rf"sha-{source}-run-[1-9][0-9]*-[1-9][0-9]*", tag)
+        and set(manifest["images"])
+        == {repo for _, repo in SERVICES.values()} | {"academy-base", "academy-video-worker"},
+        "unrecognized_release",
     )
-    images = {}
-    for svc, (container, repo) in SERVICES.items():
-        image = receipt["images"][svc]
+    for image in manifest["images"].values():
         require(
-            image["repository"] == repo
-            and image["sourceSha"] == SOURCE
-            and re.fullmatch("sha256:[0-9a-f]{64}", image["digest"])
-            and image["tag"] == f"qa-pr-897-{SOURCE}-run-{receipt['runId']}-1"
-            and not image["reused"],
+            re.fullmatch("sha256:[0-9a-f]{64}", image["digest"]) and image["tag"] == tag and image["source"] == "built",
             "unproven_runtime_image",
         )
-        images[container] = f"{REGISTRY}/{repo}@{image['digest']}"
+
+
+def render(controller, manifest):
+    require(re.fullmatch("[a-f0-9]{40}", controller), "invalid_controller")
+    validate_manifest(manifest)
+    images = {
+        container: f"{REGISTRY}/{repo}@{manifest['images'][repo]['digest']}" for container, repo in SERVICES.values()
+    }
     files = {
         name: (HERE / name).read_text(encoding="utf8")
         for name in ("case.json", "scope.py", "census.py", "admission.py", "operation.py")
     }
     binding = {
         "controller_source": controller,
-        "product_source": SOURCE,
+        "product_source": manifest["gitSha"],
         "case_program": digest(files),
-        "candidate_run": receipt["runId"],
+        "release": manifest["releaseImageTag"],
         "images": images,
-        "api_digest": receipt["images"]["api"]["digest"],
+        "api_digest": manifest["images"]["academy-api"]["digest"],
     }
     files["binding.json"] = json.dumps(binding, sort_keys=True)
     # Plain embedded source makes the installed document reviewable without downloading code on the host.
@@ -128,9 +129,9 @@ with tempfile.TemporaryDirectory(prefix="academy-operator-1596-") as root:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--controller", required=True)
-    parser.add_argument("--candidate-receipt", required=True, type=Path)
+    parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    document = render(args.controller, json.loads(args.candidate_receipt.read_text(encoding="utf8")))
+    document = render(args.controller, json.loads(args.manifest.read_text(encoding="utf8")))
     args.output.write_bytes(document)
     print(hashlib.sha256(document).hexdigest())
