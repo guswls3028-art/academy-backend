@@ -195,6 +195,10 @@ def send_event_notification(
     if use_unified:
         # template.body = #{선생님메모}에 들어갈 안내 문구 (선생님 편집 가능)
         content_body = (content_template.body or "").strip()
+        if trigger == "clinic_result_notification":
+            if not (context or {}).get("_clinic_result"):
+                logger.error("clinic result missing assessment tenant=%s", tenant.id)
+                return False
         if trigger == "clinic_reservation_created" and (context or {}).get("_reservation_state"):
             from apps.domains.messaging.clinic_booking_notices import booking_notice_body
 

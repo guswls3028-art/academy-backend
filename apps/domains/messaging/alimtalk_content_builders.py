@@ -539,6 +539,16 @@ def build_unified_replacements(
     # 미치환 optional 변수 제거
     built_content = re.sub(r"#\{[^}]+\}", "", built_content)
     built_content = re.sub(r"\n{3,}", "\n\n", built_content).strip()
+    if trigger == "clinic_result_notification" and context.get("_clinic_result"):
+        # Existing saved defaults need no migration. A custom memo supplements
+        # the authoritative result and cannot replace it or consume its space.
+        default = "클리닉 결과를 안내드립니다.\n상세 내용은 학원에 문의해 주세요."
+        extra = built_content if built_content != default else ""
+        built_content = context["_clinic_result"]
+        if extra:
+            built_content += "\n\n" + extra
+            if len(built_content) > 850:
+                built_content = built_content[:849] + "…"
 
     # NONE 양식은 #{공지내용}으로, ITEM_LIST 양식은 #{선생님메모}로 들어감
     all_vars["공지내용"] = built_content
