@@ -422,6 +422,15 @@ class SessionScoresView(APIView):
         # SSOT (2026-05-13): 발송 컨텍스트 — frontend가 어디서든 정확히 강의명/차시명 인용 가능하도록 응답 meta에 항상 포함.
         # 직전 결함: drawer 발송 path가 row.lecture_title / qc.getQueryData fallback에 의존 → 캐시 miss 시 알림톡 봉투 변수 빈 값으로 발송 (학원장 limglish 보고).
         _session_lecture = getattr(session, "lecture", None)
+        from apps.support.results.paper_grading import effective_grid_exam
+        grid_exams = [
+            effective_grid_exam(
+                ex, has_choices=score_shape_by_exam[ex.id].choice_count > 0,
+                has_essays=score_shape_by_exam[ex.id].subjective_max_score > 0
+                and score_shape_by_exam[ex.id].essay_count > 0,
+            )
+            for ex in exams
+        ]
         response_meta = {
             "session_title": str(getattr(session, "title", "") or ""),
             "lecture_title": str(getattr(_session_lecture, "title", "") or ""),
@@ -444,7 +453,7 @@ class SessionScoresView(APIView):
                     "display_order": int(getattr(ex, "display_order", 0) or 0),
                     "questions": exam_questions_map.get(int(ex.id), []),
                 }
-                for ex in exams
+                for ex in grid_exams
             ],
             "homeworks": [
                 {

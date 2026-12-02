@@ -96,7 +96,7 @@ class OmrEssayScoreProposalTests(TestCase):
             HTTP_X_TENANT_CODE=self.tenant.code,
         )
 
-    def _graded_scan(self, enrollment, essay_scores) -> Submission:
+    def _graded_scan(self, enrollment, essay_scores, *, verified=False, stale=False) -> Submission:
         submission = Submission.objects.create(
             tenant=self.tenant, user=self.staff, enrollment=enrollment,
             target_type=Submission.TargetType.EXAM, target_id=self.exam.id,
@@ -110,6 +110,23 @@ class OmrEssayScoreProposalTests(TestCase):
             tenant=self.tenant, submission=submission,
             exam_question_id=self.choice.id, answer="1",
         )
+        if verified:
+            from apps.domains.submissions.models import OMRRecognitionRun, OMRStudentMatch
+
+            snapshot = build_omr_sheet_contract(sheet=self.sheet, exam=self.exam).to_dict()
+            if stale:
+                snapshot["questions"][-1]["exam_question_id"] += 1
+            job = f"scan-{submission.id}"
+            OMRRecognitionRun.objects.create(
+                tenant=self.tenant, submission=submission, status="DONE", aligned=True,
+                job_id=job, contract_snapshot=snapshot, raw_result={
+                    "job_id": job, "omr_contract_fingerprint": snapshot["fingerprint"],
+                    "essay_scores": essay_scores,
+                },
+            )
+            OMRStudentMatch.objects.create(
+                tenant=self.tenant, submission=submission, enrollment=enrollment, status="confirmed",
+            )
         grade_submission(submission.id)
         return submission
 
@@ -194,7 +211,7 @@ class OmrEssayScoreProposalTests(TestCase):
         self.exam.save(update_fields=["manual_grading_method"])
         state = self._api("get", "essay-score-marks/")
         self.assertEqual(state.status_code, 200, state.content)
-        self.assertFalse(state.data["available"])
+        self.assertTrue(state.data["available"])
         params = {"mc_count": 1, "essay_count": 1, "essay_score_grid": "paper"}
         for base in (f"/api/v1/exams/{self.exam.id}/omr/", "/api/v1/tools/omr/"):
             with self.subTest(base=base):
@@ -362,22 +379,17 @@ class OmrEssayScoreProposalTests(TestCase):
         state = self._api("get", "essay-score-marks/", exam=linked)
         self.assertEqual(state.status_code, 200, state.content)
         self.assertTrue(state.data["enabled"])
-        self.assertFalse(state.data["available"])
-        self.assertFalse(state.data["printed"])
-        self.assertIn("문항별 점수 입력", state.data["reason"])
+        self.assertTrue(state.data["available"])
+        self.assertTrue(state.data["printed"])
         preview = self._api("post", "preview/", {"mc_count": 1, "essay_count": 1}, exam=linked)
         self.assertEqual(preview.status_code, 200, preview.content)
-        self.assertNotIn('class="es-a"', preview.content.decode("utf-8"))
+        self.assertIn('class="es-a"', preview.content.decode("utf-8"))
         scan = Submission.objects.create(
             tenant=self.tenant, user=self.staff, target_type=Submission.TargetType.EXAM,
             target_id=linked.id, source=Submission.Source.OMR_SCAN,
             payload={"sheet_id": self.sheet.id},
         )
-        self.assertNotIn("essay_score_marks", build_omr_payload(scan)["template_meta"])
-        rejected = self._api("patch", "essay-score-marks/", {"enabled": True}, exam=linked)
-        self.assertEqual(rejected.status_code, 400, rejected.content)
-        self.assertIn("문항별 점수 입력", str(rejected.data["enabled"]))
-        self.assertFalse(Sheet.objects.filter(exam=linked).exists())
+        self.assertIn("essay_score_marks", build_omr_payload(scan)["template_meta"])
 
         # A score-based regular exam can use the strip even when its template
         # uses correctness: the requesting exam controls the grading journey.
@@ -445,7 +457,7 @@ class OmrEssayScoreProposalTests(TestCase):
         self.assertEqual(self._row(absent, sheet)["omr_essay_scores"], {})
         self.assertEqual(
             sheet["omr_essay_score_marks"],
-            {"enabled": True, "beta": True, "proposal_count": 1, "needs_check_count": 2},
+            {"enabled": True, "beta": True, "auto_apply_supported": True, "proposal_count": 1, "needs_check_count": 2},
         )
         # A proposal is not a score: the essay cell stays ungraded until saved.
         self.assertIsNone(self._row(self.enrollment, sheet)["cells"][essay_key]["score"])
@@ -472,10 +484,59 @@ class OmrEssayScoreProposalTests(TestCase):
         sheet = build_manual_grading_sheet(exam=self.exam, tenant=self.tenant)
         self.assertEqual(self._row(self.enrollment, sheet)["omr_essay_scores"], {})
         self.assertEqual(sheet["omr_essay_score_marks"], {
-            "enabled": False, "beta": True, "proposal_count": 0, "needs_check_count": 0,
+            "enabled": True, "beta": True, "auto_apply_supported": True, "proposal_count": 0, "needs_check_count": 0,
         })
         result.refresh_from_db()
         self.assertAlmostEqual(float(result.total_score), 92.3)
+
+    def test_clean_paper_finalizes_despite_choice_setting_and_preserves_teacher_edits(self):
+        from apps.domains.results.models import ExamResult, ResultFact
+
+        self.exam.grading_mode = "choice"
+        self.exam.manual_grading_method = "correctness"
+        self.exam.student_results_published = False
+        self.exam.save()
+        self.sheet.essay_score_marks = True
+        self.sheet.save()
+        marks = [{"version": "essay_score_marks.paper.v1", "question_number": 2, "status": "ok", "score": 3}]
+        scan = self._graded_scan(self.enrollment, marks, verified=True)
+        result = Result.objects.get(enrollment=self.enrollment)
+        self.assertEqual(result.total_score, 83)
+        self.assertEqual(ExamResult.objects.get(submission=scan).status, "FINAL")
+        self.assertEqual(result.attempt.meta["initial_snapshot"]["total_score"], 83)
+        row = self._row(self.enrollment)
+        plan = plan_manual_grading(exam=self.exam, tenant=self.tenant, payload={"rows": [{
+            "enrollment_id": self.enrollment.id, "expected_version": row["expected_version"],
+            "attendance": "present", "cells": {str(self.essay.pk): {"score": 9}},
+        }]})
+        self.assertTrue(plan.can_apply, plan.errors)
+        apply_manual_grading(plan=plan, user_id=self.staff.pk)
+        grade_submission(scan.pk, force_regrade=True)
+        result.refresh_from_db()
+        self.exam.refresh_from_db()
+        self.assertEqual(result.total_score, 89)
+        self.assertEqual(self.exam.grading_mode, "choice")
+        self.assertFalse(self.exam.student_results_published)
+        self.assertEqual(ResultFact.objects.filter(meta__via="omr_teacher_marks").count(), 1)
+
+    def test_only_complete_unambiguous_current_scores_finalize(self):
+        from apps.domains.results.models import ExamResult
+
+        self.sheet.essay_score_marks = True
+        self.sheet.save()
+        mark = {"question_number": 2, "version": "essay_score_marks.v2", "score": 0, "status": "ok"}
+        for i, (reads, stale, final) in enumerate([
+            ([mark], False, True), ([mark], True, False), ([], False, False),
+            ([dict(mark, status="blank")], False, False),
+            ([dict(mark, status="ambiguous")], False, False),
+            ([dict(mark, score=21)], False, False),
+            ([mark, mark], False, False), ([dict(mark, score=True)], False, False),
+        ]):
+            with self.subTest(i=i):
+                student = self._student(f"T{i}", f"9090900{i}")
+                scan = self._graded_scan(student, reads, verified=True, stale=stale)
+                self.assertEqual(ExamResult.objects.get(submission=scan).status, "FINAL" if final else "DRAFT")
+                self.assertEqual(ResultItem.objects.filter(result__enrollment=student, question=self.essay).exists(), final)
 
     def test_blank_or_unprinted_strip_and_absent_rows_propose_nothing(self):
         self._graded_scan(self.enrollment, [{"question_number": 2, "status": "blank", "score": None}])
