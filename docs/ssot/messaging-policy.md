@@ -36,7 +36,7 @@
 | clinic_absent | 클리닉 결석 | 직원 선택(학생/학부모/둘 다) | 확인 팝업 승인 후 상태 → no_show, 1회만 요청 |
 | clinic_reminder | 클리닉 시작 N분 전 또는 스태프 재촉 | 자동은 학생, 수동은 직원 선택(학생/학부모/둘 다) | EventBridge `academy-v1-send-clinic-reminders` → `send_clinic_reminders`; 수동은 1회 또는 사용자 간격 반복, 같은 날 최대 22:00. 명시적 재클릭은 매번 독립 occurrence |
 | clinic_self_study_completed | 클리닉 자율학습 완료 | 학부모 | 자율학습 완료(`completed_at`) 시. 하원과 별도 이벤트 |
-| clinic_result_notification | 클리닉 결과 알림 | 학부모 | 클리닉 결과 확정 시 |
+| clinic_result_notification | 클리닉 보충 결과 | 학생·학부모 | 시험·과제별 통과, 교사 완료 또는 면제 확정 시 |
 | counseling_reservation_created | 상담 예약 완료 | 학부모 | 상담 예약 시 |
 | video_encoding_complete | 영상 인코딩 완료 | 스태프(업로더) | 인코딩 완료 시. 해당 학원의 알림톡 설정이 활성이고 영상·업로더 소속이 일치해야 한다. 공용 owner의 동일 트리거에서 승인된 ID와 본문을 함께 사용하며 사이트 링크는 발신 학원의 대표 도메인을 따른다. |
 
@@ -86,6 +86,18 @@
 6. **fallback 금지.** exact trigger의 공용 승인 템플릿 또는 명시 unified category 템플릿이 없으면 발송하지 않는다.
 7. **비알림톡 입력 실패 폐쇄.** SMS/LMS와 알 수 없는 `message_mode`를 알림톡으로 보정하지 않는다. 신규 코드에는 SMS 발송·enqueue 호환 callable이나 `sms_allowed` capability를 만들지 않는다.
 8. **클리닉 하원과 학습 완료 분리.** `clinic_check_out`은 `checked_out_at`과 `checkout_mode`, `clinic_self_study_completed`는 `completed_at`을 소유한다. `arrival_not_recorded`는 등원 상태/시각을 만들지 않는다. 하원은 승인된 공용 `clinic_info` 봉투에 하원 전용 본문·실제 시각을 담고, 다른 trigger나 SMS/LMS로 대체하지 않는다.
+
+   보충 결과는 커밋 후 ClinicLink의 등록·학원·강좌·차시와 처리 시각·유형을 대조한다.
+   승인이 유지된 clinic_info 카드에 방문 일정 안내가 아님을 밝히고 처리일·시각을 표시한다.
+   수업 차시 번호로 클리닉 일정을 조회하지 않는다. 본문에는 강좌·차시와 해당 시험·과제명,
+   처리 결과를 먼저 넣는다. 통과 시 해당 기록의 점수를 사용하고 재시험을 구분한다.
+   교사 완료와 면제는 점수·합격을 추정하지 않는다. 내부 메모는 공개하지 않는다.
+   과거 기본 문의 문구는 발송 시 대체하며 학원 편집 문구는 결과 뒤에 붙인다.
+   저장 템플릿·기존 이력은 변경하거나 재발송하지 않는다. 자동 발송 설정과 연락처 검증을 유지한다.
+   동일 링크·처리 시각·유형과 수신 대상에 대한 재시도는 같은 업무 키를 사용한다.
+   같은 차시의 다른 항목은 별도 발송한다. 커밋 시 취소되었거나 소속이 다른 건은 발송하지 않는다.
+   실패 시 실제 발송 기록과 최신 보충 상태를 확인한 뒤 재안내한다.
+   회귀 검증은 `tests/test_clinic_result_notices.py`에서 수행한다.
    **학교 성적 제출 요청:** `school_report_request`에 연결된 전용 공용 owner 승인
    양식만 사용한다. 다른 trigger에 연결된 SID나 통합 양식은 쓸 수 없다. 전용 양식은
    실제 승인본과 같은 본문·변수로 등록한다. 학교 앱 링크(`#{사이트링크}`)와

@@ -216,7 +216,7 @@
 | `clinic_check_out` | clinic_info | ✅ | 하원 전용 본문과 실제 하원 시각을 승인된 공용 클리닉 안내 봉투로 발송 |
 | `clinic_absent` | clinic_info | ✅ | ⚠️ 결석 통보를 "[클리닉 안내]" prefix — 의미 검토 |
 | `clinic_self_study_completed` | clinic_info | ✅ | 자율학습 완료 전용. 하원과 별도 이벤트 |
-| `clinic_result_notification` | clinic_info | ✅ | ⚠️ "결과"를 "안내" prefix — 의미 검토 |
+| `clinic_result_notification` | clinic_info | ✅ | 처리일·시각과 항목별 [보충 결과](../ssot/messaging-policy.md) |
 | `counseling_reservation_created` | clinic_info | ✅ | ⚠️ "상담"이 "[클리닉 안내]" prefix — 학부모 혼동 가능 |
 | `clinic_reservation_changed` | clinic_change | ✅ | `clinic.services.lifecycle`가 기존일정/변동사항/수정자 변수 생성 |
 | `clinic_cancelled` | clinic_change | ✅ | `clinic.services.lifecycle`가 기존일정/변동사항/수정자 변수 생성 |

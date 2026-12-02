@@ -126,16 +126,20 @@ def _dispatch_progress_for_enrollment_session(*, enrollment_id: int, session_id:
     transaction.on_commit(_dispatch)
 
 
-def _send_resolution_notification(enrollment_id: int, session_id: int, resolution_type: str):
-    """클리닉 해소 완료 알림 (best-effort, on_commit에서 호출)."""
+def _send_resolution_notification(link_id, enrollment_id, resolved_at, resolution_type):
     try:
         send_clinic_resolution_notification(
-            enrollment_id=enrollment_id,
-            session_id=session_id,
-            resolution_type=resolution_type,
+            link_id=link_id, enrollment_id=enrollment_id,
+            resolved_at=resolved_at, resolution_type=resolution_type,
         )
     except Exception:
-        logger.debug("clinic_result_notification failed (enrollment=%s)", enrollment_id, exc_info=True)
+        logger.exception("clinic_result_notification failed (link=%s)", link_id)
+
+
+def _notify_after_commit(link):
+    # Snapshot the transition. A later undo in the same transaction must not send it.
+    args = (link.pk, link.enrollment_id, link.resolved_at, link.resolution_type)
+    transaction.on_commit(lambda: _send_resolution_notification(*args))
 
 
 class ClinicResolutionService:
@@ -313,14 +317,7 @@ class ClinicResolutionService:
         _deactivate_today_plan(link)
         _dispatch_progress_for_link(link)
         if not was_teacher_resolved:
-            _eid, _sid = enrollment_id, session_id
-            transaction.on_commit(
-                lambda: _send_resolution_notification(
-                    _eid,
-                    _sid,
-                    ClinicLink.ResolutionType.MANUAL_OVERRIDE,
-                )
-            )
+            _notify_after_commit(link)
         return link
 
     @staticmethod
@@ -671,8 +668,7 @@ class ClinicResolutionService:
                 "(enrollment=%s, session=%s, exam=%s, score=%s)",
                 count, enrollment_id, session_id, exam_id, score,
             )
-            _eid, _sid = enrollment_id, session_id
-            transaction.on_commit(lambda: _send_resolution_notification(_eid, _sid, "EXAM_PASS"))
+            _notify_after_commit(max(target_links, key=lambda row: row.pk) if target_links else legacy_link)
         return count
 
     @staticmethod
@@ -766,8 +762,7 @@ class ClinicResolutionService:
                 "(enrollment=%s, session=%s, homework=%s)",
                 count, enrollment_id, session_id, homework_id,
             )
-            _eid, _sid = enrollment_id, session_id
-            transaction.on_commit(lambda: _send_resolution_notification(_eid, _sid, "HOMEWORK_PASS"))
+            _notify_after_commit(max(target_links, key=lambda row: row.pk) if target_links else legacy_link)
         return count
 
     @staticmethod
@@ -804,8 +799,7 @@ class ClinicResolutionService:
         _deactivate_today_plan(link)
 
         logger.info("clinic_resolution: MANUAL_OVERRIDE (link=%s, user=%s)", clinic_link_id, user_id)
-        _eid, _sid = link.enrollment_id, link.session_id
-        transaction.on_commit(lambda: _send_resolution_notification(_eid, _sid, "MANUAL_OVERRIDE"))
+        _notify_after_commit(link)
         # ✅ SessionProgress 재계산: manual resolve는 외부 진입점 → pipeline 재실행 필요.
         _dispatch_progress_for_link(link)
         return link
@@ -844,8 +838,7 @@ class ClinicResolutionService:
         _deactivate_today_plan(link)
 
         logger.info("clinic_resolution: WAIVED (link=%s, user=%s)", clinic_link_id, user_id)
-        _eid, _sid = link.enrollment_id, link.session_id
-        transaction.on_commit(lambda: _send_resolution_notification(_eid, _sid, "WAIVED"))
+        _notify_after_commit(link)
         # ✅ SessionProgress 재계산: WAIVED는 clinic_required 지표를 바꾸므로 pipeline 재실행.
         _dispatch_progress_for_link(link)
         return link

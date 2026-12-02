@@ -1032,8 +1032,9 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
         )
         self.assertEqual(len(link.resolution_history), 1)
         notify.assert_called_once_with(
+            link.id,
             self.enrollment.id,
-            self.session.id,
+            link.resolved_at,
             ClinicLink.ResolutionType.MANUAL_OVERRIDE,
         )
 
