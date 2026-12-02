@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -48,6 +49,12 @@ class AdminExamManualGradingView(APIView):
             raise ValidationError({"detail": str(exc)}) from exc
         return Response(payload)
 
+    @extend_schema(
+        request=MissingPaperScoresSerializer,
+        responses={200: dict, 400: dict, 409: dict},
+        description="Complete only missing OMR scores by question ID and return the current grade. "
+                    "A stale version returns 409 without changing any scores.",
+    )
     def patch(self, request, exam_id: int):
         from apps.domains.results.services.complete_paper_scores import (
             PaperScoreConflict, complete_paper_scores,
