@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from rest_framework import status
+from drf_spectacular.utils import extend_schema
+from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -19,6 +20,12 @@ from apps.domains.results.services.manual_exam_grading import (
 from apps.support.results.admin_exam_dependencies import (
     get_regular_active_exam_for_tenant,
 )
+
+
+class MissingPaperScoresSerializer(serializers.Serializer):
+    submission_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    expected_version = serializers.CharField(max_length=64)
+    scores = serializers.DictField(allow_empty=False)
 
 
 def _truthy(value) -> bool:
@@ -41,6 +48,30 @@ class AdminExamManualGradingView(APIView):
         except ExamResultWorkbookError as exc:
             raise ValidationError({"detail": str(exc)}) from exc
         return Response(payload)
+
+    @extend_schema(
+        request=MissingPaperScoresSerializer,
+        responses={200: dict, 400: dict, 409: dict},
+        description="Complete only missing OMR scores by question ID and return the current grade. "
+                    "A stale version returns 409 without changing any scores.",
+    )
+    def patch(self, request, exam_id: int):
+        from apps.domains.results.services.complete_paper_scores import (
+            PaperScoreConflict, complete_paper_scores,
+        )
+
+        exam = get_regular_active_exam_for_tenant(exam_id=int(exam_id), tenant=request.tenant)
+        payload = MissingPaperScoresSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        try:
+            grade = complete_paper_scores(
+                exam=exam, tenant=request.tenant, user_id=request.user.pk, **payload.validated_data,
+            )
+        except PaperScoreConflict as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except (ManualExamGradingError, ExamResultWorkbookError) as exc:
+            raise ValidationError({"detail": str(exc)}) from exc
+        return Response(grade)
 
     def post(self, request, exam_id: int):
         exam = get_regular_active_exam_for_tenant(

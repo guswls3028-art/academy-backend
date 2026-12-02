@@ -531,6 +531,17 @@ def plan_manual_grading(
                     )
                     row_has_error = True
                 elif mark is not None:
+                    prior = current_items.get(question_id)
+                    if (exam.manual_grading_method == "correctness" and question.kind == "essay"
+                            and prior and not prior.is_correct and not mark.is_correct
+                            and 0 < prior.score < question.max_score):
+                        # The O/X row sends every cell, including unchanged X
+                        # cells with paper partial credit. Only score entry can
+                        # distinguish an intentional zero from that round-trip.
+                        mark = CorrectnessMark(
+                            is_correct=False, earned_score=prior.score,
+                            include_in_wrong_note=prior.include_in_wrong_note,
+                        )
                     marks[question_id] = mark
 
             recovery = _objective_recovery(
@@ -1241,7 +1252,7 @@ def _parse_manual_cell(
         score = float(raw_cell.get("score"))
     except (TypeError, ValueError):
         return None, "0점 이상인 점수를 입력해 주세요."
-    if score < 0 or score > float(max_score):
+    if not math.isfinite(score) or score < 0 or score > float(max_score):
         return None, f"0점부터 {float(max_score):g}점까지 입력할 수 있습니다."
     is_correct = abs(score - float(max_score)) <= 0.0001
     return CorrectnessMark(

@@ -521,6 +521,116 @@ class OmrEssayScoreProposalTests(TestCase):
         self.assertFalse(self.exam.student_results_published)
         self.assertEqual(ResultFact.objects.filter(meta__via="omr_teacher_marks").count(), 1)
 
+    def test_partial_mark_recovery_from_batch_preserves_saved_score_and_rejects_stale_writes(self):
+        from apps.domains.results.models import ExamResult, ResultFact
+        from apps.support.results.tests.omr_subjective_completion_fixtures import (
+            OmrUploadBatch, OmrUploadBatchItem, OmrUploadBatchDetailView,
+        )
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        self.exam.grading_mode = "choice"
+        self.exam.manual_grading_method = "correctness"
+        self.exam.save()
+        self.sheet.essay_score_marks = True
+        self.sheet.essay_count = 2
+        self.sheet.total_questions = 3
+        self.sheet.save()
+        self.essay.score = 10
+        self.essay.save()
+        last = ExamQuestion.objects.create(sheet=self.sheet, number=3, score=10, question_kind="essay")
+        scan = self._graded_scan(self.enrollment, [
+            {"version": "essay_score_marks.v2", "question_number": 2, "status": "ok", "score": 3},
+            {"version": "essay_score_marks.v2", "question_number": 3, "status": "blank", "score": None},
+        ], verified=True)
+        batch = OmrUploadBatch.objects.create(tenant=self.tenant, created_by=self.staff,
+            exam_id=self.exam.pk, session_id=self.session.pk, total_count=1)
+        OmrUploadBatchItem.objects.create(tenant=self.tenant, exam_id=self.exam.pk, batch=batch,
+            ordinal=1, submission=scan, admission_status="received")
+        def read(accept="application/json; view=omr-results"):
+            req = APIRequestFactory().get("/", HTTP_ACCEPT=accept)
+            req.tenant = self.tenant
+            force_authenticate(req, user=self.staff)
+            return OmrUploadBatchDetailView.as_view()(req, batch_id=batch.pk).data["items"][0]["result"]
+
+        self.assertIsNone(read("application/json"))
+        current = read()
+        self.assertEqual(current["student_name"], self.enrollment.student.name)
+        self.assertEqual(current["objective_score"], 80)
+        self.assertEqual(current["subjective_score"], 3)
+        self.assertIsNone(current["total_score"])
+        self.assertEqual(current["pending_numbers"], [3])
+        self.assertEqual(current["missing_scores"][0]["reason"], "blank")
+        self.assertEqual(ExamResult.objects.get(submission=scan).status, "DRAFT")
+        saved = ResultItem.objects.get(result__enrollment=self.enrollment, question=self.essay)
+        updated_at = saved.updated_at
+        endpoint = f"/api/v1/results/admin/exams/{self.exam.pk}/manual-grading/"
+        def save(scores, version=current["expected_version"], submission_id=scan.pk):
+            return self.client.patch(endpoint, {"submission_id": submission_id,
+                "expected_version": version, "scores": scores}, format="json",
+                HTTP_HOST="api.hakwonplus.com", HTTP_X_TENANT_CODE=self.tenant.code)
+        key = str(last.pk)
+        for scores in [{key: 11}, {key: True}, {key: ""}, {key: -1}, {key: 5, str(self.essay.pk): 0}]:
+            self.assertEqual(save(scores).status_code, 400)
+        self.assertEqual(save({key: 5}, version="old").status_code, 409)
+        self.assertEqual(save({key: 5}, submission_id=scan.pk + 100).status_code, 404)
+        self.assertEqual(read(), current)
+        response = save({key: 0})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(read()["total_score"], 83)
+        self.assertEqual(ExamResult.objects.get(submission=scan).status, "FINAL")
+        self.assertEqual(save({key: 10}).status_code, 409)
+        saved.refresh_from_db()
+        self.assertEqual(saved.updated_at, updated_at)
+        self.assertEqual(ResultFact.objects.filter(meta__via="omr_teacher_marks").count(), 1)
+        self.assertEqual(read()["total_score"], 83)
+
+        self.exam.grading_mode = "mixed"
+        self.exam.choice_question_count = 1
+        self.exam.save()
+        ox = plan_manual_grading(exam=self.exam, tenant=self.tenant, payload={"rows": [{
+            "enrollment_id": self.enrollment.id, "attendance": "present",
+            "expected_version": self._row(self.enrollment)["expected_version"],
+            "cells": {str(self.essay.id): {"state": "incorrect"}, key: {"state": "correct"}},
+        }]})
+        self.assertTrue(ox.can_apply, ox.errors)
+        self.assertEqual(ox.rows[0].marks[self.essay.id].earned_score, 3)
+
+        digest = "d" * 64
+        OmrUploadBatchItem.objects.filter(batch=batch).update(content_sha256=digest)
+        batch = OmrUploadBatch.objects.create(tenant=self.tenant, created_by=self.staff,
+            exam_id=self.exam.pk, session_id=self.session.pk, total_count=1)
+        duplicate = OmrUploadBatchItem.objects.create(tenant=self.tenant, exam_id=self.exam.pk,
+            batch=batch, ordinal=1, duplicate_of_submission=scan, admission_status="duplicate",
+            content_sha256=digest)
+        self.assertEqual(read()["total_score"], 83)
+        self.assertIsNone(read("application/json"))
+        duplicate.content_sha256 = "c" * 64
+        duplicate.save()
+        self.assertIsNone(read())
+
+    def test_batch_missing_key_is_actionable_without_polling_or_reupload(self):
+        from apps.support.results.tests.omr_subjective_completion_fixtures import (
+            OmrUploadBatch, OmrUploadBatchItem, OmrUploadBatchDetailView,
+        )
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        AnswerKey.objects.filter(exam=self.exam).delete()
+        batch = OmrUploadBatch.objects.create(tenant=self.tenant, created_by=self.staff,
+            exam_id=self.exam.pk, session_id=self.session.pk, total_count=1)
+        scan = Submission.objects.create(tenant=self.tenant, user=self.staff,
+            enrollment=self.enrollment, target_type="exam", target_id=self.exam.id,
+            source="omr_scan", status=Submission.Status.ANSWERS_READY)
+        OmrUploadBatchItem.objects.create(tenant=self.tenant, exam_id=self.exam.pk, batch=batch,
+            ordinal=1, submission=scan, admission_status="received")
+        req = APIRequestFactory().get("/", HTTP_ACCEPT="application/json; view=omr-results")
+        req.tenant = self.tenant
+        force_authenticate(req, user=self.staff)
+        summary = OmrUploadBatchDetailView.as_view()(req, batch_id=batch.pk).data
+        self.assertTrue(summary["terminal"])
+        self.assertFalse(summary["grading_complete"])
+        self.assertEqual(summary["items"][0]["review_reason"], "answer_key")
+        self.assertIsNone(summary["items"][0]["result"])
+
     def test_only_complete_unambiguous_current_scores_finalize(self):
         from apps.domains.results.models import ExamResult
 

@@ -61,17 +61,19 @@ def confirmed_paper_scores(*, submission, sheet, questions, score_shape):
             return []
         question = essays.pop(read["question_number"], None)
         version, score = read.get("version"), read.get("score")
-        if (not question or read.get("status") != "ok"
-                or version not in ("essay_score_marks.v1", "essay_score_marks.v2", "essay_score_marks.paper.v1")
-                or type(score) not in (int, float)):
+        if not question or version not in ("essay_score_marks.v1", "essay_score_marks.v2", "essay_score_marks.paper.v1"):
             return []
+        # The page identity and complete row mapping must hold, but a
+        # blank or uncertain mark does not invalidate another row's score.
+        if read.get("status") != "ok" or type(score) not in (int, float):
+            continue
         maximum = question["score"]
         if not (isfinite(maximum) and maximum > 0 and 0 <= score <= maximum):
-            return []
+            continue
         if version != "essay_score_marks.v1" and (score > 36 or score != int(score)):
-            return []
+            continue
         if round(score, 1) != score:
-            return []
+            continue
         items.append({
             "question_id": question["exam_question_id"], "answer": "",
             "score": score, "max_score": maximum, "is_correct": score == maximum,

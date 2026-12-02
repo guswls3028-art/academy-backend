@@ -40,7 +40,8 @@ from apps.domains.submissions.services.lifecycle import (
 from apps.domains.submissions.services.omr_submission_guards import omr_submission_is_archived
 from apps.infrastructure.storage.r2 import delete_object_r2_ai
 from apps.support.submissions.dependencies import exam_belongs_to_tenant
-from apps.support.submissions.omr_grading_status import omr_grading_status_by_submission
+from apps.support.submissions.omr_grading_status import omr_batch_results
+from apps.support.submissions.grading_contract_dependencies import omr_grading_configuration_missing
 
 
 MAX_FILES = 100
@@ -130,6 +131,9 @@ class OmrUploadBatchItemSummarySerializer(serializers.Serializer):
     submission_id = serializers.IntegerField(allow_null=True)
     submission_status = serializers.CharField(allow_null=True)
     identifier_status = serializers.CharField(allow_null=True)
+    review_reason = serializers.CharField(allow_null=True)
+    existing_submission_id = serializers.IntegerField(required=False)
+    result = serializers.DictField(allow_null=True)
     failure_code = serializers.CharField(allow_null=True)
     failure_message = serializers.CharField(allow_null=True)
 
@@ -331,12 +335,43 @@ def _batch_item_summary(batch: OmrUploadBatch, item: OmrUploadBatchItem) -> dict
         "submission_id": int(submission.id) if submission else None,
         "submission_status": submission.status if submission else None,
         "identifier_status": meta.get("identifier_status") or None,
+        "review_reason": None,
+        "result": None,
         "failure_code": "invalid_submission_scope" if scope_mismatch else item.failure_code or None,
         "failure_message": "접수 내역을 확인하지 못했습니다." if scope_mismatch else item.failure_message or None,
     }
 
 
-def _batch_summary(batch: OmrUploadBatch, *, grading_statuses=None) -> dict:
+def _batch_grades(items, *, tenant_id, request):
+    done = {
+        item.submission_id: item.submission for item in items
+        if item.submission and item.submission.status == Submission.Status.DONE
+    }
+    duplicates = {}
+    original_ids = {item.duplicate_of_submission_id for item in items if item.duplicate_of_submission_id}
+    if original_ids and request and request.headers.get("Accept") == "application/json; view=omr-results":
+        from django.db.models import F
+
+        originals = Submission.objects.filter(
+            pk__in=original_ids, tenant_id=tenant_id, source=Submission.Source.OMR_SCAN,
+            target_type=Submission.TargetType.EXAM, omr_upload_batch_item__batch__tenant_id=tenant_id,
+            omr_upload_batch_item__batch__created_by_id=request.user.pk,
+            omr_upload_batch_item__batch__exam_id=F("target_id"),
+        ).annotate(digest=F("omr_upload_batch_item__content_sha256"))
+        for scan in originals:
+            if scan.digest and not omr_submission_is_archived(scan):
+                duplicates[scan.pk] = (scan.target_id, scan.digest)
+                if scan.status == Submission.Status.DONE:
+                    done[scan.pk] = scan
+    return omr_batch_results(tenant_id=tenant_id, submissions=done), duplicates
+
+
+def _batch_summary(batch: OmrUploadBatch, *, request=None, grades=None, configuration=None) -> dict:
+    include_scores = bool(
+        request and request.user.id == batch.created_by_id
+        and request.tenant.id == batch.tenant_id
+        and request.headers.get("Accept") == "application/json; view=omr-results"
+    )
     prefetched_items = getattr(batch, "_prefetched_objects_cache", {}).get("items")
     items = sorted((
         list(prefetched_items)
@@ -365,23 +400,41 @@ def _batch_summary(batch: OmrUploadBatch, *, grading_statuses=None) -> dict:
         "manual_review_required": 0,
         "grading_pending": 0,
     }
-    if grading_statuses is None:
-        grading_statuses = omr_grading_status_by_submission(
-            tenant_id=int(batch.tenant_id),
-            submission_ids={
-                int(item.submission_id) for item in items
-                if item.submission and item.submission.status == Submission.Status.DONE
-            },
-        )
+    if configuration is None:
+        configuration = {}
+    if grades is None:
+        grades = _batch_grades(items, tenant_id=batch.tenant_id, request=request)
+    scores, duplicates = grades
 
     for item, entry in zip(items, ledger, strict=True):
         submission = item.submission
         item_status = entry["status"]
+        if item_status in {"processing", "completed"} and entry["submission_status"] in {
+            Submission.Status.ANSWERS_READY, Submission.Status.DONE,
+        }:
+            if entry["submission_status"] == Submission.Status.ANSWERS_READY and submission.enrollment_id:
+                if batch.exam_id not in configuration:
+                    configuration[batch.exam_id] = omr_grading_configuration_missing(
+                        tenant_id=batch.tenant_id, exam_id=batch.exam_id,
+                    )
+                missing = configuration[batch.exam_id]
+                if missing:
+                    entry["review_reason"] = "sheet" if "sheet" in missing else "answer_key"
+            review = (submission.meta or {}).get("manual_review") if isinstance(submission.meta, dict) else None
+            if not entry["review_reason"] and isinstance(review, dict) and review.get("required") is True:
+                entry["review_reason"] = "answers"
+            if entry["review_reason"]:
+                # Recognition ended. Stop polling while waiting for teacher action.
+                item_status = entry["status"] = "completed"
         counts[item_status] += 1
         if item_status == "pending_admission":
             pending_admission_ordinals.append(int(item.ordinal))
             continue
         if item_status == "duplicate":
+            original_id = item.duplicate_of_submission_id
+            if include_scores and duplicates.get(original_id) == (batch.exam_id, item.content_sha256):
+                entry["existing_submission_id"] = original_id
+                entry["result"] = scores.get(original_id)
             duplicate_ordinals.append(int(item.ordinal))
             continue
         if item_status == "failed":
@@ -399,8 +452,13 @@ def _batch_summary(batch: OmrUploadBatch, *, grading_statuses=None) -> dict:
                 and submission.target_type == Submission.TargetType.EXAM
                 and submission.target_id == batch.exam_id
             ):
-                grading_status = grading_statuses.get(int(submission.id), "grading_pending")
-            grading_counts[grading_status or "completed"] += 1
+                if entry["review_reason"]:
+                    grading_status = "manual_review_required"
+                elif (grade := scores.get(int(submission.id))) is not None:
+                    if include_scores:
+                        entry["result"] = grade
+                    grading_status = grade["grading_status"]
+            grading_counts[grading_status] += 1
             if grading_status == "subjective_pending":
                 subjective_pending_ordinals.append(int(item.ordinal))
 
@@ -681,7 +739,7 @@ class ExamOMRBatchInitializeView(APIView):
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(_batch_summary(batch), status=status.HTTP_201_CREATED)
+        return Response(_batch_summary(batch, request=request), status=status.HTTP_201_CREATED)
 
 
 class ExamOMRBatchUploadView(APIView):
@@ -924,7 +982,7 @@ class ExamOMRBatchUploadView(APIView):
                     message="파일 접수를 완료하지 못했습니다. 해당 항목만 다시 선택해 주세요.",
                 )
 
-        response_data = _batch_summary(batch)
+        response_data = _batch_summary(batch, request=request)
         response_data.update(
             {
                 "created_count": len(created_ids),
@@ -952,16 +1010,14 @@ class OmrUploadBatchListView(APIView):
             .prefetch_related("items__submission")
             .order_by("-created_at")[:100]
         )
-        grading_statuses = omr_grading_status_by_submission(
-            tenant_id=int(tenant.id),
-            submission_ids={
-                int(item.submission_id)
-                for batch in batches for item in batch.items.all()
-                if item.submission and item.submission.status == Submission.Status.DONE
-            },
+        grades = _batch_grades(
+            [item for batch in batches for item in batch.items.all()],
+            tenant_id=tenant.id, request=request,
         )
+        configuration = {}
         return Response(
-            [_batch_summary(batch, grading_statuses=grading_statuses) for batch in batches],
+            [_batch_summary(batch, request=request, grades=grades, configuration=configuration) for batch in batches],
+            headers={"Cache-Control": "private, no-store"},
             status=status.HTTP_200_OK,
         )
 
@@ -974,7 +1030,7 @@ class OmrUploadBatchDetailView(APIView):
         batch = _owned_batch(request, batch_id)
         if batch is None:
             return Response({"detail": "OMR 등록 작업을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(_batch_summary(batch), status=status.HTTP_200_OK)
+        return Response(_batch_summary(batch, request=request), status=status.HTTP_200_OK, headers={"Cache-Control": "private, no-store"})
 
 
 class OmrUploadBatchRetryView(APIView):
@@ -1066,7 +1122,7 @@ class OmrUploadBatchRetryView(APIView):
                     )
                 retried.append(int(ordinal))
 
-        response_data = _batch_summary(batch)
+        response_data = _batch_summary(batch, request=request)
         failed_after_retry = set(retried).intersection(response_data["failed_ordinals"])
         started = [ordinal for ordinal in retried if ordinal not in failed_after_retry]
         response_data.update(
@@ -1110,7 +1166,7 @@ class OmrUploadBatchCompletionClaimView(APIView):
             )
             if batch is None:
                 return Response({"detail": "OMR 등록 작업을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
-            summary = _batch_summary(batch)
+            summary = _batch_summary(batch, request=request)
             if not summary["terminal"]:
                 return Response(
                     {"detail": "OMR 처리가 아직 끝나지 않았습니다.", "batch": summary},
@@ -1120,5 +1176,5 @@ class OmrUploadBatchCompletionClaimView(APIView):
             if notify:
                 batch.completion_notice_claimed_at = timezone.now()
                 batch.save(update_fields=["completion_notice_claimed_at", "updated_at"])
-                summary = _batch_summary(batch)
+                summary.update(completion_notice_claimed=True, updated_at=batch.updated_at)
         return Response({"notify": notify, "batch": summary}, status=status.HTTP_200_OK)

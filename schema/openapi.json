@@ -8455,6 +8455,9 @@
           "admission_status": {
             "type": "string"
           },
+          "existing_submission_id": {
+            "type": "integer"
+          },
           "failure_code": {
             "nullable": true,
             "type": "string"
@@ -8472,6 +8475,15 @@
           },
           "ordinal": {
             "type": "integer"
+          },
+          "result": {
+            "additionalProperties": {},
+            "nullable": true,
+            "type": "object"
+          },
+          "review_reason": {
+            "nullable": true,
+            "type": "string"
           },
           "status": {
             "type": "string"
@@ -8492,6 +8504,8 @@
           "id",
           "identifier_status",
           "ordinal",
+          "result",
+          "review_reason",
           "status",
           "submission_id",
           "submission_status"
@@ -11957,6 +11971,26 @@
         "properties": {
           "tenant_messaging_enabled": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "PatchedMissingPaperScoresRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scores": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "submission_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "type": "object"
@@ -52312,6 +52346,85 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "patch": {
+        "description": "Complete only missing OMR scores by question ID and return the current grade. A stale version returns 409 without changing any scores.",
+        "operationId": "results_admin_exams_manual_grading_partial_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedMissingPaperScoresRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedMissingPaperScoresRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedMissingPaperScoresRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

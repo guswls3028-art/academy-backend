@@ -294,8 +294,11 @@ Sheet 설정·채점 방식·성적을 변경하지 않고 판독용 배치 표�
 - **자동 반영:** 교직원의 OMR 접수 → 워커 판독 → 학생 연결 및 객관식 검토·정답 설정 완료 →
   새 응시의 첫 결과 동기화에서만 반영한다. 학원·시험·학생·제출의 현재 confirmed 연결과
   최신 DONE 인식 기록의 정렬, 작업 ID, 양식 지문, 시험지·문항 ID·번호·종류·배점이
-  일치해야 한다. 지원하는 양식의 모든 서술형에 배점 이내의 명확한 점수가 한 번씩 있어야 한다.
-  명시적 0점도 유효하다. 조건이 안 맞으면 서술형 전체를 검토 대기로 남긴다.
+  일치해야 한다. 지원하는 양식의 모든 서술형 행이 중복 없이 대응하면 명확하게 읽힌
+  배점 이내 점수는 즉시 저장한다. 명시적 0점도 유효하다. 빈칸·모호한 표시·배점 초과는
+  해당 문항만 비워 두고 DRAFT로 유지한다. 연결·배치·양식이 불확실하면 전체를 검토한다.
+  모든 필수 점수가 저장돼야 확정하고 학생·학부모에게 총점을 제공한다.
+  출력 기본값의 partial_apply_supported는 이 부분 저장과 접수 화면 복구 지원 여부다.
   기존 수기 점수·결시와 재채점은 자동 반영 대상에서 제외한다. 과거 성적은 일괄 갱신하지 않는다.
   응시 최초 점수와 ResultItem, ResultFact(source=manual_grid, meta.via=omr_teacher_marks,
   recognition_run_id), FINAL 호환 기록 및 진도는 기존 채점 트랜잭션과 후속 처리를 따른다.
@@ -623,7 +626,7 @@ PostgreSQL 경합 증거로 대체하지 않는다.
 |---|---|
 | `grading_complete` | terminal이며 DONE 제출이 하나 이상 있고, 실패/학생 확인 대기가 없으며 그 DONE 제출 모두 현재 대표 결과의 최종 채점이 완료됨 |
 | `grading_status` | 최종 채점 완료는 `completed`, 남은 서술형이 있으면 `subjective_pending`, 그 밖은 `pending` |
-| `grading_counts` | DONE 제출을 `completed`, `subjective_pending`, `manual_review_required`, `grading_pending`으로 구분한 개수 |
+| `grading_counts` | 판독이 끝난 제출을 `completed`, `subjective_pending`, `manual_review_required`, `grading_pending`으로 구분한 개수 |
 | `subjective_pending_ordinals` | 교사가 서술형 점수를 입력해야 하는 batch 내 ordinal 목록 |
 
 상태는 tenant·시험·수강·attempt·submission 연결과 legacy FINAL을 함께 검증한다.
@@ -636,8 +639,26 @@ PostgreSQL 경합 증거로 대체하지 않는다.
 
 Batch와 item에는 tenant, 생성 직원, 시험/차시/강의 id, 총수, ordinal, Submission 연결,
 동일 파일 판정용 SHA-256, 안전한 실패 코드만 저장한다. 파일명, 학생 이름·전화번호, R2 raw key는 batch 모델이나
-batch API 응답에 저장·노출하지 않는다. 실제 원본과 학생 매칭은 기존 tenant-scoped
+기본 batch 응답에 저장·노출하지 않는다. 실제 원본과 학생 매칭은 기존 tenant-scoped
 Submission 계약을 그대로 사용한다.
+
+생성 직원의 `Accept: application/json; view=omr-results` 요청에는 현재 대표 응시의
+학생 이름·수강 ID와 객관식·서술형·총점·만점을 `items[].result`에 제공한다.
+기본 호출, 미식별, 학생·시험·학원 연결 불일치, 교체·결시, 수동 검토 중에는 null이다.
+조회는 private, no-store다. 같은 직원·시험·파일의 중복 접수는 existing_submission_id로
+기존 결과를 참조하며 새 성적으로 세지 않는다. 정답표·문항이 없거나 객관식 검토가
+필요한 경우 처리 대기 대신 review_reason으로 복구 경로를 알린다. 원본을 다시 올릴 필요가 없다.
+
+서술형 미완료는 저장된 소계만 표시하고 총점은 null이다. missing_scores의 실제 문항 번호,
+서술형 순번, 배점과 사유로 빠진 점수를 확인한다. 권한 있는 교직원이
+`PATCH /api/v1/results/admin/exams/{id}/manual-grading/`에 submission_id, expected_version,
+scores(빠진 문항 ID별 숫자)를 보내면 기존 채점표의 잠금·대상 검증·성적 확정·진도 처리를
+같이 사용한다. 제출·결과·누락 문항 변경 및 중복 저장은 409, 빈 값·다른 문항·범위 밖 점수는
+400으로 거절한다. 저장 실패는 전체 취소하며 새로 조회해서 복구한다. O/X 채점표에서
+다른 문항을 저장할 때 기존 X의 부분 점수도 유지한다. 부분 점수를 0으로 고칠 때는 점수로 입력한다.
+과거 성적은 자동 변경하지 않는다. `test_omr_essay_score_proposals.py`에서 부분 점수·0점,
+최종 확정, 중복·이전 버전·정답표 누락, 기본 응답의 개인정보 차단을 검증한다.
+화면 동선은 [OMR 작업과 결과](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/OMR-BATCH-PROGRESS.md)를 따른다.
 초기화·접수·목록·상세·재시도 응답의 `items`는 총수에 포함된 모든 ordinal을 순서대로
 반환한다. 각 항목은 안정적인 `batch:ordinal` id, 접수/처리 상태, 같은 tenant·시험의
 submission id, 안전한 접수 실패 사유를 제공한다. 다른 tenant·시험의 잘못된 연결은
