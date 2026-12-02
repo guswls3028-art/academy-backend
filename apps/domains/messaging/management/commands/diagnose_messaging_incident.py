@@ -10,10 +10,10 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Q
 from django.utils import timezone
 
-from apps.domains.messaging.models import NotificationLog, ScheduledNotification
+from apps.domains.messaging.models import ScheduledNotification
+from apps.domains.messaging.selectors import notification_logs_for_business_tenant
 from apps.domains.messaging.security import (
     build_recipient_fingerprint_candidates,
     normalize_recipient_phone,
@@ -149,11 +149,7 @@ class Command(BaseCommand):
             tenant_id=tenant_id,
             created_at__gte=since,
         )
-        logs = NotificationLog.objects.filter(
-            Q(source_tenant_id=tenant_id)
-            | Q(source_tenant_id__isnull=True, tenant_id=tenant_id),
-            sent_at__gte=since,
-        )
+        logs = notification_logs_for_business_tenant(tenant_id).filter(sent_at__gte=since)
         if fingerprints:
             outboxes = outboxes.filter(recipient_fingerprint__in=fingerprints)
             logs = logs.filter(recipient_fingerprint__in=fingerprints)

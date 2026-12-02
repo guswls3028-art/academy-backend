@@ -5,6 +5,33 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+### util-linux 2.41.6 호환 빌드
+
+12월 2일 검증 이미지 5개에서 Debian `util-linux 2.41.5-0+deb13u1`의
+CVE-2026-76642, CVE-2026-78408, CVE-2026-78409, CVE-2026-78410이 High로
+보고됐다. 검증 이미지 세트 발행이 중단됐고 해당 실행의 임시 태그 5개를 정리했다.
+[검증 실행](https://github.com/guswls3028-art/academy-backend/actions/runs/46767339209)
+
+공통 이미지는 공식 2.41 유지보수판과 trixie의 기존 Debian 패키징을 조합한다.
+`build-util-linux.sh`가 두 소스의 SHA-256과 Debian이 배포하는 업스트림 키로
+서명을 확인한다. 안정판에서 가져온 패치 두 개는 2.41.6에 이미 포함됐음을
+대조한다. ARM64에서 확인된 누락 헤더와 후속 보안 수정을 포함한 공식 유지보수 브랜치의
+변경분(`ba905a187495`까지)을 SHA-256으로 고정해 적용한다. Debian 패키지 빌드와
+단위 검사는 일반 사용자로 실행한다. ARM64 빌드 컨테이너에서 seccomp 필터가
+활성화된 경우 배포판 setarch로 같은 사용자·옵션을 먼저 검사한다. 전체 옵션 변경이
+정확히 EPERM으로 거부된 환경에서만 해당 하위 검사의 마지막 명령 대신 동일한 거부를
+기대한다. 새 바이너리의 옵션별 출력과 전체 패키지 검사는 유지하며 권한은 추가하지 않는다.
+[공식 릴리스](https://github.com/util-linux/util-linux/releases/tag/v2.41.6) · [Debian 패키지 상태](https://security-tracker.debian.org/tracker/source-package/util-linux)
+
+런타임은 기존에 설치된 이 소스의 패키지를 같은 빌드에서 교체한다.
+`verify-util-linux.sh`는 각 패키지의 원본 버전, APT 의존성, 파일시스템 조회와
+파일 잠금을 확인한다. 배포에는 여섯 이미지의 완료 스캔과 기존 격리 실사용 검사가 필요하다.
+
+공통 이미지의 Cyrus SASL 패키지 두 개는 Debian의 2026-11-14 보관본에서 받는다.
+sid 목록에서 검토된 버전이 교체된 뒤에도 같은 바이너리를 빌드에 사용하기 위한 설정이다.
+임시 다운로드 목록의 서명과 패키지 버전 `2.1.28+dfsg1-12`, arm64·amd64별
+SHA-256, 기존 라이브러리 심볼을 검사한다. [Debian 보관본](https://snapshot.debian.org/archive/debian/20261114T090000Z/dists/sid/)
+
 후보 빌드 전에 `prepare-build`가 배포 잠금을 갱신하고 여섯 ECR 저장소를
 이름으로 한 번에 조회한다. 모두 `IMMUTABLE_WITH_EXCLUSION`, 단 하나의
 `WILDCARD=latest` 예외, `scanOnPush=true`이면 쓰기 없이 빌드를 진행한다.
@@ -806,6 +833,10 @@ Tools는 headless 파일 변환을 위해 CUPS 클라이언트 라이브러리�
 기존 exported symbol을 모두 유지하고 package의 GnuTLS 의존을 실제 OpenSSL 의존으로
 바꾸며 실제 버전 `2.4.10-3+deb13u2+academy1`을 기록한다. SSL을 끄거나 자체 인증서
 검증을 구현하지 않는다. [upstream 빌드 안내](https://github.com/OpenPrinting/cups/blob/v2.4.10/INSTALL.md)를 따른다.
+
+CUPS의 `testlang`을 먼저 완료한 뒤 나머지 단위 검사를 병렬 실행한다.
+`testppd`가 같은 디렉터리에 만드는 `zh_TW` 링크가 언어 검사의 번역 목록에 섞이면
+해당 언어 파일을 제공하지 않는 2.4.10의 검사 결과가 달라진다.
 
 검증 조건은 upstream library unit tests, 기존 ELF symbol 보존, OpenSSL 실제 연결,
 옵션 API 정상/없는 값 처리, GnuTLS 패키지 의존·물리 라이브러리 부재, 한글 DOCX→PDF의

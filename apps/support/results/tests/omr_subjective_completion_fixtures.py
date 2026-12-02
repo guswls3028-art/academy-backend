@@ -20,6 +20,8 @@ from apps.domains.progress.models import (
 from apps.domains.progress.services.session_calculator import SessionProgressCalculator
 from apps.domains.students.models import Student
 from apps.domains.submissions.models import (
+    OMRRecognitionRun,
+    OMRStudentMatch,
     OmrUploadBatch,
     OmrUploadBatchItem,
     Submission,
@@ -51,6 +53,8 @@ __all__ = [
     "ExamQuestion",
     "ExamRecalculateView",
     "Lecture",
+    "OMRRecognitionRun",
+    "OMRStudentMatch",
     "OmrUploadBatch",
     "OmrUploadBatchItem",
     "OmrUploadBatchCompletionClaimView",

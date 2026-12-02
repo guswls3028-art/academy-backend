@@ -109,6 +109,14 @@ RUN pip install --upgrade pip \
     && pip install --user --no-cache-dir --no-binary=psycopg2-binary -r requirements/common.txt
 RUN /usr/bin/python3 /usr/local/bin/verify-tesseract.py
 
+FROM python:3.11-slim@sha256:90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff AS util-linux-build
+ARG APT_REFRESH_TOKEN=manual
+COPY docker/native-security/upgrade-apt.sh docker/native-security/build-util-linux.sh /usr/local/bin/
+RUN test -n "${APT_REFRESH_TOKEN}" \
+    && sh /usr/local/bin/upgrade-apt.sh \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates curl dpkg-dev gnupg gpgv patch quilt xz-utils \
+    && sh /usr/local/bin/build-util-linux.sh /out
+
 # ==============================================================================
 # Stage 2: Runtime (최종 이미지 - 빌드 도구 제거, non-root)
 # ==============================================================================
@@ -129,7 +137,9 @@ COPY --from=builder /build/openssl/runtime /tmp/academy-openssl
 
 # 런타임 의존성만 설치 (빌드 도구 제외)
 COPY docker/native-security/upgrade-apt.sh /usr/local/bin/upgrade-apt.sh
-RUN test -n "${APT_REFRESH_TOKEN}" \
+COPY docker/native-security/verify-util-linux.sh /usr/local/bin/
+RUN --mount=type=bind,from=util-linux-build,source=/out,target=/tmp/academy-util-linux \
+    test -n "${APT_REFRESH_TOKEN}" \
     && sh /usr/local/bin/upgrade-apt.sh \
     && apt-get install -y --no-install-recommends \
     /tmp/academy-openssl/openssl.deb \
@@ -186,8 +196,12 @@ RUN test -n "${APT_REFRESH_TOKEN}" \
     && python -c "import ctypes, ssl; libcrypto = ctypes.CDLL('libcrypto.so.3'); version = (libcrypto.OPENSSL_version_major(), libcrypto.OPENSSL_version_minor(), libcrypto.OPENSSL_version_patch()); assert version == (3, 5, 10), version; assert ssl.OPENSSL_VERSION.split()[1] == '3.5.10-dev', ssl.OPENSSL_VERSION" \
     && install -D -m 0644 /tmp/academy-openssl/build.json /usr/local/share/academy/native-security/openssl-build.json \
     && rm -rf /tmp/academy-openssl \
-    && util_linux_version="$(dpkg-query -W -f='${Version}' util-linux)" \
-    && dpkg --compare-versions "$util_linux_version" ge "2.41.5-0+deb13u1" \
+    && dpkg-query -W -f='${db:Status-Status}\t${source:Package}\t${Package}\n' > /tmp/academy-package-list \
+    && awk '$1 == "installed" && $2 == "util-linux" {print "/tmp/academy-util-linux/" $3 ".deb"}' /tmp/academy-package-list > /tmp/academy-util-linux-list \
+    && test -s /tmp/academy-util-linux-list \
+    && xargs -r -a /tmp/academy-util-linux-list apt-get install -y --no-remove --no-install-recommends \
+    && rm /tmp/academy-package-list /tmp/academy-util-linux-list \
+    && sh /usr/local/bin/verify-util-linux.sh \
     && rm -rf /var/lib/apt/lists/* \
     && dpkg --purge --force-remove-essential perl-base \
     && test -z "$(dpkg --audit)" \

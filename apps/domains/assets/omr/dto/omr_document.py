@@ -189,6 +189,7 @@ class OMRDocument:
             "essay_numbering": self.essay_numbering,
             "essay_score_marks": bool(self.essay_score_marks or self.essay_score_questions),
             "print_by_default": self.print_essay_score_grid_by_default,
+            "auto_apply_supported": True,
             "include_optional_essay_area": self.include_optional_essay_area,
             "can_include_optional_essay_area": self.can_include_optional_essay_area,
             "render_essay_count": self.render_essay_count,
