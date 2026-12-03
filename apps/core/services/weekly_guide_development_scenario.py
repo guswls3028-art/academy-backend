@@ -8,7 +8,6 @@ import requests
 from django.db import transaction
 from django.utils import timezone
 
-from apps.core.management.commands.setup_ymath_realuse_scenario import Command as Scenario
 from apps.core.models import TenantMembership
 from apps.core.services.password import change_password
 from apps.core.services.clinic_notice_development_scenario import _login
@@ -62,14 +61,6 @@ def run(tenant, password, *, release, production_database):
     )
     first, second = enrollments
     with transaction.atomic():
-        staff = Scenario._ensure_user(
-            tenant=tenant,
-            login_username="ymath-qa-staff-guide",
-            password=password,
-            name="주간 안내 검증 직원",
-            is_staff=True,
-        )
-        membership = TenantMembership.ensure_active(tenant=tenant, user=staff, role="staff")
         parent = ensure_parent_account_for_student(
             tenant=tenant,
             parent_phone=first.student.parent_phone,
@@ -91,8 +82,15 @@ def run(tenant, password, *, release, production_database):
     published = f"results/me/weekly-guides/{session.pk}/"
     with requests.Session() as admin, requests.Session() as employee, requests.Session() as guardian:
         _login(admin, tenant, "ymath-qa-teacher", password)
-        _login(employee, tenant, "ymath-qa-staff-guide", password)
-        _login(guardian, tenant, first.student.parent_phone, password)
+        staff = api(admin, "POST", "staffs/", 201, json={
+            "role": "ASSISTANT", "username": "ymath-qa-staff-guide", "password": password,
+            "name": "주간 안내 검증 직원", "phone": "01097009901",
+        })
+        employee_id = _login(employee, tenant, "ymath-qa-staff-guide", password)
+        membership = TenantMembership.objects.get(tenant=tenant, user_id=employee_id, is_active=True, role="staff")
+        require(employee_id == staff["user"], "Guide staff login did not match the created assistant.")
+        require(_login(guardian, tenant, first.student.parent_phone, password) == parent.user_id,
+                "Guide guardian login did not match the linked parent.")
         guardian.headers["X-Student-Id"] = str(first.student_id)
         api(employee, "GET", base, 403)
         api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": True})

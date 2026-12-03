@@ -126,7 +126,7 @@ def state(session, scope):
     accepted = ClassAttendanceAlertDelivery.objects.filter(
         session=session, enrollment_id__in=roster, current=True
     ).count()
-    detail = "예약을 켜면 앞으로 시작하는 정규 수업에 적용됩니다."
+    detail = "예약을 켜면 발송 예정 시각이 남은 정규 수업에 적용됩니다."
     if slot is None:
         detail = "자동 발송 시각을 보려면 실제 수업일을 선택하세요. 수업일 미배정 학생은 자동 발송에서 제외됩니다."
     elif run and run.error:
