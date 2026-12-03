@@ -154,6 +154,69 @@ class WeeklyGuideTests(TestCase):
         self.assertIn("10/5 시험A 33.3%", body)
         self.assertIn("9/28 미기록", body)
 
+    def later_session(self):
+        later = apps.get_model("lectures", "Session").objects.create(
+            lecture=self.lecture, order=2, title="2주", date=date(2026, 10, 8)
+        )
+        apps.get_model("enrollment", "SessionEnrollment").objects.create(
+            tenant=self.tenant, enrollment_id=self.eid, session=later
+        )
+        return later
+
+    def test_shared_exam_counts_once_in_the_students_four_week_trend(self):
+        later = self.later_session()
+        self.exam.sessions.add(later)
+        other = apps.get_model("exams", "Exam").objects.create(tenant=self.tenant, title=self.exam.title)
+        other.sessions.add(later)
+        Result.objects.create(
+            target_type="exam", target_id=other.pk, enrollment_id=self.eid, total_score=20, max_score=100
+        )
+        preview = self.preview(session=later)
+        self.assertEqual(preview.status_code, 200, preview.data)
+        body = preview.data["recipients"][0]["body"]
+        self.assertIn("9/28 80% / 10/5 20%", body)
+        self.assertIn("시험A · 80점/100점", body)
+        self.assertIn("시험A · 20점/100점", body)
+        self.assertEqual(self.confirm(preview.data["token"], session=later).data, {"accepted_count": 1})
+        self.assertEqual(apps.get_model("messaging", "ScheduledNotification").objects.get().payload["text"], body)
+
+    def test_linking_a_historical_exam_after_confirmation_preserves_the_report(self):
+        later = self.later_session()
+        enrollment = self.roster[0].enrollment
+        homework = apps.get_model("homework_results", "Homework").objects.create(
+            tenant=self.tenant, session=later, title="현재 과제"
+        )
+        apps.get_model("homework", "HomeworkAssignment").objects.create(
+            tenant=self.tenant, session=later, enrollment=enrollment, homework=homework
+        )
+        apps.get_model("homework_results", "HomeworkScore").objects.create(
+            session=later, enrollment=enrollment, homework=homework, score=5, max_score=10
+        )
+        preview = self.preview(session=later).data
+        self.assertEqual(self.confirm(preview["token"], session=later).data, {"accepted_count": 1})
+        notice = apps.get_model("messaging", "ScheduledNotification").objects.get()
+        self.exam.sessions.add(later)
+        self.assertTrue(
+            weekly_guide_delivery_is_current(notice.payload, self.tenant.pk, notice.business_idempotency_key)
+        )
+        self.exam.sessions.remove(self.session)
+        self.assertFalse(
+            weekly_guide_delivery_is_current(notice.payload, self.tenant.pk, notice.business_idempotency_key)
+        )
+
+    def test_shared_exam_development_preview_rolls_back_its_fixture(self):
+        from apps.core.services.weekly_guide_development_scenario import check_shared_exam_preview
+
+        later = self.later_session()
+        later.date = date(2026, 10, 15)
+        later.save(update_fields=["date"])
+        result_count = Result.objects.count()
+        check_shared_exam_preview(self.tenant, self.session, self.roster[0].enrollment, self.admin.user)
+        later.refresh_from_db()
+        self.assertEqual(later.date, date(2026, 10, 15))
+        self.assertEqual(Result.objects.count(), result_count)
+        self.assertFalse(apps.get_model("exams", "Exam").objects.filter(sessions=later).exists())
+
     def test_granted_staff_scope_revoke_and_ownership(self):
         self.assertEqual(self.call(WeeklyGuideView, member=self.staff).status_code, 403)
         self.assertEqual(self.call(WeeklyGuideGrantsView, member=self.staff).status_code, 403)

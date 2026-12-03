@@ -23,12 +23,42 @@ from apps.core.services.wrong_note_development_scenario import api, poll
 from apps.domains.attendance.models import Attendance, ClassAttendanceAlertDelivery
 from apps.support.attendance import class_alerts
 from apps.domains.enrollment.models import Enrollment
+from apps.domains.exams.models import Exam
 from apps.domains.lectures.models import Session
 from apps.domains.messaging.models import NotificationLog, ScheduledNotification
 from apps.domains.messaging.scheduled import process_due_notifications
 from apps.domains.parents.services import ensure_parent_account_for_student
+from apps.domains.results.models import Result
 from apps.domains.results.services.weekly_guide import COMMON_FIELDS
 from apps.domains.results.services.weekly_guide_access import weekly_guide_enabled
+
+
+@transaction.atomic
+def check_shared_exam_preview(tenant, session, enrollment, actor):
+    from rest_framework.test import APIRequestFactory, force_authenticate
+    from apps.domains.results.views.weekly_guide import WeeklyGuidePreviewView
+
+    # The API view uses the same transaction so a stopped check cannot orphan synthetic Result rows.
+    later = Session.objects.get(lecture=session.lecture, order=2)
+    later.date = session.date + timedelta(weeks=1)
+    later.save(update_fields=["date"])
+    exam = Exam.objects.create(tenant=tenant, title="공유 시험 검증")
+    exam.sessions.add(session, later)
+    Result.objects.create(target_type="exam", target_id=exam.pk, enrollment=enrollment, total_score=80, max_score=100)
+    request = APIRequestFactory().post("/", {"enrollment_ids": [enrollment.pk]}, format="json")
+    request.tenant = tenant
+    force_authenticate(request, user=actor)
+    response = WeeklyGuidePreviewView.as_view()(request, session_id=later.pk)
+    earlier_week = session.date - timedelta(days=session.date.weekday())
+    later_week = earlier_week + timedelta(weeks=1)
+    expected = f"{earlier_week.month}/{earlier_week.day} 80% / {later_week.month}/{later_week.day} 미기록"
+    require(
+        response.status_code == 200
+        and response.data["eligible_count"] == 1
+        and expected in response.data["recipients"][0]["body"],
+        "A shared exam must contribute a single score on the first applicable teaching date.",
+    )
+    transaction.set_rollback(True)
 
 
 def run(tenant, password, *, release, production_database):
@@ -105,6 +135,7 @@ def run(tenant, password, *, release, production_database):
         guardian.headers["X-Student-Id"] = str(first.student_id)
         api(employee, "GET", base, 403)
         api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": True})
+        check_shared_exam_preview(tenant, session, first, membership.user)
         before = api(employee, "GET", base)
         common = dict.fromkeys(COMMON_FIELDS, "이번 주 학습 사항 " * 30)
         inputs = {

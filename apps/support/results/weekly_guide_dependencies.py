@@ -106,7 +106,7 @@ def session_assessments(tenant, session, selected):
     )
     comments = {(eid, kind, aid): text for eid, kind, aid, text, _, _ in comment_rows}
     current = defaultdict(list)
-    weeks = defaultdict(lambda: defaultdict(list))
+    trend_exams = {}
     disclosures = defaultdict(set)
     for item in sessions:
         sid = item.pk
@@ -140,20 +140,23 @@ def session_assessments(tenant, session, selected):
                             cohort_size_published=exam["student_cohort_size_published"],
                         ),
                     }
-                if rank and anchored and maximum:
-                    week = day - timedelta(days=day.weekday())
-                    weeks[eid][week].append((exam["title"], rank["ranking_score"], maximum, rank["percentile"]))
                 comment = comments.get((eid, "exam", aid), "")
                 current_record = sid == session.pk and bool(rank or comment)
-                if current_record or (rank and anchored and maximum):
-                    ident = f"exam:{sid}:{aid}"
+                ident = f"exam:{sid}:{aid}"
+                group = schedules.get((sid, eid), (None, None))[0] or 0
+                if rank and anchored and maximum:
+                    # A result belongs to an exam and enrollment even when the exam spans several lessons.
+                    occurrence = (day, item.order, sid)
+                    previous = trend_exams.get((eid, aid))
+                    if previous is None or occurrence < previous[0]:
+                        entry = (exam["title"], rank["ranking_score"], maximum, rank["percentile"])
+                        trend_exams[eid, aid] = (occurrence, entry, ident, group)
+                if current_record:
                     disclosures[eid].add(ident)
-                    group = schedules.get((sid, eid), (None, None))[0] or 0
                     if rank.get("rank") is not None:
                         disclosures[eid].add(f"{ident}:rank:{group}")
                     if rank.get("cohort_size") is not None:
                         disclosures[eid].add(f"{ident}:size:{group}")
-                if current_record:
                     current[eid].append(
                         {
                             "kind": "시험",
@@ -163,6 +166,14 @@ def session_assessments(tenant, session, selected):
                             "comment": comment,
                         }
                     )
+
+    weeks = defaultdict(lambda: defaultdict(list))
+    for (eid, _exam_id), (occurrence, entry, ident, group) in trend_exams.items():
+        day = occurrence[0]
+        weeks[eid][day - timedelta(days=day.weekday())].append(entry)
+        disclosures[eid].add(ident)
+        if entry[3] is not None:
+            disclosures[eid].update((f"{ident}:rank:{group}", f"{ident}:size:{group}"))
 
     homeworks = _homework_options_by_session(tenant=tenant, session_ids=[session.pk])[session.pk]
     hwids = [hw["homework_id"] for hw in homeworks]
