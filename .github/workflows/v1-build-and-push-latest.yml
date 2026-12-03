@@ -223,6 +223,9 @@ jobs:
           if grep -qE \
             -e '^apps/(domains/(results/(models|services|views)/weekly_guide[^/]*|attendance/class_alert_views)|support/(attendance/class_alerts|messaging/(class_guide_envelopes|class_attendance_delivery|weekly_guide[^/]*)|results/weekly_guide[^/]*))\.py$' \
             -e '^apps/domains/(attendance|results)/migrations/[0-9]+_(weekly_guide|class_attendance)[^/]*\.py$' \
+            -e '^apps/(worker/messaging_worker/sqs_main|domains/messaging/(scheduled|notification_dispatch|observers|management/commands/process_scheduled_notifications))\.py$' \
+            -e '^apps/domains/(attendance/(models|urls)|results/(urls|utils/ranking))\.py$' \
+            -e '^apps/core/management/commands/verify_development_wrong_notes\.py$' \
             -e '^apps/core/services/(weekly_guide_development_scenario|development_qa_weekly_receipts)\.py$' \
             -e '^scripts/v1/run-wrong-note-development-smoke\.ps1$' \
             <<< "$CHANGED_RELEASE"; then

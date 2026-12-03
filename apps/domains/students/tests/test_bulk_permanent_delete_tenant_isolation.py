@@ -2070,6 +2070,46 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertTrue(Submission.objects.filter(pk=self.sub_a.pk).exists())
         delete_object.assert_not_called()
 
+    def test_permanent_delete_verifies_and_removes_only_weekly_recipient_records(self):
+        from uuid import uuid4
+
+        Session = django_apps.get_model("lectures", "Session")
+        Guide = django_apps.get_model("results", "WeeklyGuide")
+        Draft = django_apps.get_model("results", "WeeklyGuideStudent")
+        Dispatch = django_apps.get_model("results", "WeeklyGuideDispatch")
+        Publication = django_apps.get_model("results", "WeeklyGuidePublication")
+        Delivery = django_apps.get_model("attendance", "ClassAttendanceAlertDelivery")
+        Outbox = django_apps.get_model("messaging", "ScheduledNotification")
+        session = Session.objects.create(lecture=self.lecture_a, order=1, title="주간 안내")
+        foreign_lecture = Lecture.objects.create(tenant=self.tenant_b, name="다른 학원")
+        foreign = Session.objects.create(lecture=foreign_lecture, order=1, title="다른 학원")
+        guide = Guide.objects.create(session=session)
+        dispatch = Dispatch.objects.create(session=session, actor_id=self.admin_a.pk, token_id=uuid4())
+        draft = Draft.objects.create(guide=guide, enrollment=self.enrollment_a, completion_percent=20)
+        publication = Publication.objects.create(dispatch=dispatch, enrollment=self.enrollment_a, body="안내")
+        foreign_box = Outbox.objects.create(tenant=self.tenant_b, trigger="check_in_complete",
+                                           send_at=timezone.now(), payload={})
+        delivery = Delivery.objects.create(session=session, enrollment=self.enrollment_a, actor_id=self.admin_a.pk,
+                                           status="PRESENT")
+        for target, field, invalid, valid in (
+            (guide, "session", foreign, session),
+            (dispatch, "session", foreign, session),
+            (delivery, "outbox", foreign_box, None),
+        ):
+            setattr(target, field, invalid)
+            target.save(update_fields=[field])
+            with self.assertRaises(StudentLifecycleError) as error:
+                permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+            self.assertEqual(error.exception.code, "cross_tenant_reference")
+            setattr(target, field, valid)
+            target.save(update_fields=[field])
+        result = permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+        self.assertEqual(result.deleted_count, 1)
+        for record in (draft, publication, delivery):
+            self.assertFalse(type(record).objects.filter(pk=record.pk).exists())
+        for record in (guide, dispatch, foreign_box):
+            self.assertTrue(type(record).objects.filter(pk=record.pk).exists())
+
     def test_review_usage_and_streams_follow_only_the_owned_student(self):
         from uuid import uuid4
 
