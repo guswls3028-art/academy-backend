@@ -121,6 +121,7 @@ TRIGGER_TO_TEMPLATE_TYPE: dict[str, str] = {
 
     # 성적표발송 — 진짜 성적 통보만 (강의명/차시명 + "[성적표 안내]" prefix 의미상 일치)
     "exam_score_published": TYPE_SCORE,
+    "weekly_class_guide": TYPE_SCORE,
     "monthly_report_generated": TYPE_SCORE,
 
     # 퇴원 / 결제 — 카테고리별 전용 NONE 양식 (본문 고정 시스템 안내)

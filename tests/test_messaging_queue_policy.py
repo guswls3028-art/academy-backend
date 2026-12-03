@@ -215,6 +215,13 @@ def test_worker_preserves_existing_source_when_payload_is_already_owner() -> Non
     assert source_tenant_id == 3
 
 
+def test_weekly_worker_allows_only_the_score_envelope_from_parent_preview():
+    from apps.domains.messaging.alimtalk_content_builders import get_unified_for_category
+
+    _, score_id = get_unified_for_category("grades")
+    assert score_id and _allowed_common_template_ids("weekly_class_guide") == {score_id}
+
+
 def test_worker_rejects_contradictory_legacy_tenant_binding() -> None:
     with pytest.raises(ValueError, match="legacy_business_tenant_mismatch"):
         _normalize_worker_tenants(2, 3, owner_tenant_id=1)
