@@ -9,11 +9,16 @@ param(
     [switch]$EnrollmentNotices,
     [switch]$ClinicNotices,
     [switch]$WeeklyGuides,
+    [ValidateSet("Plan", "Apply", "Verify")][string]$WeeklyGuideRecovery,
     [ValidateSet("student", "parent")][string]$EnrollmentRecipient
 )
 $ErrorActionPreference = "Stop"
 if ([int][bool]$EnrollmentNotices + [int][bool]$ClinicNotices + [int][bool]$WeeklyGuides -gt 1) { throw "Select one notification scenario." }
 $messagingScenario = $EnrollmentNotices -or $ClinicNotices -or $WeeklyGuides
+if ($WeeklyGuideRecovery -and (-not $WeeklyGuides -or $CleanupOnly -or
+    $ReleaseId -cne "sha-905e970217b72172c40bf7532b0c91eaec7c1669-run-47177414977-1")) {
+    throw "Recovery requires the original failed weekly guide candidate."
+}
 if ($EnrollmentRecipient -and (-not $EnrollmentNotices -or $CleanupOnly)) {
     throw "Select a recipient only for a new enrollment notification scenario."
 }
@@ -62,6 +67,7 @@ function Get-SoleActiveDevelopment {
 
 Assert-SmokeLock
 $instanceId = Get-SoleActiveDevelopment
+if ($WeeklyGuideRecovery -and $instanceId -cne "i-00ab0b6903c2fafbf") { throw "Original sealed host required." }
 $manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
 if ($messagingScenario -and ($manifest.schemaVersion -ne 1 -or $manifest.status -cne "candidate" -or
     $manifest.releaseImageTag -cne $ReleaseId -or $manifest.gitSha -cnotmatch '^[0-9a-f]{40}$' -or
@@ -91,7 +97,7 @@ PY
   curl -fsS --max-time 8 http://127.0.0.1:8000/healthz >/dev/null
 }
 verify_runtime
-docker exec academy-api python manage.py verify_development_wrong_notes --release '__RELEASE__' --production-database '__PROD__' __OPTION__
+__SCENARIO_COMMAND__
 verify_runtime
 '@
 $images = @(@("api", "academy-api"), @("ai", "academy-ai-worker-cpu"), @("tools", "academy-tools-worker"))
@@ -113,6 +119,13 @@ if ($EnrollmentNotices) { $option = "--enrollment-notices $option" }
 if ($ClinicNotices) { $option = "--clinic-notices $option" }
 if ($WeeklyGuides) { $option = "--weekly-guides $option" }
 if ($EnrollmentRecipient) { $option = "$option --enrollment-recipient $EnrollmentRecipient" }
+$scenarioCommand = "docker exec academy-api python manage.py verify_development_wrong_notes --release '__RELEASE__' --production-database '__PROD__' __OPTION__"
+if ($WeeklyGuideRecovery) {
+    $mode = (Get-Culture).TextInfo.ToTitleCase($WeeklyGuideRecovery.ToLowerInvariant())
+    $program = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $PSScriptRoot "recover_weekly_guide_failure.py")
+    $scenarioCommand = "docker exec -i academy-api python - '$mode' '__PROD__' <<'RECOVERY_PY'`n$program`nRECOVERY_PY"
+}
+$command = $command.Replace("__SCENARIO_COMMAND__", $scenarioCommand)
 $command = $command.Replace("__RELEASE__", $ReleaseId).Replace("__PROD__", $ProductionDatabase).Replace("__OPTION__", $option).Replace("`r", "")
 $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
 $paramsRef = Convert-JsonArgToFileRef (@{
@@ -150,9 +163,27 @@ if ($EnrollmentNotices) {
 if ($ClinicNotices) {
     $expected = if ($CleanupOnly) { "CLINIC_NOTICE_CLEANUP_PASS" } else { "CLINIC_NOTICE_REAL_USE_PASS" }
 }
+if ($WeeklyGuideRecovery) { $expected = "WEEKLY_GUIDE_REJECTION_" + $mode.ToUpperInvariant() }
 $lines = @(([string]$read.StandardOutputContent) -split '\r?\n' | Where-Object { $_ -match "^\{.*$expected.*\}$" })
 if ($lines.Count -ne 1) { throw "Missing exact development smoke receipt." }
 $receipt = $lines[0] | ConvertFrom-Json
+if ($WeeklyGuideRecovery) {
+    if ($receipt.status -cne $expected -or $receipt.original_delivered -ne 2 -or $receipt.original_rejected -ne 1) {
+        throw "Invalid original weekly guide rejection receipt."
+    }
+    if ($mode -ceq "Plan") {
+        if ($receipt.owned_users -ne 7 -or $receipt.outboxes -ne 3) { throw "Unexpected sealed fixture counts." }
+    } else {
+        foreach ($field in @("tenants","users","r2_objects","processes","listeners","ai_jobs","ai_results","ai_redis_keys",
+                             "tenant_ids","user_ids","outboxes","owner_logs","messaging_redis")) {
+            if ($null -eq $receipt.remaining.$field -or $receipt.remaining.$field -ne 0) { throw "Recovery residue: $field." }
+        }
+    }
+    Assert-SmokeLock
+    if ((Get-SoleActiveDevelopment) -ne $instanceId) { throw "Original development host changed during recovery." }
+    Write-Host $lines[0]
+    return
+}
 if ($receipt.status -ne $expected -or $null -eq $receipt.remaining) { throw "Invalid smoke receipt." }
 foreach ($field in @("tenants","users","r2_objects","ai_jobs","ai_results","ai_redis_keys")) {
     if ($null -eq $receipt.remaining.$field -or $receipt.remaining.$field -ne 0) { throw "Wrong-note residue: $field." }

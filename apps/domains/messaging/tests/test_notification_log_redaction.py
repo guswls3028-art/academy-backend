@@ -14,6 +14,7 @@ from academy.adapters.db.django.repositories_messaging import (
     create_notification_log,
     finalize_notification,
     mark_notification_sending,
+    record_pre_provider_rejection,
 )
 from apps.core.models import Tenant, TenantMembership
 from apps.domains.messaging.models import NotificationLog
@@ -36,6 +37,28 @@ class NotificationLogRedactionTests(TestCase):
             is_staff=True,
         )
         TenantMembership.ensure_active(tenant=self.tenant, user=self.admin, role="owner")
+
+    def test_replayed_policy_block_preserves_first_receipt_and_never_claims_another_delivery(self):
+        source = Tenant.objects.create(name="Guide", code="redact-guide")
+        identity = dict(
+            tenant_id=self.tenant.pk, source_tenant_id=source.pk, message_mode="alimtalk",
+            business_idempotency_key="a" * 64, recipient_fingerprint="b" * 64, origin_type="weekly_class_guide",
+            origin_id="guide:42", target_type="parent", target_id="42", sqs_message_id="first",
+        )
+        outcome = dict(notification_type="weekly_class_guide", message_body="Synthetic guide",
+                       failure_reason="common_template_not_allowed")
+        with patch("academy.adapters.db.django.repositories_messaging.finalize_notification", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                record_pre_provider_rejection(**identity, **outcome)
+        self.assertFalse(NotificationLog.objects.filter(source_tenant=source).exists())
+        self.assertTrue(record_pre_provider_rejection(**identity, **outcome))
+        self.assertTrue(record_pre_provider_rejection(**dict(identity, sqs_message_id="redelivered"), **outcome))
+        log = NotificationLog.objects.get(source_tenant=source)
+        for name, value in identity.items():
+            self.assertEqual(getattr(log, name), value)
+        self.assertEqual((log.status, log.success, log.amount_deducted, log.failure_reason, log.provider_message_id),
+                         ("failed", False, 0, outcome["failure_reason"], ""))
+        self.assertEqual(claim_notification_slot(**identity), (False, None))
 
     def test_retiring_proxy_source_keeps_receipt_and_original_scope(self):
         from apps.domains.messaging.credit_services import reserve_notification_credits, rollback_notification_credits

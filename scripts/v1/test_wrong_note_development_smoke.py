@@ -1,7 +1,10 @@
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
+
+from scripts.v1 import recover_weekly_guide_failure as recovery
 
 
 class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
@@ -30,6 +33,27 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
         self.assertIn("deployment_lock.py renew", steps[weekly]["run"])
         self.assertIn("weekly_guide_development_scenario", detect)
         self.assertIn("class_attendance_delivery", detect)
+
+    def test_legacy_rejection_requires_definitive_pre_provider_evidence(self):
+        fields = dict(status="failed", success=False, failure_reason=recovery.REASON, amount_deducted=0,
+                      claimed_at=None, provider_message_id="", provider_reference_kind=None, origin_type="",
+                      origin_id="", business_idempotency_key="", recipient_fingerprint="")
+        recovery.require_unclaimed_rejection(SimpleNamespace(**fields))
+        for field, value in dict(status="ambiguous", success=True, failure_reason="other", amount_deducted=1,
+                                 claimed_at=True, provider_message_id="mock-1", provider_reference_kind="message",
+                                 origin_type="other", origin_id="other", business_idempotency_key="other",
+                                 recipient_fingerprint="other").items():
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                recovery.require_unclaimed_rejection(SimpleNamespace(**dict(fields, **{field: value})))
+
+    def test_recovery_is_independent_of_candidate_promotion(self):
+        controller = (self.root / "scripts/v1/run-wrong-note-development-smoke.ps1").read_text(encoding="utf-8")
+        workflow = (self.root / ".github/workflows/v1-build-and-push-latest.yml").read_text(encoding="utf-8")
+        self.assertNotIn("WeeklyGuideRecovery", workflow)
+        self.assertIn(recovery.RELEASE, controller)
+        for guard in ("i-00ab0b6903c2fafbf", "WEEKLY_GUIDE_REJECTION_", "WEEKLY_GUIDE_REAL_USE_PASS",
+                      '$receipt.mock_calls -ne 3', '$receipt.deleted_mock_receipts -ne 3'):
+            self.assertIn(guard, controller)
 
 
 if __name__ == "__main__":

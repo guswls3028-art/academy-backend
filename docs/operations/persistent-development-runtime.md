@@ -673,6 +673,25 @@ OpenAI source/게시 권한은 [공급자 전환 계약](openai-provider.md)이 
 ./scripts/v1/run-wrong-note-development-smoke.ps1 -WeeklyGuides -ManifestPath $manifestPath -ReleaseId $releaseId -ProductionDatabase $productionDatabase -LockOwner $lockOwner
 ```
 
+#### 개발 실행 47177414977의 발송 전 거절 복구
+
+이 실행에서 주간 안내 한 건은 공용 템플릿 정책으로 공급사 호출 전에 거절되었고 출결 두 건은 mock 공급사에 전달되었다. 소유자가 기존 개발 호스트를 유지한 채 공유 배포 lock을 확보하고 실패한 후보의 manifest와 교정된 체크아웃을 사용한다. 세 호출은 각각 증거 대조, 합성 데이터 정리, 정리 후 독립 재조회를 수행한다.
+
+```powershell
+$scope = @{
+    WeeklyGuides = $true
+    ReleaseId = 'sha-905e970217b72172c40bf7532b0c91eaec7c1669-run-47177414977-1'
+    ProductionDatabase = 'postgres'
+    ManifestPath = $manifestPath
+    LockOwner = $lockOwner
+}
+./scripts/v1/run-wrong-note-development-smoke.ps1 @scope -WeeklyGuideRecovery Plan
+./scripts/v1/run-wrong-note-development-smoke.ps1 @scope -WeeklyGuideRecovery Apply
+./scripts/v1/run-wrong-note-development-smoke.ps1 @scope -WeeklyGuideRecovery Verify
+```
+
+고정 호스트 `i-00ab0b6903c2fafbf`의 원래 API 컨테이너가 보관한 capability, 대상 1622의 소유권 봉인, 7개 계정, 발송함 3건, 발송 기록 3건을 확인한다. 원본 보고서와 실제 수신 경로를 재계산하고 공급사 참조·차감·선점이 없는 확정 거절임을 대조해야 정리한다. `Apply`는 기존 정리 절차로 성공 두 건을 삭제하고 원래 실패를 개발 감사 기록에 보존한다. 중단 후 같은 명령을 재실행하면 커밋된 기록을 찾아 남은 작업을 마친다. `Verify`의 잔여값과 capability가 모두 비면 개발 호스트를 교체할 수 있다. 다음 후보는 새 합성 테넌트에서 주간 안내 한 건과 출결 두 건의 mock 성공·정리 증거를 별도로 제출한다.
+
 ### 차시 범위 오답노트의 개발 실사용 검증
 
 `verify-api-development`의 학생별 PDF 검사는 마지막 성공 manifest부터 관련 파일이

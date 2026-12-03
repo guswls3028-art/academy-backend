@@ -284,6 +284,8 @@ def test_wrong_note_verification_uses_the_last_successful_release(tmp_path, rele
     ("apps/support/messaging/weekly_guide_delivery.py", "", "true"),
     ("apps/support/attendance/class_alerts.py", "", "true"),
     ("apps/worker/messaging_worker/sqs_main.py", "", "true"),
+    ("apps/domains/messaging/alimtalk_content_builders.py", "", "true"),
+    ("academy/adapters/db/django/repositories_messaging.py", "", "true"),
     ("apps/domains/messaging/management/commands/process_scheduled_notifications.py", "", "true"),
     ("apps/core/services/weekly_guide_development_scenario.py", "", "true"),
     ("apps/domains/attendance/views/calendar.py", "", "false"),

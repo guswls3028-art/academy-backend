@@ -309,6 +309,21 @@ def claim_notification_slot(
         return False, None
 
 
+@transaction.atomic
+def record_pre_provider_rejection(*, notification_type: str, failure_reason: str, message_body: str, **identity) -> bool:
+    """Acknowledge a blocked delivery only after its claim and terminal receipt commit."""
+    if not identity.get("business_idempotency_key"):
+        raise ValueError("Policy rejection requires a durable delivery key")
+    claimed, log_id = claim_notification_slot(**identity)
+    if not claimed:
+        return log_id is None  # A live claim for the same SQS message still needs redelivery.
+    finalize_notification(
+        log_id, success=False, notification_type=notification_type,
+        failure_reason=failure_reason, message_body=message_body,
+    )
+    return True
+
+
 def mark_notification_sending(log_id: int) -> bool:
     """
     Persist the provider-call boundary before making the non-idempotent call.

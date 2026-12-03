@@ -1043,13 +1043,10 @@ def main() -> int:
                         )
                         if os.environ.get("DJANGO_SETTINGS_MODULE"):
                             try:
-                                from decimal import Decimal
-                                from academy.adapters.db.django.repositories_messaging import create_notification_log
+                                from academy.adapters.db.django.repositories_messaging import record_pre_provider_rejection
 
-                                create_notification_log(
+                                recorded = record_pre_provider_rejection(
                                     tenant_id=int(tenant_id),
-                                    success=False,
-                                    amount_deducted=Decimal("0"),
                                     recipient_summary=(f"{target_name} " if target_name else "") + (to[:4] + "****"),
                                     failure_reason=policy_block_reason,
                                     message_body=text[:2000],
@@ -1060,9 +1057,16 @@ def main() -> int:
                                     target_type=target_type_msg,
                                     target_id=target_id_msg,
                                     target_name=target_name,
+                                    business_idempotency_key=_resolve_worker_business_key(data, message_id),
+                                    recipient_fingerprint=recipient_fingerprint_msg,
+                                    origin_type=origin_type_msg,
+                                    origin_id=origin_id_msg,
                                 )
+                                if not recorded:
+                                    continue
                             except Exception as e:
-                                logger.warning("create_notification_log failed: %s", e)
+                                logger.warning("Could not persist messaging policy rejection: %s", type(e).__name__)
+                                continue
                         _acknowledged = queue_client.delete_message(
                             queue_name=cfg.MESSAGING_SQS_QUEUE_NAME,
                             receipt_handle=receipt_handle,
