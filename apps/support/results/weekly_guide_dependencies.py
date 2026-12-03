@@ -142,10 +142,10 @@ def session_assessments(tenant, session, selected):
                     }
                 if rank and anchored and maximum:
                     week = day - timedelta(days=day.weekday())
-                    weeks[eid][week].append(
-                        (exam["title"], rank["ranking_score"], maximum, rank["percentile"])
-                    )
-                if sid == session.pk or (rank and anchored):
+                    weeks[eid][week].append((exam["title"], rank["ranking_score"], maximum, rank["percentile"]))
+                comment = comments.get((eid, "exam", aid), "")
+                current_record = sid == session.pk and bool(rank or comment)
+                if current_record or (rank and anchored and maximum):
                     ident = f"exam:{sid}:{aid}"
                     disclosures[eid].add(ident)
                     group = schedules.get((sid, eid), (None, None))[0] or 0
@@ -153,14 +153,14 @@ def session_assessments(tenant, session, selected):
                         disclosures[eid].add(f"{ident}:rank:{group}")
                     if rank.get("cohort_size") is not None:
                         disclosures[eid].add(f"{ident}:size:{group}")
-                if sid == session.pk:
+                if current_record:
                     current[eid].append(
                         {
                             "kind": "시험",
                             "title": exam["title"],
                             "max_score": maximum,
                             "statistics": rank,
-                            "comment": comments.get((eid, "exam", aid), ""),
+                            "comment": comment,
                         }
                     )
 
@@ -185,23 +185,10 @@ def session_assessments(tenant, session, selected):
     }
     for hw in homeworks:
         aid = hw["homework_id"]
-        groups = defaultdict(list)
-        for (eid, hid), (score, maximum, meta) in hw_scores.items():
-            if (
-                hid == aid
-                and (eid, hid) in hw_targets
-                and score is not None
-                and not meta.get("status")
-                and hw["grading_mode"] != "COMPLETION"
-            ):
-                groups[schedules.get((session.pk, eid), (None, None))[0]].append(
-                    {"enrollment_id": eid, "total_score": score}
-                )
-        local = {eid: value for rows in groups.values() for eid, value in _competition_rank(rows).items()}
         for eid in selected:
             if (eid, aid) in hw_targets:
-                disclosures[eid].add(f"homework:{session.pk}:{aid}")
                 score = hw_scores.get((eid, aid))
+                statistics = {}
                 status = (
                     {"NOT_SUBMITTED": "미제출", "VIDEO_MAKEUP": "영상 보강"}.get(score[2].get("status"))
                     if score
@@ -211,14 +198,19 @@ def session_assessments(tenant, session, selected):
                     status = "완료" if score[0] else "미완료"
                 if not status and score and score[0] is not None:
                     status = "채점 완료"
+                    statistics = {"ranking_score": score[0]}
+                comment = comments.get((eid, "homework", aid), "")
+                if not status and not comment:
+                    continue
+                disclosures[eid].add(f"homework:{session.pk}:{aid}")
                 current[eid].append(
                     {
                         "kind": "과제",
                         "title": hw["title"],
-                        "statistics": local.get(eid, {}),
-                        "status": status or "미기록",
+                        "statistics": statistics,
+                        "status": status,
                         "max_score": score[1] if score and score[1] else hw["max_score"],
-                        "comment": comments.get((eid, "homework", aid), ""),
+                        "comment": comment,
                     }
                 )
     for eid, kind, aid, _, pk, version in comment_rows:

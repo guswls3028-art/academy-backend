@@ -45,6 +45,7 @@ class WeeklyGuidePublication(models.Model):
     dispatch = models.ForeignKey(WeeklyGuideDispatch, on_delete=models.CASCADE)
     enrollment = models.ForeignKey("enrollment.Enrollment", on_delete=models.CASCADE)
     body = models.TextField()
+    compact_parent_user_id = models.PositiveBigIntegerField(null=True)
     # Positive disclosure permissions that must remain live for this snapshot.
     assessment_scope = models.JSONField(default=list)
 

@@ -82,15 +82,26 @@ def run(tenant, password, *, release, production_database):
     published = f"results/me/weekly-guides/{session.pk}/"
     with requests.Session() as admin, requests.Session() as employee, requests.Session() as guardian:
         _login(admin, tenant, "ymath-qa-teacher", password)
-        staff = api(admin, "POST", "staffs/", 201, json={
-            "role": "ASSISTANT", "username": "ymath-qa-staff-guide", "password": password,
-            "name": "주간 안내 검증 직원", "phone": "01097009901",
-        })
+        staff = api(
+            admin,
+            "POST",
+            "staffs/",
+            201,
+            json={
+                "role": "ASSISTANT",
+                "username": "ymath-qa-staff-guide",
+                "password": password,
+                "name": "주간 안내 검증 직원",
+                "phone": "01097009901",
+            },
+        )
         employee_id = _login(employee, tenant, "ymath-qa-staff-guide", password)
         membership = TenantMembership.objects.get(tenant=tenant, user_id=employee_id, is_active=True, role="staff")
         require(employee_id == staff["user"], "Guide staff login did not match the created assistant.")
-        require(_login(guardian, tenant, first.student.parent_phone, password) == parent.user_id,
-                "Guide guardian login did not match the linked parent.")
+        require(
+            _login(guardian, tenant, first.student.parent_phone, password) == parent.user_id,
+            "Guide guardian login did not match the linked parent.",
+        )
         guardian.headers["X-Student-Id"] = str(first.student_id)
         api(employee, "GET", base, 403)
         api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": True})

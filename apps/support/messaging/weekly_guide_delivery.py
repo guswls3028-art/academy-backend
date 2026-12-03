@@ -10,7 +10,7 @@ from apps.domains.enrollment.models import Enrollment, SessionEnrollment
 from apps.domains.messaging.models import ScheduledNotification
 from apps.domains.messaging.policy import check_recipient_allowed
 from apps.shared.utils.student_contact import student_contact_phone
-from apps.support.results.weekly_guide_publication import publication_allowed
+from apps.support.results.weekly_guide_publication import publication_allowed, reachable_report_parents
 
 
 def weekly_guide_delivery_is_current(data, tenant_id, business_key):
@@ -73,6 +73,10 @@ def weekly_guide_delivery_is_current(data, tenant_id, business_key):
     publication = WeeklyGuidePublication.objects.filter(dispatch=receipt, enrollment=enrollment).first()
     if not publication or not publication_allowed(tenant, enrollment, publication):
         return False
+    if publication.compact_parent_user_id:
+        parents = reachable_report_parents(tenant, {student_id: data["to"]})
+        if parents.get(student_id) != publication.compact_parent_user_id:
+            return False
     roster = SessionEnrollment.objects.filter(tenant=tenant, enrollment=enrollment, session=session)
     if receipt.schedule_id is None:
         return roster.exists()

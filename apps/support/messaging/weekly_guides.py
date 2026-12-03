@@ -19,11 +19,18 @@ from apps.domains.messaging.services.recipients import resolve_student_message_r
 from apps.support.messaging.class_guide_envelopes import guide_envelope
 from apps.domains.results.models.weekly_guide import WeeklyGuideDispatch, WeeklyGuidePublication
 from apps.domains.results.services.weekly_guide import GuideConflict, guide_state, render_reports
-from apps.domains.students.models import Student
+from apps.support.results.weekly_guide_publication import reachable_report_parents
 
 TRIGGER = "weekly_class_guide"
 TOKEN_SALT = "results.weekly-guide-preview.v1"
 PREVIEW_TTL = 300
+
+
+def _compact_memo(report):
+    excerpt = report[:220].rstrip()
+    if len(report) > len(excerpt):
+        excerpt += "…"
+    return excerpt + "\n전체 안내와 피드백은 아래 링크에서 학부모 계정으로 확인해 주세요."
 
 
 def _prepare(tenant, session, schedule, ids):
@@ -42,18 +49,7 @@ def _prepare(tenant, session, schedule, ids):
             send_to="parent",
         )
     }
-    linked = set(
-        Student.objects.filter(
-            tenant=tenant,
-            pk__in=contacts,
-            deleted_at__isnull=True,
-            parent__tenant=tenant,
-            parent__user__is_active=True,
-            parent__user__tenant_memberships__tenant=tenant,
-            parent__user__tenant_memberships__role="parent",
-            parent__user__tenant_memberships__is_active=True,
-        ).values_list("id", flat=True)
-    )
+    parents = reachable_report_parents(tenant, contacts)
     rows = []
     for student in students:
         eid = student["enrollment_id"]
@@ -74,20 +70,25 @@ def _prepare(tenant, session, schedule, ids):
         replacements = replacements_for(reports[eid])
         body = render_alimtalk_preview_text(TYPE_SCORE, replacements)
         blocker = reason
+        compact_parent = None
         if len(body) > 1000:
-            percent = student["completion_percent"]
-            memo = [
-                "주간 학습 안내",
-                "이번 주 수업 · " + (state["common"]["this_lesson"][:80] or "미기록"),
-                "과제 수행률 · " + ("미기록" if percent is None else f"{percent}%"),
-                "학부모 계정으로 아래 링크에서 성적·피드백과 다음 주 계획을 확인해 주세요.",
-            ]
-            replacements = replacements_for("\n".join(memo))
+            replacements = replacements_for(_compact_memo(reports[eid]))
             body = render_alimtalk_preview_text(TYPE_SCORE, replacements)
-            if student["student_id"] not in linked:
+            if len(body) > 1000:
+                replacements = replacements_for(
+                    "주간 학습 안내 전문을 보려면 아래 링크에서 학부모 계정으로 로그인해 주세요."
+                )
+                body = render_alimtalk_preview_text(TYPE_SCORE, replacements)
+                if len(body) > 1000:
+                    blocker = "학원명·강의명·차시명과 연결 주소가 알림톡 글자 수를 초과합니다."
+            compact_parent = parents.get(student["student_id"])
+            if not compact_parent:
                 blocker = "긴 안내문을 열 수 있는 학부모 계정 연결을 확인해 주세요."
         if not phone or not check_recipient_allowed(phone):
             blocker = "발송 가능한 학부모 연락처가 없습니다."
+        if not reports[eid]:
+            blocker = "보낼 학습 기록이 없습니다. 이번 주 안내나 학생 피드백을 입력해 주세요."
+            body = ""
         rows.append(
             {
                 "enrollment_id": eid,
@@ -99,6 +100,7 @@ def _prepare(tenant, session, schedule, ids):
                 "reason": blocker,
                 "replacements": replacements,
                 "full_report": reports[eid],
+                "compact_parent": compact_parent,
                 "assessment_scope": sorted(disclosures[eid]),
             }
         )
@@ -195,6 +197,7 @@ def confirm_guide(tenant, session, schedule, token, actor_id):
                 dispatch=receipt,
                 enrollment_id=r["enrollment_id"],
                 body=r["full_report"],
+                compact_parent_user_id=r["compact_parent"],
                 assessment_scope=r["assessment_scope"],
             )
             for r in rows

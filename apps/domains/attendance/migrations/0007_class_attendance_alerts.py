@@ -13,9 +13,12 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('attendance', '0006_attendance_qr'),
-        ('enrollment', '0004_registration_notice_receipts'),
-        ('lectures', '0011_lecture_schedule_defaults'),
-        ('messaging', '0049_notificationlog_retired_source'),
+        # Attendance already depends on its roster and lecture tables. The
+        # new outbox FK only needs the migration that creates that table.
+        ('messaging', '0020_autosend_delay_and_scheduled_notification'),
+        # Parent delivery and the historical core parent-user backfill both
+        # require the parent account table on a newly installed database.
+        ('parents', '0001_initial'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

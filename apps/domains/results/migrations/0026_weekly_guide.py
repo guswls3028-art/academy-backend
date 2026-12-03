@@ -69,6 +69,7 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('body', models.TextField()),
+                ('compact_parent_user_id', models.PositiveBigIntegerField(null=True)),
                 ('assessment_scope', models.JSONField(default=list)),
                 ('dispatch', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='results.weeklyguidedispatch')),
                 ('enrollment', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='enrollment.enrollment')),

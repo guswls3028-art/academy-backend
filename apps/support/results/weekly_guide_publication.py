@@ -8,11 +8,27 @@ from apps.domains.exams.models import Exam
 from apps.domains.homework.models import HomeworkAssignment
 from apps.domains.lectures.models import Session, SessionScheduleMembership
 from apps.domains.results.models import ParentAssessmentComment
+from apps.domains.students.models import Student
+from apps.shared.utils.student_contact import contact_phone
 from apps.support.progress.session_calculator_dependencies import get_exam_target_enrollment_pairs_by_session
 from apps.support.results.progress_read_dependencies import (
     session_score_enrollment_ids_by_session,
     live_regular_exam_filter,
 )
+
+
+def reachable_report_parents(tenant, contacts):
+    parents = Student.objects.filter(
+        tenant=tenant,
+        pk__in=contacts,
+        deleted_at__isnull=True,
+        parent__tenant=tenant,
+        parent__user__is_active=True,
+        parent__user__tenant_memberships__tenant=tenant,
+        parent__user__tenant_memberships__role="parent",
+        parent__user__tenant_memberships__is_active=True,
+    ).values_list("pk", "parent__phone", "parent__user_id")
+    return {sid: uid for sid, phone, uid in parents if contacts[sid] and contact_phone(phone) == contacts[sid]}
 
 
 def publication_allowed(tenant, enrollment, publication):

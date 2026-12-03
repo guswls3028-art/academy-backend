@@ -127,12 +127,12 @@ class WeeklyGuideTests(TestCase):
             "이번 주 시험",
             "수행 노력",
             "이해 92%",
-            "적용 미기록",
             "9/28 80%",
             "9/28 시험A 33.3%",
         ):
             self.assertIn(txt, body)
         self.assertNotIn("가상1", body)
+        self.assertNotIn("적용 미기록", body)
         self.assertEqual(self.confirm(preview.data["token"]).data, {"accepted_count": 1})
         self.assertEqual(self.confirm(preview.data["token"]).data, {"accepted_count": 1})
         row = apps.get_model("messaging", "ScheduledNotification").objects.get()
@@ -198,11 +198,23 @@ class WeeklyGuideTests(TestCase):
         self.assertEqual(read(guardian, child.pk).status_code, 404)
         self.save_data["common"] = dict.fromkeys(COMMON_FIELDS, "긴 본문 " * 66)
         self.call(WeeklyGuideView, "put", self.save_data)
+        child.parent.phone = "01099990090"
+        child.parent.save(update_fields=["phone"])
+        self.assertEqual(self.preview().data["eligible_count"], 0)
+        child.parent.phone = child.parent_phone
+        child.parent.save(update_fields=["phone"])
         preview = self.preview().data
         self.assertEqual(preview["eligible_count"], 1)
         self.assertLessEqual(len(preview["recipients"][0]["body"]), 1000)
         self.assertIn(f"/student/weekly-reports/{self.session.pk}?student={child.pk}", preview["recipients"][0]["body"])
         self.assertEqual(self.confirm(preview["token"]).status_code, 200)
+        box = apps.get_model("messaging", "ScheduledNotification").objects.get()
+        self.assertTrue(weekly_guide_delivery_is_current(box.payload, self.tenant.pk, box.business_idempotency_key))
+        guardian.is_active = False
+        guardian.save(update_fields=["is_active"])
+        self.assertFalse(weekly_guide_delivery_is_current(box.payload, self.tenant.pk, box.business_idempotency_key))
+        guardian.is_active = True
+        guardian.save(update_fields=["is_active"])
         initial = read(guardian, child.pk).data
         self.assertIn("주간 학습 안내", initial["body"])
         self.assertGreater(len(initial["body"]), 1000)
@@ -214,7 +226,6 @@ class WeeklyGuideTests(TestCase):
         self.exam.student_rank_published = False
         self.exam.save(update_fields=["student_rank_published"])
         self.assertEqual(read(guardian, child.pk).status_code, 404)
-        box = apps.get_model("messaging", "ScheduledNotification").objects.get()
         self.assertFalse(weekly_guide_delivery_is_current(box.payload, self.tenant.pk, box.business_idempotency_key))
         public = self.preview().data["recipients"][0]["body"]
         self.assertNotIn("반 평균", public)
@@ -223,6 +234,54 @@ class WeeklyGuideTests(TestCase):
         self.exam.student_results_published = False
         self.exam.save(update_fields=["student_results_published"])
         self.assertNotIn("시험A", self.preview().data["recipients"][0]["body"])
+
+    def test_empty_preview_and_sparse_report_keep_real_zeroes(self):
+        ParentAssessmentComment.objects.filter(tenant=self.tenant, session=self.session).delete()
+        Result.objects.filter(target_type="exam", target_id=self.exam.pk).delete()
+        blank = self.preview().data
+        self.assertEqual(blank["eligible_count"], 0)
+        self.assertIsNone(blank["token"])
+        self.assertEqual(blank["recipients"][0]["body"], "")
+        self.assertIn("보낼 학습 기록이 없습니다", blank["recipients"][0]["reason"])
+        self.save_data["common"] = dict.fromkeys(COMMON_FIELDS, "")
+        self.save_data["common"]["next_exam"] = "함수 시험"
+        self.save_data["students"] = [{"enrollment_id": self.eid, "completion_percent": 0, "dimensions": {"이해": 0}}]
+        self.assertEqual(self.call(WeeklyGuideView, "put", self.save_data).status_code, 200)
+        preview = self.preview().data
+        self.assertEqual(preview["eligible_count"], 1)
+        text = preview["recipients"][0]["body"]
+        for absent in ("미기록", "[이번 주]", "최근 4주", "시험A", "적용", "수업 ·", "과제 ·"):
+            self.assertNotIn(absent, text)
+        for present in ("과제 수행률 · 0%", "영역별 성취도 · 이해 0%", "[다음 주]\n시험 · 함수 시험"):
+            self.assertIn(present, text)
+
+    def test_homework_zero_score_and_unsubmitted_are_distinct(self):
+        homework = apps.get_model("homework_results", "Homework").objects.create(
+            tenant=self.tenant,
+            session=self.session,
+            title="함수 연습",
+            grading_mode="SCORE",
+        )
+        apps.get_model("homework", "HomeworkAssignment").objects.create(
+            tenant=self.tenant,
+            session=self.session,
+            homework=homework,
+            enrollment_id=self.eid,
+        )
+        score = apps.get_model("homework_results", "HomeworkScore").objects.create(
+            session=self.session,
+            homework=homework,
+            enrollment_id=self.eid,
+            score=0,
+            max_score=20,
+        )
+        self.assertIn("과제 함수 연습 · 채점 완료 · 0점/20점", self.preview().data["recipients"][0]["body"])
+        score.score = None
+        score.meta = {"status": "NOT_SUBMITTED"}
+        score.save(update_fields=["score", "meta"])
+        text = self.preview().data["recipients"][0]["body"]
+        self.assertIn("과제 함수 연습 · 미제출", text)
+        self.assertNotIn("미제출 · 0점", text)
 
     def test_synthetic_tenant_requires_explicit_isolated_opt_in(self):
         tenant = Tenant.objects.create(code="qa-new", name="QA")

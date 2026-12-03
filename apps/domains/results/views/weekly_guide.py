@@ -142,7 +142,7 @@ class ParentWeeklyGuideView(APIView):
             .order_by("-dispatch__created_at", "-pk")
             .first()
         )
-        if not published:
+        if not published or (published.compact_parent_user_id and published.compact_parent_user_id != request.user.pk):
             raise NotFound("확정된 안내문이 없습니다.")
         if not publication_allowed(tenant, enrollment, published):
             raise NotFound("평가 공개 범위가 변경되어 안내문을 열 수 없습니다.")
