@@ -59,7 +59,7 @@ def publication_allowed(tenant, enrollment, publication):
     )
     for sid, aid, rank, count in Exam.objects.filter(
         tenant=tenant,
-        sessions__id__in=session_ids,
+        sessions__id__in=aid_by_sid.keys(),
         student_results_published=True,
         pk__in=set().union(*aid_by_sid.values()),
         **live_regular_exam_filter(),
