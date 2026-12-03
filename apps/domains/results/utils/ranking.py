@@ -56,6 +56,7 @@ def _first_attempt_state(
     *,
     exam_ids: Iterable[int],
     enrollment_ids: Optional[Iterable[int]] = None,
+    maxima=None,
 ) -> tuple[Dict[int, Dict[int, float]], set[tuple[int, int]]]:
     """
     {exam_id: {enrollment_id: 1차 점수}} 매핑을 반환.
@@ -94,6 +95,8 @@ def _first_attempt_state(
         score = _safe_nonnegative_score(state.total_score)
         if score is not None:
             override[exam_id][enrollment_id] = score
+            if maxima is not None and state.max_score is not None and state.max_score > 0:
+                maxima[(exam_id, enrollment_id)] = state.max_score
     return override, not_submitted_pairs
 
 
@@ -226,6 +229,8 @@ def compute_exam_rankings_batch(
     tenant: Any,
     enrollment_ids: Optional[List[int]] = None,
     scoring_details_loader=None,
+    cohort_enrollment_ids=None,
+    maxima=None,
 ) -> Dict[int, Dict[int, dict]]:
     """
     여러 시험의 석차를 한 번에 계산. N+1 쿼리 방지용.
@@ -256,6 +261,9 @@ def compute_exam_rankings_batch(
         enrollment__lecture__is_system=False,
     )
 
+    if cohort_enrollment_ids is not None:
+        base = base.filter(enrollment_id__in=cohort_enrollment_ids)
+
     latest_ids = (
         base.values("target_id", "enrollment_id")
         .annotate(last_id=Max("id"))
@@ -273,10 +281,13 @@ def compute_exam_rankings_batch(
     ])
 
     # 1차 점수 override (exam_id × enrollment_id)
-    cohort_enrollment_ids = {row.enrollment_id for row in latest_rows}
+    result_enrollment_ids = {row.enrollment_id for row in latest_rows}
+    if maxima is not None:
+        maxima.update({(row.target_id, row.enrollment_id): row.max_score for row in grade_rows if row.max_score > 0})
     override_map, first_not_submitted_pairs = _first_attempt_state(
         exam_ids=exam_ids_int,
-        enrollment_ids=cohort_enrollment_ids,
+        enrollment_ids=result_enrollment_ids,
+        maxima=maxima,
     )
 
     # exam_id별 그룹핑 + score override

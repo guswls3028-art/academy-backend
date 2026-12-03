@@ -59,7 +59,9 @@ def build_messaging_observer_payloads(
     from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
     from apps.domains.messaging.security import is_sensitive_notification
 
-    if original_outbox.trigger == SCHOOL_REPORT_REQUEST_TRIGGER or is_sensitive_notification(
+    if original_outbox.payload.get("origin_type") == "class_attendance_alert":
+        return []
+    if original_outbox.trigger in (SCHOOL_REPORT_REQUEST_TRIGGER, "weekly_class_guide") or is_sensitive_notification(
         trigger=original_outbox.trigger,
         payload=original_outbox.payload,
     ):
@@ -106,7 +108,9 @@ def observer_copy_block_reason(*, trigger: str = "", payload: object = None) -> 
     from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
 
     if (
-        trigger == SCHOOL_REPORT_REQUEST_TRIGGER or payload.get("event_type") == SCHOOL_REPORT_REQUEST_TRIGGER
+        trigger in (SCHOOL_REPORT_REQUEST_TRIGGER, "weekly_class_guide")
+        or payload.get("class_alert_scope") is not None
+        or payload.get("event_type") in (SCHOOL_REPORT_REQUEST_TRIGGER, "weekly_class_guide")
         or is_sensitive_notification(trigger=trigger, payload=payload)
     ):
         return "sensitive_observer_copy_blocked"

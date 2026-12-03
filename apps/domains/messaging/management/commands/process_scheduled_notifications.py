@@ -41,6 +41,9 @@ class Command(BaseCommand):
             from apps.support.enrollment.notice_dispatch import process_registration_notices
 
             failed_notices = process_registration_notices(limit=batch_size)
+            from apps.support.attendance.class_alerts import run_due_class_alerts
+
+            failed_class_alerts = run_due_class_alerts()
 
         if stats["processed"]:
             self.stdout.write(
@@ -55,3 +58,5 @@ class Command(BaseCommand):
             )
         if failed_notices:
             raise CommandError(f"Enrollment account notice admission failed for {failed_notices} recipient(s).")
+        if failed_class_alerts:
+            raise CommandError(f"Class attendance alert admission failed for {failed_class_alerts} teaching date(s).")

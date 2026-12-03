@@ -116,6 +116,8 @@ logger = logging.getLogger("messaging_worker")
 _NON_RETRYABLE_SEND_FAILURES = (
     "clinic_booking_closed",
     "grade_homework_review_changed",
+    "weekly_guide_recipient_changed",
+    "class_attendance_recipient_changed",
     "recipient_contact_changed",
     "alimtalk_failed_or_rejected",
     "alimtalk_requires_pf_id_and_template_id",
@@ -1425,6 +1427,15 @@ def main() -> int:
                         _assert_grade_homework_delivery_active(
                             data, business_tenant_id=business_tenant_id, business_key=business_key,
                         )
+                        if data.get("origin_type") == "class_attendance_alert":
+                            from apps.support.messaging.class_attendance_delivery import assert_class_attendance_delivery_active
+
+                            assert_class_attendance_delivery_active(data, business_tenant_id, business_key)
+                        if data.get("event_type") == "weekly_class_guide":
+                            from apps.support.messaging.weekly_guide_delivery import weekly_guide_delivery_is_current
+
+                            if not weekly_guide_delivery_is_current(data, business_tenant_id, business_key):
+                                raise ValueError("weekly_guide_recipient_changed")
                         if claim_log_id is not None:
                             try:
                                 from academy.adapters.db.django.repositories_messaging import (

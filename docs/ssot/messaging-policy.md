@@ -44,14 +44,15 @@
 | Trigger | 설명 | 수신자 | 발송 순간 |
 |---------|------|--------|----------|
 | exam_score_published | 성적 공개 | 학부모 | 선생이 수동 발송 |
+| weekly_class_guide | 정규 차시 주간 성적·과제 안내 | 선택 학생의 학부모 | 권한 있는 교직원이 실제 승인 성적 봉투의 미리보기를 확인한 뒤 수동 확정. 긴 안내는 요약과 학부모 로그인 링크. [공개 범위와 재시도](../domain/weekly-class-guide.md) |
 | exam_not_taken | 시험 미응시 | 학부모 | 선생이 수동 발송 |
 | retake_assigned | 재시험 배정 | 학부모 | 선생이 수동 발송 |
 | assignment_not_submitted | 과제 미제출 | 학부모 | 선생이 수동 발송. 배치 명령은 있으나 운영 스케줄 미등록이므로 자동발화는 `manual_only` |
 | assignment_registered | 과제 등록 알림 | 학부모 | 선생이 수동 발송 |
 | assignment_due_hours_before | 과제 마감 N시간 전 | 학부모 | 스케줄러 미구현, `manual_only` |
 | withdrawal_complete | 퇴원 안내 | 학부모 | 선생이 수동 발송 |
-| check_in_complete | 일반 강의 입실 | 학부모 | 선생이 출결 알림 preview→confirm으로 수동 발송. 출결 상태 저장은 발송하지 않음 |
-| absent_occurred | 일반 강의 결석 | 학부모 | 선생이 출결 알림 preview→confirm으로 수동 발송. 출결 상태 저장은 발송하지 않음 |
+| check_in_complete | 일반 강의 입실 | 학부모 | 출결 알림 수동 확정 또는 무브먼트휘에서 명시적으로 예약한 정규 강의의 시작 1시간 후 확인된 입실. [정규 차시 예약](../domain/attendance.md) |
+| absent_occurred | 일반 강의 결석 | 학부모 | 출결 알림 수동 확정 또는 무브먼트휘에서 명시적으로 예약한 정규 강의의 시작 1시간 후 확인된 결석. [정규 차시 예약](../domain/attendance.md) |
 | monthly_report_generated | 월간 리포트 생성 | 학부모 | 선생이 수동 발송 |
 | school_report_request | 학교 성적 제출 요청 | 선택한 미제출 학생만 | 선생이 회차별 취합 화면에서 미리보기 후 수동 확정. `manual_only`; 앱 알림과 별개 |
 | exam_scheduled_days_before | 시험 D-N 리마인더 | 학부모 | 스케줄러 미구현, `manual_only` |

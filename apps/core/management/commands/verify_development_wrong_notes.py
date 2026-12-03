@@ -122,6 +122,7 @@ class Command(BaseCommand):
         modes.add_argument("--enrollment-notices", action="store_true")
         modes.add_argument("--enrollment-tick", type=int, metavar="SEALED_PLAN_ID")
         modes.add_argument("--clinic-notices", action="store_true")
+        modes.add_argument("--weekly-guides", action="store_true")
         parser.add_argument("--enrollment-recipient", choices=("student", "parent"))
 
     def handle(self, *args, **options):
@@ -137,7 +138,12 @@ class Command(BaseCommand):
             raise CommandError("Recipient selection requires a new enrollment scenario.")
         cleanup_scope = cleanup
         clinic = options["clinic_notices"]
-        if clinic:
+        weekly = options["weekly_guides"]
+        if weekly:
+            from apps.core.services import weekly_guide_development_scenario as weekly_guide
+            from apps.core.services.enrollment_notice_development_scenario import check_mock
+            check_mock()
+        elif clinic:
             from apps.core.services import clinic_notice_development_scenario as clinic_notice
             from apps.core.services.enrollment_notice_development_scenario import check_mock
 
@@ -152,7 +158,7 @@ class Command(BaseCommand):
                 notice.run_scheduler(options["enrollment_tick"], release, options["production_database"])
                 return
             cleanup_scope = notice.cleanup
-        scenario = "clinic-notice" if clinic else "enrollment-notice" if notices else "wrong-note"
+        scenario = "weekly-guide" if weekly else "clinic-notice" if clinic else "enrollment-notice" if notices else "wrong-note"
         status_prefix = scenario.upper().replace("-", "_")
 
         directory = Path(gettempdir()) / f"academy-{scenario}-{hashlib.sha256(release.encode()).hexdigest()[:24]}"
@@ -207,7 +213,9 @@ class Command(BaseCommand):
                 raise
             self.stdout.write(f"{status_prefix}_QA_STARTED tenant={code} id={tenant.pk}")
             try:
-                if clinic:
+                if weekly:
+                    result = weekly_guide.run(tenant, password, release=release, production_database=options["production_database"])
+                elif clinic:
                     result = clinic_notice.run(tenant, password, release=release,
                                                production_database=options["production_database"])
                 elif notices:
@@ -222,7 +230,11 @@ class Command(BaseCommand):
                 cleanup_scope(code, capability)
                 state.unlink()
                 raise
-            if clinic:
+            if weekly:
+                deleted = {}
+                residue = cleanup(code, capability, deleted_counts=deleted)
+                result["deleted_mock_receipts"] = deleted["weekly_mock_receipts"]
+            elif clinic:
                 result["general_cleanup"] = {}
                 residue = clinic_notice.cleanup(code, capability, general_cleanup=result["general_cleanup"])
             else:

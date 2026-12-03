@@ -665,6 +665,14 @@ OpenAI source/게시 권한은 [공급자 전환 계약](openai-provider.md)이 
 
 정리는 setup 소유권과 정확한 행 ID를 대조하고 커밋 후 원학원의 계정·회차·예약·outbox, 공용 발신 학원의 해당 로그, 워커 기록과 진행 캐시의 잔여를 다시 조회한다. 다른 학원의 기록은 유지한다. 쓰기 결과가 불확실하거나 큐 처리가 끝나지 않았으면 복구 정보를 보존한다. 같은 release와 호스트에서 위 명령에 `-CleanupOnly`를 더해 정리를 재시도할 수 있다.
 
+### 정규 차시 주간 안내와 출결의 개발 실사용 검증
+
+해당 기능 변경 시 배포 워크플로가 이전 호스트 종료 후 같은 후보 API·Messaging 워커에서 검증한다. 관리자 위임, 직원 편집과 새로고침, 학부모 개인 전문, 다른 자녀 접근 거절, 수동 출결과 예정 시각의 출결을 확인한다. 격리 큐를 소비한 워커의 모의 공급사 접수 3건, 접수 재시도와 수신자별 원래 outbox, 합성 학원·사용자·공용 owner의 검증된 모의 영수증 정리 건수를 대조한다. 같은 호스트에서 복구 시 해당 실행의 공유 lock과 후보 manifest를 사용하며, 남아 있는 소유 범위 정리에는 `-CleanupOnly`를 추가한다.
+
+```powershell
+./scripts/v1/run-wrong-note-development-smoke.ps1 -WeeklyGuides -ManifestPath $manifestPath -ReleaseId $releaseId -ProductionDatabase $productionDatabase -LockOwner $lockOwner
+```
+
 ### 차시 범위 오답노트의 개발 실사용 검증
 
 `verify-api-development`의 학생별 PDF 검사는 마지막 성공 manifest부터 관련 파일이

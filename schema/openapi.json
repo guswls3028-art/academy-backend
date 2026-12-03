@@ -3055,6 +3055,56 @@
         ],
         "type": "object"
       },
+      "CommonRequest": {
+        "properties": {
+          "next_exam": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "next_homework": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "next_lesson": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "this_exam": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "this_homework": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "this_lesson": {
+            "maxLength": 400,
+            "type": "string"
+          }
+        },
+        "required": [
+          "next_exam",
+          "next_homework",
+          "next_lesson",
+          "this_exam",
+          "this_homework",
+          "this_lesson"
+        ],
+        "type": "object"
+      },
+      "ConfirmRequest": {
+        "properties": {
+          "token": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "CorrectionStatusEnum": {
         "description": "* `PENDING` - PENDING\n* `COMPLETED` - COMPLETED\n* `NOT_REQUIRED` - NOT_REQUIRED",
         "enum": [
@@ -5105,6 +5155,80 @@
           "subjective_pending"
         ],
         "type": "string"
+      },
+      "GrantRequest": {
+        "properties": {
+          "granted": {
+            "type": "boolean"
+          },
+          "membership_id": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "granted",
+          "membership_id"
+        ],
+        "type": "object"
+      },
+      "GuideStudentRequest": {
+        "properties": {
+          "completion_percent": {
+            "maximum": 100,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "dimensions": {
+            "additionalProperties": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "enrollment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "exam_feedback": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "homework_feedback": {
+            "maxLength": 400,
+            "type": "string"
+          }
+        },
+        "required": [
+          "completion_percent",
+          "enrollment_id"
+        ],
+        "type": "object"
+      },
+      "GuideWriteRequest": {
+        "properties": {
+          "common": {
+            "$ref": "#/components/schemas/CommonRequest"
+          },
+          "students": {
+            "items": {
+              "$ref": "#/components/schemas/GuideStudentRequest"
+            },
+            "type": "array"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "common",
+          "students",
+          "version"
+        ],
+        "type": "object"
       },
       "HandoffStatusEnum": {
         "description": "* `account_inactive` - account_inactive\n* `password_setup_required` - password_setup_required\n* `first_login_pending` - first_login_pending\n* `complete` - complete",
@@ -14216,6 +14340,23 @@
         ],
         "type": "string"
       },
+      "PreviewRequest": {
+        "properties": {
+          "enrollment_ids": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "enrollment_ids"
+        ],
+        "type": "object"
+      },
       "ProblemReviewExportCreate": {
         "properties": {
           "download_url": {
@@ -17255,6 +17396,27 @@
           270
         ],
         "type": "integer"
+      },
+      "RuleInputRequest": {
+        "properties": {
+          "default_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "version"
+        ],
+        "type": "object"
       },
       "ScheduleInput": {
         "properties": {
@@ -45403,6 +45565,224 @@
         ]
       }
     },
+    "/api/v1/lectures/weekly-guide/{session_id}/attendance/": {
+      "get": {
+        "operationId": "lectures_weekly_guide_attendance_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "lectures"
+        ]
+      },
+      "put": {
+        "operationId": "lectures_weekly_guide_attendance_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "lectures"
+        ]
+      }
+    },
+    "/api/v1/lectures/weekly-guide/{session_id}/attendance/confirm/": {
+      "post": {
+        "operationId": "lectures_weekly_guide_attendance_confirm_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "lectures"
+        ]
+      }
+    },
+    "/api/v1/lectures/weekly-guide/{session_id}/attendance/preview/": {
+      "post": {
+        "operationId": "lectures_weekly_guide_attendance_preview_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "lectures"
+        ]
+      }
+    },
     "/api/v1/media/admin/videos/landing-stats/": {
       "get": {
         "description": "GET /media/admin/videos/landing-stats/\n\nResponse:\n{\n  \"total\": int,                # 등록된 영상 (soft-delete 제외)\n  \"ready\": int,                # READY 상태\n  \"processing\": int,           # PENDING/UPLOADED/PROCESSING 합산\n  \"failed\": int,               # FAILED\n  \"uploaded_last_7d\": int,\n  \"processing_top\": [VideoSummary, ...],   # 최근 처리 중 5건\n  \"failed_top\": [VideoSummary, ...]\n}",
@@ -53569,6 +53949,316 @@
         ]
       }
     },
+    "/api/v1/results/admin/sessions/{session_id}/weekly-guide/": {
+      "get": {
+        "operationId": "results_admin_sessions_weekly_guide_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_sessions_weekly_guide_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuideWriteRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/GuideWriteRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/GuideWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/sessions/{session_id}/weekly-guide/confirm/": {
+      "post": {
+        "operationId": "results_admin_sessions_weekly_guide_confirm_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/sessions/{session_id}/weekly-guide/grants/": {
+      "get": {
+        "operationId": "results_admin_sessions_weekly_guide_grants_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_sessions_weekly_guide_grants_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/sessions/{session_id}/weekly-guide/preview/": {
+      "post": {
+        "operationId": "results_admin_sessions_weekly_guide_preview_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/admin/sessions/{session_id}/{kind}/{assessment_id}/parent-comments/": {
       "get": {
         "description": "Staff-only assigned student rows and explicit parent-facing comment edit history, scoped to the request tenant and live session assessment.",
@@ -53987,6 +54677,45 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/me/weekly-guides/{session_id}/": {
+      "get": {
+        "operationId": "results_me_weekly_guides_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

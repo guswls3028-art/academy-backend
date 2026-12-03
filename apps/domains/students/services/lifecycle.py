@@ -64,6 +64,7 @@ PERMANENT_DELETE_SUBMISSION_RELATIONS = frozenset({
 
 PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
     "attendance.Attendance": (("tenant_id", False),),
+    "attendance.ClassAttendanceAlertDelivery": (("session__lecture__tenant_id", False), ("outbox__tenant_id", True)),
     "clinic.SessionParticipant": (("tenant_id", False),),
     "enrollment.SessionEnrollment": (("tenant_id", False),),
     "exams.ExamEnrollment": (("exam__tenant_id", False),),
@@ -84,6 +85,8 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
         ("homework__session__lecture__tenant_id", False),
     ),
     "results.ParentAssessmentComment": (("tenant_id", False), ("session__lecture__tenant_id", False)),
+    "results.WeeklyGuideStudent": (("guide__session__lecture__tenant_id", False),),
+    "results.WeeklyGuidePublication": (("dispatch__session__lecture__tenant_id", False),),
     "results.ExamAttempt": (("exam__tenant_id", False),),
     "results.Result": (("attempt__exam__tenant_id", True),),
     "results.ResultFact": (("attempt__exam__tenant_id", True),),
@@ -1155,6 +1158,14 @@ def _permanently_delete_selected_students(
             apps.get_model("results", "HomeworkInspection")._base_manager.filter(
                 tenant=tenant, enrollment_id__in=enrollment_ids,
             ).delete()
+            for model, source in (
+                ("results.WeeklyGuideStudent", "guide__session__lecture__tenant"),
+                ("results.WeeklyGuidePublication", "dispatch__session__lecture__tenant"),
+                ("attendance.ClassAttendanceAlertDelivery", "session__lecture__tenant"),
+            ):
+                apps.get_model(model)._base_manager.filter(
+                    enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, **{source: tenant},
+                ).delete()
             enrollment_id_clause, enrollment_id_params = _in_clause(enrollment_ids)
             for tbl, where_template in [
                 ("lectures_sectionassignment", "enrollment_id IN {enrollment_ids}"),

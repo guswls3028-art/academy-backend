@@ -154,6 +154,9 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
 정리 범위:
 
 - enrollment 및 enrollment child
+  - 주간 안내의 학생별 초안·확정 전문과 출결 알림의 학생별 접수 행은 해당 수강과 함께 삭제한다.
+    공통 안내와 다른 수강생의 기록은 유지한다. 차시·수강 또는 연결된 출결 outbox의
+    학원이 다르면 삭제를 중단한다. 대기 중인 알림은 워커가 수강과 접수 행을 다시 확인한다.
   - 학부모 공개 평가 코멘트(`ParentAssessmentComment`)와 모든 수정 이력은
     삭제 대상 수강에 한해 함께 삭제한다. 직접 SQL로 수강을 삭제하기 전에
     ORM cascade로 코멘트와 revision을 정리하며 작성자 계정은 삭제하지 않는다.

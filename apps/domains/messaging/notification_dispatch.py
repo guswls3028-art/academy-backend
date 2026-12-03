@@ -503,6 +503,7 @@ def execute_notification_batch(
     *,
     process: bool = True,
     confirmed_homework_guards: dict | None = None,
+    class_alert_session_id: int | None = None,
 ) -> dict:
     """
     payload의 수신자 목록에 대해 알림톡 발송 실행.
@@ -592,6 +593,8 @@ def execute_notification_batch(
                         "target_id": r.get("student_id"),
                         "target_name": r.get("student_name", ""),
                         "occurrence_key": f"batch_{batch_id}",
+                        **({"origin_type": "class_attendance_alert", "origin_id": str(class_alert_session_id),
+                            "actor_id": staff_id} if class_alert_session_id is not None else {}),
                         **({OUTBOX_GUARD_KEY: guard} if guard is not None else {}),
                         **({
                             "origin_type": SCHOOL_REPORT_REQUEST_TRIGGER,

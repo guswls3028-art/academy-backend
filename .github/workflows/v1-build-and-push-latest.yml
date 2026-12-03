@@ -78,6 +78,7 @@ jobs:
       force_full: ${{ steps.base-reuse.outputs.rebuild == 'true' || steps.changes.outputs.build_all == 'true' }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       wrong_note_smoke: ${{ steps.changes.outputs.wrong_note_smoke }}
+      weekly_guide_smoke: ${{ steps.changes.outputs.weekly_guide_smoke }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,6 +124,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "workflow_dispatch — force full build"
             echo "wrong_note_smoke=true" >> "$GITHUB_OUTPUT"
+            echo "weekly_guide_smoke=true" >> "$GITHUB_OUTPUT"
             echo "build_all=true" >> $GITHUB_OUTPUT
             echo "build_base=true" >> $GITHUB_OUTPUT
             echo "build_api=true" >> $GITHUB_OUTPUT
@@ -141,6 +143,7 @@ jobs:
           force_full_build() {
             echo "$1 — full build"
             echo "wrong_note_smoke=true" >> "$GITHUB_OUTPUT"
+            echo "weekly_guide_smoke=true" >> "$GITHUB_OUTPUT"
             echo "build_all=true" >> $GITHUB_OUTPUT
             echo "build_base=true" >> $GITHUB_OUTPUT
             echo "build_api=true" >> $GITHUB_OUTPUT
@@ -216,6 +219,19 @@ jobs:
             echo "wrong_note_smoke=true" >> "$GITHUB_OUTPUT"
           else
             echo "wrong_note_smoke=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE \
+            -e '^apps/(domains/(results/(models|services|views)/weekly_guide[^/]*|attendance/class_alert_views)|support/(attendance/class_alerts|messaging/(class_guide_envelopes|class_attendance_delivery|weekly_guide[^/]*)|results/weekly_guide[^/]*))\.py$' \
+            -e '^apps/domains/(attendance|results)/migrations/[0-9]+_(weekly_guide|class_attendance)[^/]*\.py$' \
+            -e '^apps/(worker/messaging_worker/sqs_main|domains/messaging/(scheduled|notification_dispatch|observers|management/commands/process_scheduled_notifications))\.py$' \
+            -e '^apps/domains/(attendance/(models|urls)|results/(urls|utils/ranking))\.py$' \
+            -e '^apps/core/management/commands/verify_development_wrong_notes\.py$' \
+            -e '^apps/core/services/(weekly_guide_development_scenario|development_qa_weekly_receipts)\.py$' \
+            -e '^scripts/v1/run-wrong-note-development-smoke\.ps1$' \
+            <<< "$CHANGED_RELEASE"; then
+            echo "weekly_guide_smoke=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "weekly_guide_smoke=false" >> "$GITHUB_OUTPUT"
           fi
           # Local tooling, candidate-only controller code and test suites do
           # not change product behavior.
@@ -320,6 +336,7 @@ jobs:
           MSG=false
           changed_matches "^apps/worker/messaging_worker/" && MSG=true
           changed_matches "^apps/support/messaging/" && MSG=true
+          changed_matches "^apps/(domains/results/(models/weekly_guide|services/weekly_guide_access)|support/results/weekly_guide_publication)\.py$" && MSG=true
           changed_matches "^apps/domains/messaging/" && MSG=true
           # redis_progress_adapter imports the video worker heartbeat/status cache.
           changed_matches "^apps/domains/video/redis_status_cache\.py$" && MSG=true
@@ -1209,6 +1226,18 @@ jobs:
             -ReleaseId "${{ steps.development-env.outputs.release_id }}" `
             -ProductionDatabase "${{ steps.development-env.outputs.production_database_name }}" `
             -LockOwner "$env:ACADEMY_DEPLOY_LOCK_OWNER"
+
+      - name: Verify weekly parent reports and ordinary attendance on the isolated messaging worker
+        if: needs.detect-changes.outputs.weekly_guide_smoke == 'true'
+        shell: pwsh
+        run: |
+          python scripts/v1/deployment_lock.py renew --owner "$env:ACADEMY_DEPLOY_LOCK_OWNER" --ttl-seconds 10800
+          if ($LASTEXITCODE -ne 0) { throw "Shared deployment lock renewal failed." }
+          ./scripts/v1/run-wrong-note-development-smoke.ps1 `
+            -ManifestPath /tmp/api-development-candidate/release-manifest.candidate.json `
+            -ReleaseId "${{ steps.development-env.outputs.release_id }}" `
+            -ProductionDatabase "${{ steps.development-env.outputs.production_database_name }}" `
+            -LockOwner "$env:ACADEMY_DEPLOY_LOCK_OWNER" -WeeklyGuides
 
   # ============================================================
   # Phase 4: Isolated preprod server (before any production mutation)

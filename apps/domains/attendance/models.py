@@ -2,8 +2,46 @@
 
 import uuid
 
+from django.conf import settings
 from django.db import models
 from apps.core.models import Tenant
+
+
+class ClassAttendanceAlertRule(models.Model):
+    lecture = models.OneToOneField("lectures.Lecture", on_delete=models.CASCADE)
+    enabled = models.BooleanField(default=False)
+    default_time = models.TimeField(null=True)
+    activated_at = models.DateTimeField(null=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    version = models.PositiveIntegerField(default=0)
+
+
+class ClassAttendanceAlertRun(models.Model):
+    session = models.ForeignKey("lectures.Session", on_delete=models.CASCADE)
+    # Zero is the session date, positive IDs are specific teaching dates.
+    schedule_key = models.PositiveBigIntegerField(default=0)
+    due_at = models.DateTimeField()
+    completed_at = models.DateTimeField(null=True)
+    error = models.CharField(max_length=250, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("session", "schedule_key"), name="unique_class_alert_run")]
+
+
+class ClassAttendanceAlertDelivery(models.Model):
+    session = models.ForeignKey("lectures.Session", on_delete=models.CASCADE)
+    enrollment = models.ForeignKey("enrollment.Enrollment", on_delete=models.CASCADE)
+    outbox = models.OneToOneField("messaging.ScheduledNotification", null=True, on_delete=models.SET_NULL)
+    status = models.CharField(max_length=20)
+    actor_id = models.PositiveBigIntegerField()
+    schedule_id = models.PositiveBigIntegerField(null=True)
+    automatic = models.BooleanField(default=False)
+    current = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("session", "enrollment"), condition=models.Q(current=True),
+                                               name="unique_class_alert_delivery")]
 
 
 # ========================================================

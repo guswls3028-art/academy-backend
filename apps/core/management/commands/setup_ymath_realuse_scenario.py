@@ -452,6 +452,7 @@ class Command(BaseCommand):
                             "activity_audits": deleted["activity_audits"],
                             "outstanding_tokens": deleted["outstanding_tokens"],
                             "clinic_mock_receipts": deleted["clinic_mock_receipts"],
+                            **({"weekly_mock_receipts": deleted["weekly_mock_receipts"]} if deleted.get("weekly_mock_receipts") else {}),
                         },
                         "remaining": remaining,
                         "residue": residue,
@@ -517,6 +518,8 @@ class Command(BaseCommand):
             self._ensure_scenario_provenance(tenant)
 
             feature_flags, ui_config = _ymath_program_contract()
+            if _is_persistent_development_runtime():
+                feature_flags["weekly_class_guide"] = True
             program, _ = Program.objects.get_or_create(tenant=tenant)
             program.display_name = "Ymath 실사용 검증"
             program.brand_key = "ymath"
@@ -960,6 +963,8 @@ class Command(BaseCommand):
         retired_ids = Command._retired_scenario_staff_ids(tenant)
         evidence = Command._cleanup_ephemeral_evidence(tenant, retired_ids)
         notification_ids = Command._delete_clinic_mock_receipts(tenant, {str(pk) for pk in retired_ids})
+        from apps.core.services.development_qa_weekly_receipts import deleted_mock_receipts
+        guide_ids = deleted_mock_receipts(tenant, Command._scenario_ownership_start(tenant))
         audit_ids = set(OpsAuditLog.objects.filter(target_tenant=tenant)
                         .filter(Q(actor_user_id__in=retired_ids) | Q(target_user_id__in=retired_ids))
                         .values_list("pk", flat=True))
@@ -977,6 +982,10 @@ class Command(BaseCommand):
             if NotificationLog.objects.filter(pk__in=notification_ids).exists():
                 raise CommandError("Isolated clinic cleanup left a verified mock receipt.")
         evidence["deleted"]["clinic_mock_receipts"] = len(notification_ids)
+        if guide_ids and apps.get_model("messaging", "NotificationLog").objects.filter(pk__in=guide_ids).exists():
+            raise CommandError("Isolated weekly guide receipt cleanup incomplete.")
+        if guide_ids:
+            evidence["deleted"]["weekly_mock_receipts"] = len(guide_ids)
         evidence["deleted"]["retired_staff_users"] = len(retired_ids)
         return evidence
 

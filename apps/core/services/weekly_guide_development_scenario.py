@@ -1,0 +1,211 @@
+"""Exact API and real isolated SQS worker smoke for ordinary parent reports and attendance alerts."""
+
+import re
+from datetime import datetime, time, timedelta
+from unittest.mock import patch
+
+import requests
+from django.db import transaction
+from django.utils import timezone
+
+from apps.core.models import TenantMembership
+from apps.core.services.password import change_password
+from apps.core.services.clinic_notice_development_scenario import _login
+from apps.core.services.development_qa_weekly_receipts import ORIGINS
+from apps.core.services.enrollment_notice_development_scenario import (
+    cache_state,
+    check_mock,
+    owner_id,
+    require,
+    setup_seal,
+)
+from apps.core.services.wrong_note_development_scenario import api, poll
+from apps.domains.attendance.models import Attendance, ClassAttendanceAlertDelivery
+from apps.support.attendance import class_alerts
+from apps.domains.enrollment.models import Enrollment
+from apps.domains.lectures.models import Session
+from apps.domains.messaging.models import NotificationLog, ScheduledNotification
+from apps.domains.messaging.scheduled import process_due_notifications
+from apps.domains.parents.services import ensure_parent_account_for_student
+from apps.domains.results.services.weekly_guide import COMMON_FIELDS
+from apps.domains.results.services.weekly_guide_access import weekly_guide_enabled
+
+
+def run(tenant, password, *, release, production_database):
+    from apps.core.management.commands.verify_development_wrong_notes import check_boundary
+
+    check_boundary(release, production_database)
+    check_mock()
+    require(
+        setup_seal(tenant.code).target_tenant_id == tenant.pk != owner_id() and weekly_guide_enabled(tenant),
+        "Expected sealed weekly report fixture.",
+    )
+    session = Session.objects.select_related("lecture").get(
+        lecture__tenant=tenant, lecture__title="공통수학2 정규반", order=1
+    )
+    enrollments = list(
+        Enrollment.objects.filter(
+            tenant=tenant,
+            lecture=session.lecture,
+            status="ACTIVE",
+            student__tenant=tenant,
+            student__deleted_at__isnull=True,
+        )
+        .select_related("student")
+        .order_by("student__ps_number")
+    )
+    require(
+        [(e.student.ps_number, e.student.parent_phone) for e in enrollments]
+        == [("QA-0001", "01099000001"), ("QA-0002", "01099000002")],
+        "Unexpected synthetic guide roster.",
+    )
+    first, second = enrollments
+    with transaction.atomic():
+        parent = ensure_parent_account_for_student(
+            tenant=tenant,
+            parent_phone=first.student.parent_phone,
+            student_name=first.student.name,
+            initial_password=password,
+        ).parent
+        require(
+            parent.tenant_id == tenant.pk and parent.user.tenant_id == tenant.pk and first.student.parent_id is None,
+            "Guide synthetic parent link changed.",
+        )
+        change_password(parent.user, password)
+        first.student.parent = parent
+        first.student.save(update_fields=["parent"])
+        session.date = timezone.localdate() + timedelta(days=1)
+        session.save(update_fields=["date"])
+
+    base = f"results/admin/sessions/{session.pk}/weekly-guide/"
+    alerts = f"lectures/weekly-guide/{session.pk}/attendance/"
+    published = f"results/me/weekly-guides/{session.pk}/"
+    with requests.Session() as admin, requests.Session() as employee, requests.Session() as guardian:
+        _login(admin, tenant, "ymath-qa-teacher", password)
+        staff = api(
+            admin,
+            "POST",
+            "staffs/",
+            201,
+            json={
+                "role": "ASSISTANT",
+                "username": "ymath-qa-staff-guide",
+                "password": password,
+                "name": "주간 안내 검증 직원",
+                "phone": "01097009901",
+            },
+        )
+        employee_id = _login(employee, tenant, "ymath-qa-staff-guide", password)
+        membership = TenantMembership.objects.get(tenant=tenant, user_id=employee_id, is_active=True, role="staff")
+        require(employee_id == staff["user"], "Guide staff login did not match the created assistant.")
+        require(
+            _login(guardian, tenant, first.student.parent_phone, password) == parent.user_id,
+            "Guide guardian login did not match the linked parent.",
+        )
+        guardian.headers["X-Student-Id"] = str(first.student_id)
+        api(employee, "GET", base, 403)
+        api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": True})
+        before = api(employee, "GET", base)
+        common = dict.fromkeys(COMMON_FIELDS, "이번 주 학습 사항 " * 30)
+        inputs = {
+            "version": before["version"],
+            "common": common,
+            "students": [
+                {
+                    "enrollment_id": first.pk,
+                    "completion_percent": 80,
+                    "exam_feedback": "검증 피드백",
+                    "dimensions": {"이해": 70},
+                }
+            ],
+        }
+        saved = api(employee, "PUT", base, json=inputs)
+        require(api(employee, "GET", base) == saved, "Guide save/reload mismatch.")
+        api(guardian, "GET", published, 404)
+        preview = api(employee, "POST", base + "preview/", json={"enrollment_ids": [first.pk]})
+        require(
+            preview["eligible_count"] == 1
+            and f"/student/weekly-reports/{session.pk}?" in preview["recipients"][0]["body"]
+            and len(preview["recipients"][0]["body"]) <= 1000,
+            "Guide compact approved preview unavailable.",
+        )
+        for _ in range(2):
+            require(
+                api(employee, "POST", base + "confirm/", json={"token": preview["token"]})["accepted_count"] == 1,
+                "Guide confirmation lost its receipt.",
+            )
+        report = api(guardian, "GET", published)
+        require(
+            report["student_id"] == first.student_id
+            and "검증 피드백" in report["body"]
+            and common["next_lesson"].strip() in report["body"],
+            "Selected guardian could not read the complete saved report.",
+        )
+        guardian.headers["X-Student-Id"] = str(second.student_id)
+        api(guardian, "GET", published, 403)
+        rule = api(admin, "PUT", alerts, json={"enabled": True, "default_time": "09:00", "version": 0})
+        require(rule["enabled"] and rule["due_at"], "Scheduled attendance time missing.")
+        Attendance.objects.create(tenant=tenant, session=session, enrollment=first, status="PRESENT")
+        manual = api(employee, "POST", alerts + "preview/", json={})
+        require(manual["eligible_count"] == 1, "Manual guide attendance recipient unavailable.")
+        for _ in range(2):
+            require(
+                api(employee, "POST", alerts + "confirm/", json={"token": manual["token"]})["accepted_count"] == 1,
+                "Attendance confirmation was not replayable.",
+            )
+        Attendance.objects.create(tenant=tenant, session=session, enrollment=second, status="ABSENT")
+        simulated_due = timezone.make_aware(datetime.combine(session.date, time(10, 0)))
+        with patch.object(class_alerts, "timezone", wraps=timezone) as scheduler_clock:
+            scheduler_clock.now.return_value = simulated_due
+            require(
+                class_alerts.run_due_class_alerts(lecture_id=session.lecture_id) == 0
+                and class_alerts.run_due_class_alerts(lecture_id=session.lecture_id) == 0,
+                "Scheduled attendance did not complete.",
+            )
+        require(
+            ClassAttendanceAlertDelivery.objects.filter(session=session).count() == 2,
+            "Unexpected duplicate attendance.",
+        )
+        boxes = list(ScheduledNotification.objects.filter(tenant=tenant, origin_type__in=ORIGINS).order_by("id"))
+        require(
+            len(boxes) == 3
+            and {x.trigger for x in boxes} == {"weekly_class_guide", "check_in_complete", "absent_occurred"},
+            "Expected three distinct constrained parent deliveries.",
+        )
+        process_due_notifications(notification_ids=[b.pk for b in boxes], batch_size=len(boxes))
+        keys = [b.business_idempotency_key for b in boxes]
+
+        def read():
+            return list(
+                NotificationLog.objects.filter(
+                    tenant_id=owner_id(), source_tenant=tenant, business_idempotency_key__in=keys
+                ).values("id", "status", "success", "sqs_message_id", "provider_message_id")
+            )
+
+        logs = poll(
+            read,
+            lambda rows: len(rows) == 3 and all(r["status"] == "sent" for r in rows),
+            lambda rows: any(r["status"] in ("failed", "ambiguous") for r in rows),
+            "Guide mock worker deliveries",
+            180,
+        )
+        require(
+            all(
+                r["success"] and r["sqs_message_id"] and re.fullmatch(r"mock-[0-9a-f]{12}", r["provider_message_id"])
+                for r in logs
+            ),
+            "Actual isolated worker mock receipts unavailable.",
+        )
+        redis, locks, _ = cache_state({"owner_id": owner_id(), "messages": [r["sqs_message_id"] for r in logs]})
+        poll(lambda: redis.exists(*locks), lambda count: count == 0, lambda _: False, "Guide worker lock release", 30)
+        api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": False})
+        api(employee, "GET", base, 403)
+    return {
+        "report_recipients": 1,
+        "attendance_recipients": 2,
+        "source_tenant_id": tenant.pk,
+        "owner_tenant_id": owner_id(),
+        "mock_calls": len(logs),
+        "log_ids": [r["id"] for r in logs],
+        "outbox_ids": [x.pk for x in boxes],
+    }
