@@ -26,3 +26,4 @@ __all__ = [
 ]
 
 from .parent_assessment_comment import ParentAssessmentComment, ParentAssessmentCommentRevision
+from .weekly_guide import WeeklyGuide, WeeklyGuideDispatch, WeeklyGuideGrant, WeeklyGuideStudent, WeeklyGuidePublication

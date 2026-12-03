@@ -27,18 +27,23 @@ def assessment_options(session, tenant):
     return exams, homeworks
 
 
-def _exam_options_by_session(*, tenant, session_ids):
+def _exam_options_by_session(*, tenant, session_ids, parent_visible=False):
     """Use the canonical live exam predicate and ordering for a batch of sessions."""
     from apps.domains.exams.models import Exam
     from apps.support.results.progress_read_dependencies import EXAM_SESSION_ORDERING, live_regular_exam_filter
 
     exams = {sid: [] for sid in session_ids}
-    for row in Exam.objects.filter(
+    query = Exam.objects.filter(
         tenant=tenant, sessions__id__in=session_ids, sessions__lecture__tenant=tenant,
         **live_regular_exam_filter(),
-    ).order_by(*EXAM_SESSION_ORDERING).values("sessions__id", "id", "title", "max_score"):
+    )
+    privacy_fields = ("student_rank_published", "student_cohort_size_published") if parent_visible else ()
+    if parent_visible:
+        query = query.filter(student_results_published=True)
+    for row in query.order_by(*EXAM_SESSION_ORDERING).values("sessions__id", "id", "title", "max_score", *privacy_fields):
         exams[row["sessions__id"]].append({
             "exam_id": row["id"], "title": row["title"], "max_score": row["max_score"],
+            **{key: row[key] for key in privacy_fields},
         })
     return exams
 

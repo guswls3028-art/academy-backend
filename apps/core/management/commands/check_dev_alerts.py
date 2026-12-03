@@ -615,6 +615,15 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
         rows.insert(0, {"state": "messaging_queue_ack_failed", "count": failed_ack_jobs,
                         "window_minutes": window_minutes})
 
+    from apps.domains.attendance.models import ClassAttendanceAlertRun
+
+    failed_class_dates = ClassAttendanceAlertRun.objects.filter(
+        due_at__gte=since, completed_at__isnull=True,
+    ).exclude(error="").count()
+    if failed_class_dates >= 2:
+        rows.insert(0, {"state": "class_attendance_admission_failed", "count": failed_class_dates,
+                        "window_minutes": window_minutes})
+
     threshold = Decimal(
         str(getattr(settings, "MESSAGING_PROVIDER_LOW_BALANCE_ALERT_THRESHOLD", 10_000))
     )
@@ -645,7 +654,7 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
         "title": f"📨 알림톡 발송 상태 확인 필요 — {len(rows)}건",
         "rows": rows,
         "total": sum(int(row.get("count", 1)) for row in rows),
-        "requires_delivery": failed_ack_jobs >= 2,
+        "requires_delivery": failed_ack_jobs >= 2 or failed_class_dates >= 2,
     }
 
 

@@ -250,7 +250,15 @@ urlpatterns += router.urls
 from apps.domains.results.views.parent_assessment_comments_view import (
     AdminParentAssessmentCommentsView, AdminParentAssessmentCommentView, ParentAssessmentCommentsView,
 )
+from apps.domains.results.views.weekly_guide import (
+    WeeklyGuideView, WeeklyGuidePreviewView, WeeklyGuideConfirmView, WeeklyGuideGrantsView, ParentWeeklyGuideView,
+)
 urlpatterns += [
+    path("admin/sessions/<int:session_id>/weekly-guide/", WeeklyGuideView.as_view(), name="weekly-guide"),
+    path("me/weekly-guides/<int:session_id>/", ParentWeeklyGuideView.as_view(), name="parent-weekly-guide"),
+    path("admin/sessions/<int:session_id>/weekly-guide/preview/", WeeklyGuidePreviewView.as_view(), name="weekly-guide-preview"),
+    path("admin/sessions/<int:session_id>/weekly-guide/confirm/", WeeklyGuideConfirmView.as_view(), name="weekly-guide-confirm"),
+    path("admin/sessions/<int:session_id>/weekly-guide/grants/", WeeklyGuideGrantsView.as_view(), name="weekly-guide-grants"),
     path("admin/sessions/<int:session_id>/homework/<int:homework_id>/inspection/", HomeworkInspectionView.as_view()),
     path("admin/sessions/<int:session_id>/homework/<int:homework_id>/inspection/workbook/", HomeworkInspectionWorkbookView.as_view()),
     path("admin/sessions/<int:session_id>/<str:kind>/<int:assessment_id>/parent-comments/", AdminParentAssessmentCommentsView.as_view()),

@@ -8,11 +8,12 @@ param(
     [switch]$CleanupOnly,
     [switch]$EnrollmentNotices,
     [switch]$ClinicNotices,
+    [switch]$WeeklyGuides,
     [ValidateSet("student", "parent")][string]$EnrollmentRecipient
 )
 $ErrorActionPreference = "Stop"
-if ($EnrollmentNotices -and $ClinicNotices) { throw "Select one notification scenario." }
-$messagingScenario = $EnrollmentNotices -or $ClinicNotices
+if ([int][bool]$EnrollmentNotices + [int][bool]$ClinicNotices + [int][bool]$WeeklyGuides -gt 1) { throw "Select one notification scenario." }
+$messagingScenario = $EnrollmentNotices -or $ClinicNotices -or $WeeklyGuides
 if ($EnrollmentRecipient -and (-not $EnrollmentNotices -or $CleanupOnly)) {
     throw "Select a recipient only for a new enrollment notification scenario."
 }
@@ -110,6 +111,7 @@ foreach ($image in $images) {
 $option = if ($CleanupOnly) { "--cleanup-only" } else { "" }
 if ($EnrollmentNotices) { $option = "--enrollment-notices $option" }
 if ($ClinicNotices) { $option = "--clinic-notices $option" }
+if ($WeeklyGuides) { $option = "--weekly-guides $option" }
 if ($EnrollmentRecipient) { $option = "$option --enrollment-recipient $EnrollmentRecipient" }
 $command = $command.Replace("__RELEASE__", $ReleaseId).Replace("__PROD__", $ProductionDatabase).Replace("__OPTION__", $option).Replace("`r", "")
 $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
@@ -118,7 +120,8 @@ $paramsRef = Convert-JsonArgToFileRef (@{
     executionTimeout = @("1600")
 } | ConvertTo-Json -Compress)
 try {
-    $description = if ($ClinicNotices) { "Exact development clinic booking notification scenario" }
+    $description = if ($WeeklyGuides) { "Exact development weekly report and class attendance scenario" }
+        elseif ($ClinicNotices) { "Exact development clinic booking notification scenario" }
         elseif ($EnrollmentNotices) { "Exact development enrollment notification scenario" }
         else { "Exact development AI and Tools wrong-note print scenario" }
     $sent = Invoke-AwsJson @("ssm","send-command","--instance-ids",$instanceId,"--document-name","AWS-RunShellScript",
@@ -138,6 +141,9 @@ for ($i = 0; $i -lt 162; $i++) {
 }
 if ($read.Status -ne "Success") { throw "Development QA requires recovery: instance=$instanceId command=$id status=$($read.Status)." }
 $expected = if ($CleanupOnly) { "WRONG_NOTE_CLEANUP_PASS" } else { "WRONG_NOTE_REAL_USE_PASS" }
+if ($WeeklyGuides) {
+    $expected = if ($CleanupOnly) { "WEEKLY_GUIDE_CLEANUP_PASS" } else { "WEEKLY_GUIDE_REAL_USE_PASS" }
+}
 if ($EnrollmentNotices) {
     $expected = if ($CleanupOnly) { "ENROLLMENT_NOTICE_CLEANUP_PASS" } else { "ENROLLMENT_NOTICE_REAL_USE_PASS" }
 }
@@ -163,6 +169,12 @@ if ($EnrollmentNotices) {
             @($receipt.deliveries | Where-Object { $_.role -cne $EnrollmentRecipient }).Count -ne 0) {
             throw "Incomplete enrollment worker receipt for $EnrollmentRecipient."
         }
+    }
+} elseif ($WeeklyGuides) {
+    if (-not $CleanupOnly -and ($receipt.mock_calls -ne 3 -or $receipt.deleted_mock_receipts -ne 3 -or
+        $receipt.report_recipients -ne 1 -or $receipt.attendance_recipients -ne 2 -or
+        @($receipt.log_ids | Sort-Object -Unique).Count -ne 3 -or @($receipt.outbox_ids | Sort-Object -Unique).Count -ne 3)) {
+        throw "Incomplete weekly report, attendance or mock worker readback."
     }
 } elseif ($ClinicNotices) {
     foreach ($field in @("clinic_sessions","clinic_participants","notice_outboxes","owner_notice_logs","worker_evidence","messaging_redis")) {

@@ -23,6 +23,13 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
             branch = detect.split(entry, 1)[1].split(end, 1)[0]
             self.assertIn('echo "wrong_note_smoke=true"', branch)
             self.assertIn('echo "build_tools=true"', branch)
+            self.assertIn('echo "weekly_guide_smoke=true"', branch)
+        weekly = next(i for i, step in enumerate(steps) if "-WeeklyGuides" in step.get("run", ""))
+        self.assertGreater(weekly, deploy)
+        self.assertIn("weekly_guide_smoke == 'true'", steps[weekly]["if"])
+        self.assertIn("deployment_lock.py renew", steps[weekly]["run"])
+        self.assertIn("weekly_guide_development_scenario", detect)
+        self.assertIn("class_attendance_delivery", detect)
 
 
 if __name__ == "__main__":
