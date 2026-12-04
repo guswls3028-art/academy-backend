@@ -253,6 +253,7 @@ class ClassAlertTests(TestCase):
             sqs_message_id=str(uuid4()),
             message_mode="alimtalk",
             failure_reason="recipient_contact_changed",
+            provider_reference_kind="none",
             **occurrence,
         )
         redis = Mock()
@@ -262,6 +263,8 @@ class ClassAlertTests(TestCase):
         self.enterContext(patch.object(cleanup, "cache_state", return_value=(redis, ["lock"], ["progress"])))
         for wrong in (
             {"provider_message_id": "real-reference"},
+            {"provider_reference_kind": "group"},
+            {"provider_reference_kind": None},
             {"status": "ambiguous"},
             {"failure_reason": "another-reason"},
             {"amount_deducted": 1},
