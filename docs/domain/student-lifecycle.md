@@ -168,6 +168,7 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
     학원 중 하나라도 대상 수강의 학원과 다르면 전체 삭제를 중단한다.
     일반 수강 삭제는 ORM으로 검사 행을 함께 정리하며, 작성자 계정 삭제는
     검사 기록을 유지하고 작성자 참조만 비운다.
+  - 주간지 OMR은 대상 수강의 모든 응시 시도를 사진·수강보다 먼저 삭제한다. 학원·강의·과제와 사진 제출의 수강·학생 소유권을 확인한다. 남겨야 할 응시 시도가 같은 사진을 참조하거나 소유권이 어긋나면 영구삭제 전체를 되돌리고 파일 정리도 보류한다. 소유권을 복구한 뒤 같은 학생으로 재시도한다. 반의 Day·정답표·문항 유형, 다른 수강생의 답안·사진·채점 기록은 보존한다. 대상 사진의 실제 파일은 기존 커밋 후 정리 절차를 따른다.
 - lecture section assignment
 - fees: `StudentFee`, `StudentInvoice`, `InvoiceItem`, `FeePayment`
 - submissions/results/homework/progress/video/clinic/community의 학생 참조

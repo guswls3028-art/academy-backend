@@ -7,6 +7,7 @@ from typing import Any
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection, transaction
+from django.db.models import F
 from django.utils import timezone
 
 from apps.core.models import Tenant, TenantMembership
@@ -72,6 +73,12 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
     "homework.HomeworkAssignment": (("tenant_id", False),),
     "homework.HomeworkEnrollment": (("tenant_id", False),),
     "homework_results.HomeworkScore": (("homework__tenant_id", False),),
+    "homework_results.WeeklyOmrResponse": (
+        ("day__homework__tenant_id", False),
+        ("day__homework__session__lecture__tenant_id", False),
+        ("photo__tenant_id", True),
+        ("photo__submission__tenant_id", True),
+    ),
     "lectures.SectionAssignment": (("tenant_id", False),),
     "progress.AssessmentCorrection": (("tenant_id", False),),
     "progress.ClinicLink": (("tenant_id", False),),
@@ -976,6 +983,22 @@ def _permanently_delete_selected_students(
                             "cross_tenant_reference",
                             f"{model_label}.{tenant_path} has a cross-tenant enrollment reference",
                         )
+
+            # A booklet day and its answer key belong to the class. Only the selected
+            # student's attempts may be removed, before the photo and enrollment.
+            responses = apps.get_model("homework_results", "WeeklyOmrResponse")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, day__homework__tenant=tenant,
+            )
+            if responses.exclude(day__homework__session__lecture_id=F("enrollment__lecture_id")).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "주간지 과제와 수강의 강의가 일치하지 않습니다.")
+            if responses.filter(photo_id__isnull=False).exclude(
+                photo__submission__enrollment_id=F("enrollment_id"),
+                photo__submission__user_id=F("enrollment__student__user_id"),
+                photo__submission__target_type="homework",
+                photo__submission__target_id=F("day__homework_id"),
+            ).exists():
+                raise StudentLifecycleError("storage_cleanup_scope_mismatch", "주간지 답안 사진의 제출 소유권을 확인할 수 없습니다.")
+            responses.delete()
 
         submission_ids: list[int] = []
         if enrollment_ids:
