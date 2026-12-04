@@ -1163,7 +1163,7 @@ PBDS binary heap의 `erase_if` 재할당 뒤 entry pointer를 갱신하는 헤�
   따라서 이 패키지는 OCR을 소유하는 API·AI·Tools에만 존재하고 Base·Video·Messaging은
   포함하지 않는다. Trixie stable의 `8.14.1-2+deb13u4`는
   CVE-2026-8924와 CVE-2026-8927 수정 전 버전이므로 세 OCR Dockerfile은 공식
-  `trixie-backports`의 `8.21.0-2~bpo13+1`을 exact pin으로 설치한다. 빌드 중
+  `trixie-backports`의 `8.23.0-2~bpo13+1`을 설치한다. Debian의 2026-12-04 09:10 UTC 서명 스냅샷에 backports 입력을 고정해 배포판 저장소에서 이전 버전이 사라져도 같은 패키지를 가져온다. 해당 스냅샷에만 유효기간 예외를 적용하고 Debian 서명 키·패키지 해시·설치 버전을 검증한다. 빌드 중
   필요한 backports 의존성 폐쇄도 `libnghttp3-9=1.15.0-1~bpo13+1`,
   `libngtcp2-16=1.22.1-1~bpo13+1`,
   `libngtcp2-crypto-ossl0=1.22.1-1~bpo13+1`로 함께 고정한다. 그렇지 않으면 APT가
