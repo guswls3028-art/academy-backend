@@ -31,6 +31,48 @@ from apps.domains.parents.services import ensure_parent_account_for_student
 from apps.domains.results.models import Result
 from apps.domains.results.services.weekly_guide import COMMON_FIELDS
 from apps.domains.results.services.weekly_guide_access import weekly_guide_enabled
+from apps.shared.utils.pii import mask_phone
+
+
+def worker_receipts(tenant, boxes, *, rejected=False):
+    keys = [box.business_idempotency_key for box in boxes]
+    query = NotificationLog.objects.filter(
+        tenant_id=owner_id(), source_tenant=tenant, business_idempotency_key__in=keys
+    )
+    expected = "failed" if rejected else "sent"
+    rows = poll(
+        lambda: list(
+            query.values(
+                "id",
+                "status",
+                "success",
+                "sqs_message_id",
+                "provider_message_id",
+                "failure_reason",
+                "notification_type",
+                "target_id",
+            )
+        ),
+        lambda logs: len(logs) == len(boxes) and all(row["status"] == expected for row in logs),
+        lambda logs: any(row["status"] in {"sent", "failed", "ambiguous"} - {expected} for row in logs),
+        "Guide isolated worker receipts",
+        180,
+    )
+    for row in rows:
+        if rejected:
+            require(
+                not row["success"]
+                and row["failure_reason"] == "recipient_contact_changed"
+                and not row["provider_message_id"],
+                "Expected a pre-provider contact rejection.",
+            )
+        else:
+            require(
+                row["success"] and re.fullmatch(r"mock-[0-9a-f]{12}", row["provider_message_id"]),
+                "Missing mock-provider acceptance.",
+            )
+        require(row["sqs_message_id"], "Missing worker message identity.")
+    return rows
 
 
 @transaction.atomic
@@ -183,8 +225,10 @@ def run(tenant, password, *, release, production_database):
             guardian.headers["X-Student-Id"] = str(child.student_id)
             report = api(guardian, "GET", published)
             require(
-                report["student_id"] == child.student_id and feedback[child.pk] in report["body"]
-                and feedback[sibling.pk] not in report["body"] and common["next_lesson"].strip() in report["body"],
+                report["student_id"] == child.student_id
+                and feedback[child.pk] in report["body"]
+                and feedback[sibling.pk] not in report["body"]
+                and common["next_lesson"].strip() in report["body"],
                 "Guardian could not read the selected child's complete, distinct report.",
             )
         rule = api(admin, "PUT", alerts, json={"enabled": True, "default_time": "09:00", "version": 0})
@@ -222,31 +266,50 @@ def run(tenant, password, *, release, production_database):
             all(b.status == ScheduledNotification.Status.SENT for b in boxes if b.pk != auto_id),
             "A manual confirmation did not hand its own outboxes to the worker.",
         )
-        process_due_notifications(notification_ids=[auto_id], batch_size=1)
-        keys = [b.business_idempotency_key for b in boxes]
-
-        def read():
-            return list(
-                NotificationLog.objects.filter(
-                    tenant_id=owner_id(), source_tenant=tenant, business_idempotency_key__in=keys
-                ).values("id", "status", "success", "sqs_message_id", "provider_message_id", "notification_type", "target_id")
-            )
-
-        logs = poll(
-            read,
-            lambda rows: len(rows) == 4 and all(r["status"] == "sent" for r in rows),
-            lambda rows: any(r["status"] in ("failed", "ambiguous") for r in rows),
-            "Guide mock worker deliveries",
-            180,
-        )
+        logs = worker_receipts(tenant, [box for box in boxes if box.pk != auto_id])
         require(
             {r["target_id"] for r in logs if r["notification_type"] == "weekly_class_guide"}
-            == {str(first.student_id), str(second.student_id)}
-            and all(
-                r["success"] and r["sqs_message_id"] and re.fullmatch(r"mock-[0-9a-f]{12}", r["provider_message_id"])
-                for r in logs
-            ),
-            "Actual isolated worker mock receipts unavailable.",
+            == {str(first.student_id), str(second.student_id)},
+            "Sibling report receipt mismatch.",
+        )
+        # Change the sealed student's contact after automatic admission and before its scheduler tick.
+        second.student.parent_phone = "01099000002"
+        second.student.save(update_fields=["parent_phone"])
+        process_due_notifications(notification_ids=[auto_id], batch_size=1)
+        logs += worker_receipts(tenant, [box for box in boxes if box.pk == auto_id], rejected=True)
+        retry = api(employee, "POST", alerts + "preview/", json={})
+        require(
+            retry["eligible_count"] == 1
+            and len(retry["recipients"]) == 1
+            and retry["recipients"][0]["enrollment_id"] == second.pk
+            and mask_phone(second.student.parent_phone) in retry["recipients"][0]["reason"],
+            "A new preview must identify only the corrected attendance recipient.",
+        )
+        for _ in range(2):
+            require(
+                api(employee, "POST", alerts + "confirm/", json={"token": retry["token"]})["accepted_count"] == 1,
+                "Corrected attendance confirmation did not replay.",
+            )
+        replacement = (
+            ClassAttendanceAlertDelivery.objects.select_related("outbox")
+            .get(
+                session=session,
+                enrollment=second,
+                current=True,
+                automatic=False,
+            )
+            .outbox
+        )
+        require(
+            replacement.recipient_fingerprint != next(b.recipient_fingerprint for b in boxes if b.pk == auto_id)
+            and ScheduledNotification.objects.filter(tenant=tenant, origin_type__in=ORIGINS).count() == 5,
+            "Corrected contact did not produce exactly one new destination.",
+        )
+        boxes.append(replacement)
+        logs += worker_receipts(tenant, [replacement])
+        require(
+            api(employee, "POST", alerts + "preview/", json={})["eligible_count"] == 0,
+            "Confirmed replacement was offered again.",
         )
         redis, locks, _ = cache_state({"owner_id": owner_id(), "messages": [r["sqs_message_id"] for r in logs]})
         poll(lambda: redis.exists(*locks), lambda count: count == 0, lambda _: False, "Guide worker lock release", 30)
@@ -257,7 +320,8 @@ def run(tenant, password, *, release, production_database):
         "attendance_recipients": 2,
         "source_tenant_id": tenant.pk,
         "owner_tenant_id": owner_id(),
-        "mock_calls": len(logs),
+        "mock_calls": sum(r["success"] for r in logs),
+        "contact_rejections": sum(r["failure_reason"] == "recipient_contact_changed" for r in logs),
         "log_ids": [r["id"] for r in logs],
         "outbox_ids": [x.pk for x in boxes],
     }

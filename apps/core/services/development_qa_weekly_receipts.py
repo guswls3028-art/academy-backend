@@ -8,6 +8,7 @@ from django.core.management.base import CommandError
 from apps.core.services.enrollment_notice_development_scenario import cache_state, check_mock, owner_id
 from apps.domains.attendance.models import ClassAttendanceAlertDelivery
 from apps.domains.messaging.models import NotificationLog, ScheduledNotification
+from apps.domains.messaging.security import build_recipient_fingerprint
 from apps.domains.results.models.weekly_guide import WeeklyGuidePublication
 
 ORIGINS = ("weekly_class_guide", "class_attendance_alert")
@@ -31,6 +32,9 @@ def deleted_mock_receipts(tenant, ownership_start):
         raise CommandError("Guide worker delivery is unsettled. Retry after terminal readback.")
     for box in boxes:
         log = by_key[box.business_idempotency_key]
+        verified_terminal = (
+            log.status == "sent" and log.success and re.fullmatch(r"mock-[0-9a-f]{12}", log.provider_message_id or "")
+        )
         if box.origin_type == "weekly_class_guide":
             token, eid = box.origin_id.split(":")
             publication = WeeklyGuidePublication.objects.select_related("enrollment__student", "dispatch").get(
@@ -51,13 +55,28 @@ def deleted_mock_receipts(tenant, ownership_start):
                 session__lecture__tenant=tenant,
             )
             enrollment = receipt.enrollment
+            if box.origin_id != str(receipt.session_id):
+                raise CommandError("Unlinked attendance session.")
+            if not verified_terminal:
+                verified_terminal = (
+                    receipt.automatic
+                    and receipt.status == "ABSENT"
+                    and box.trigger == "absent_occurred"
+                    and enrollment.student.ps_number == "QA-0002"
+                    and enrollment.student.parent_phone == "01099000002"
+                    and box.recipient_fingerprint == build_recipient_fingerprint("01099000001")
+                    and log.status == "failed"
+                    and not log.success
+                    and log.failure_reason == "recipient_contact_changed"
+                    and not log.provider_message_id
+                    and not log.provider_reference_kind
+                    and log.amount_deducted == 0
+                )
         if (
             box.created_at < ownership_start
             or box.status != "sent"
             or log.tenant_id != owner
-            or log.status != "sent"
-            or not log.success
-            or not re.fullmatch(r"mock-[0-9a-f]{12}", log.provider_message_id or "")
+            or not verified_terminal
             or log.origin_type != box.origin_type
             or log.origin_id != box.origin_id
             or log.notification_type != box.trigger

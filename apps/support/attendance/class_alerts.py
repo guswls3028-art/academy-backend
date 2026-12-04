@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q, Value
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -22,6 +22,7 @@ from apps.domains.attendance.models import (
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.lectures.services.schedules import roster_for, schedule_enrollment_ids
 from apps.domains.messaging.notification_dispatch import execute_notification_batch
+from apps.domains.messaging.selectors import notification_logs_for_business_tenant
 from apps.domains.messaging.scheduled import dispatch_outboxes_after_commit
 from apps.domains.messaging.alimtalk_content_builders import (
     TYPE_ATTENDANCE,
@@ -29,6 +30,7 @@ from apps.domains.messaging.alimtalk_content_builders import (
     render_alimtalk_preview_text,
 )
 from apps.shared.utils.student_contact import student_contact_phone
+from apps.shared.utils.pii import mask_phone
 from apps.support.messaging.class_guide_envelopes import guide_envelope
 from apps.domains.messaging.policy import check_recipient_allowed, get_messaging_disabled_reason, is_messaging_disabled
 
@@ -154,17 +156,40 @@ def state(session, scope):
     }
 
 
-def prepare(session, scope):
+def prepare(session, scope, *, manual=False):
     tenant = session.lecture.tenant
     if is_messaging_disabled(tenant.pk):
         raise ValidationError(get_messaging_disabled_reason(tenant.pk))
     roster = cohort(session, scope)
     statuses = current_statuses(session, roster)
-    sent = set(
-        ClassAttendanceAlertDelivery.objects.filter(
-            session=session, enrollment_id__in=roster, current=True
-        ).values_list("enrollment_id", flat=True)
-    )
+    current = ClassAttendanceAlertDelivery.objects.filter(session=session, enrollment_id__in=roster, current=True)
+    contact_rejected = Value(False)
+    if manual:
+        # Only a durable, pre-provider contact rejection permits an explicit replacement.
+        # This also covers receipts recorded by earlier workers.
+        contact_rejected = Exists(
+            notification_logs_for_business_tenant(tenant).filter(
+                origin_type="class_attendance_alert",
+                origin_id=str(session.pk),
+                message_mode="alimtalk",
+                target_type="parent",
+                status="failed",
+                success=False,
+                failure_reason="recipient_contact_changed",
+                provider_message_id="",
+                recipient_fingerprint__gt="",
+                business_idempotency_key__gt="",
+                recipient_fingerprint=OuterRef("outbox__recipient_fingerprint"),
+                business_idempotency_key=OuterRef("outbox__business_idempotency_key"),
+            )
+        )
+    sent = set()
+    replaceable = {}
+    for eid, delivery_id, rejected in current.values_list("enrollment_id", "pk", contact_rejected):
+        if rejected:
+            replaceable[eid] = delivery_id
+        else:
+            sent.add(eid)
     groups = []
     for kind, allowed in STATUS_GROUPS.items():
         remaining = {sid: eid for eid, sid in roster.items() if statuses.get(eid) in allowed and eid not in sent}
@@ -213,6 +238,7 @@ def prepare(session, scope):
             recipients.append(
                 {
                     "enrollment_id": row.enrollment_id,
+                    "replaces_delivery_id": replaceable.get(row.enrollment_id),
                     "student_id": student.pk,
                     "student_name": student.name,
                     "schedule_id": membership.schedule_id if membership else 0,
@@ -252,6 +278,7 @@ def fingerprint(groups):
                     r["phone_raw"],
                     r["excluded"],
                     r["full_message_body"],
+                    *([r["replaces_delivery_id"]] if r.get("replaces_delivery_id") else []),
                 ]
                 for r in g["recipients"]
             ],
@@ -274,6 +301,15 @@ def admit(session, groups, actor_id, scope, *, automatic=False):
         by_student = {r["student_id"]: r for r in group["recipients"]}
         for notice in ScheduledNotification.objects.filter(pk__in=result["_outbox_ids"]):
             recipient = by_student[notice.payload["target_id"]]
+            if recipient.get("replaces_delivery_id"):
+                # Manual confirmation holds the session lock. Release the failed admission
+                # in the same transaction as its replacement, retaining its outbox and log.
+                ClassAttendanceAlertDelivery.objects.filter(
+                    pk=recipient["replaces_delivery_id"],
+                    session=session,
+                    enrollment_id=recipient["enrollment_id"],
+                    current=True,
+                ).update(current=False)
             ClassAttendanceAlertDelivery.objects.create(
                 session=session,
                 enrollment_id=recipient["enrollment_id"],
@@ -293,13 +329,18 @@ def manual_preview(session, scope, actor):
     from apps.domains.messaging.models import NotificationPreviewToken
 
     now = timezone.now()
-    groups = prepare(session, scope)
+    groups = prepare(session, scope, manual=True)
     recipients = [
         {
             "student_name": r["student_name"],
             "body": r["full_message_body"],
             "eligible": not r["excluded"],
-            "reason": r.get("exclude_reason", ""),
+            "reason": r["exclude_reason"]
+            or (
+                f"연락처 변경으로 이전 발송이 중단됐습니다. 학부모 번호 {mask_phone(r['phone_raw'])}를 확인해 주세요."
+                if r["replaces_delivery_id"]
+                else ""
+            ),
             "enrollment_id": r["enrollment_id"],
         }
         for g in groups
