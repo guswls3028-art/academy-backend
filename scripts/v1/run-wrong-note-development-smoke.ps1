@@ -202,9 +202,9 @@ if ($EnrollmentNotices) {
         }
     }
 } elseif ($WeeklyGuides) {
-    if (-not $CleanupOnly -and ($receipt.mock_calls -ne 3 -or $receipt.deleted_mock_receipts -ne 3 -or
-        $receipt.report_recipients -ne 1 -or $receipt.attendance_recipients -ne 2 -or
-        @($receipt.log_ids | Sort-Object -Unique).Count -ne 3 -or @($receipt.outbox_ids | Sort-Object -Unique).Count -ne 3)) {
+    if (-not $CleanupOnly -and ($receipt.mock_calls -ne 4 -or $receipt.deleted_mock_receipts -ne 4 -or
+        $receipt.report_recipients -ne 2 -or $receipt.attendance_recipients -ne 2 -or
+        @($receipt.log_ids | Sort-Object -Unique).Count -ne 4 -or @($receipt.outbox_ids | Sort-Object -Unique).Count -ne 4)) {
         throw "Incomplete weekly report, attendance or mock worker readback."
     }
 } elseif ($ClinicNotices) {

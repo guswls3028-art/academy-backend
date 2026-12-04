@@ -14,7 +14,7 @@ from apps.domains.messaging.alimtalk_content_builders import (
     render_alimtalk_preview_text,
 )
 from apps.domains.messaging.policy import check_recipient_allowed
-from apps.domains.messaging.scheduled import create_notification_outboxes
+from apps.domains.messaging.scheduled import create_notification_outboxes, dispatch_outboxes_after_commit
 from apps.domains.messaging.services.recipients import resolve_student_message_recipients
 from apps.support.messaging.class_guide_envelopes import guide_envelope
 from apps.domains.results.models.weekly_guide import WeeklyGuideDispatch, WeeklyGuidePublication
@@ -206,4 +206,5 @@ def confirm_guide(tenant, session, schedule, token, actor_id):
     )
     receipt.outbox_ids = [r.pk for r in outboxes]
     receipt.save(update_fields=["outbox_ids"])
+    dispatch_outboxes_after_commit(receipt.outbox_ids)
     return {"accepted_count": len(outboxes)}

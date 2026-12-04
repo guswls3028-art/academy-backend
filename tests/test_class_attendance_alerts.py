@@ -74,10 +74,19 @@ class ClassAlertTests(TestCase):
         self.assertEqual(preview.status_code, 200, preview.data)
         self.assertEqual(preview.data["eligible_count"], 2)
         token = {"token": preview.data["token"]}
-        accepted = self.request("post", token, action="confirm")
-        self.assertEqual(accepted.data, {"accepted_count": 2})
-        self.assertEqual(self.request("post", token, action="confirm").data, accepted.data)
-        self.assertEqual(ScheduledNotification.objects.filter(origin_type="class_attendance_alert").count(), 2)
+        with (
+            patch("apps.domains.messaging.scheduled.process_due_notifications") as dispatch,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            accepted = self.request("post", token, action="confirm")
+            self.assertEqual(accepted.data, {"accepted_count": 2})
+            self.assertEqual(self.request("post", token, action="confirm").data, accepted.data)
+            dispatch.assert_not_called()
+        rows = ScheduledNotification.objects.filter(origin_type="class_attendance_alert")
+        self.assertEqual(rows.count(), 2)
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.kwargs["batch_size"], 2)
+        self.assertCountEqual(dispatch.call_args.kwargs["notification_ids"], rows.values_list("pk", flat=True))
         self.assertEqual(self.request("get").data["unchecked"], 1)
         self.assertEqual(self.request("get").data["accepted"], 2)
         self.assertEqual(self.request("post", {}, action="preview").data["eligible_count"], 0)
@@ -101,9 +110,14 @@ class ClassAlertTests(TestCase):
         with patch("django.utils.timezone.now", return_value=self.now - timedelta(minutes=1)):
             self.assertEqual(run_due_class_alerts(), 0)
             self.assertFalse(ClassAttendanceAlertDelivery.objects.exists())
-        with patch("django.utils.timezone.now", return_value=self.now):
+        with (
+            patch("django.utils.timezone.now", return_value=self.now),
+            patch("apps.domains.messaging.scheduled.process_due_notifications") as dispatch,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self.assertEqual(run_due_class_alerts(), 0)
             self.assertEqual(run_due_class_alerts(), 0)
+        dispatch.assert_not_called()
         self.assertEqual(ClassAttendanceAlertDelivery.objects.count(), 2)
         self.assertEqual(self.request("get").data["state"], "completed")
 
