@@ -11,6 +11,7 @@ class WeeklyOmrDay(TimestampModel):
     day = models.PositiveSmallIntegerField()
     first_number = models.PositiveSmallIntegerField()
     answer_key = models.CharField(max_length=100)
+    question_types = models.JSONField(null=True, blank=True)
     threshold = models.PositiveSmallIntegerField(default=80)
     online = models.BooleanField(default=True)
 

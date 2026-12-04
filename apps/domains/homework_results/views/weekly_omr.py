@@ -2,20 +2,24 @@ from django.db import transaction
 from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import TruncDate
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff
+from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff, is_effective_staff
 from apps.core.services.tenant_access import get_active_membership_role
 from apps.domains.homework_results.models import Homework, WeeklyOmrDay, WeeklyOmrResponse
 from apps.domains.homework_results.serializers.weekly_omr import (
     WeeklyOmrAnswerInput, WeeklyOmrDayInput, WeeklyOmrGrade, WeeklyOmrPhotoGrade,
-    WeeklyOmrStaffState, WeeklyOmrStudentDay,
+    WeeklyOmrReport, WeeklyOmrStaffState, WeeklyOmrStudentDay,
 )
-from apps.domains.homework_results.services.weekly_omr import assignments, due_date, latest_responses, public_day, require_weekly_omr, result
+from apps.domains.homework_results.services.weekly_omr import (
+    assignments, due_date, latest_responses, public_day, question_types_for, require_weekly_omr, result,
+)
+from apps.domains.homework_results.services.weekly_omr_report import weekly_report
+from apps.api.common.query_params import parse_query_int
 from apps.support.homework.review_lock import lock_homework_review_target
 from apps.support.homework_results.weekly_omr_dependencies import submitted_photo
 from apps.support.submissions.dependencies import homework_submission_is_teacher_reviewed, homework_submission_media_lock_keys, request_student
@@ -50,7 +54,10 @@ def staff_state(tenant, homework):
             "enrollment_id": assignment.enrollment_id, "student_name": assignment.enrollment.student.name,
             "response": result(day, entry),
         })
-    return {"day": {**public_day(day), "answer_key": day.answer_key}, "rows": rows, "distribution": distribution}
+    return {
+        "day": {**public_day(day), "answer_key": day.answer_key, "question_types": question_types_for(day, day.first_number, len(day.answer_key))},
+        "rows": rows, "distribution": distribution,
+    }
 
 
 def conflict(message):
@@ -81,6 +88,8 @@ class StaffWeeklyOmr(APIView):
             len(values["answer_key"]) != len(day.answer_key) or values["first_number"] != day.first_number
         ):
             return conflict("제출본이 있는 Day는 문항 수와 시작 번호를 유지해야 합니다.")
+        if day and "question_types" not in values and day.question_types:
+            values["question_types"] = question_types_for(day, values["first_number"], len(values["answer_key"]))
         WeeklyOmrDay.objects.update_or_create(homework=homework, defaults=values)
         return Response(staff_state(request.tenant, homework))
 
@@ -103,6 +112,31 @@ class StaffWeeklyOmr(APIView):
         entry.confirmed_by = request.user
         entry.save(update_fields=["choices", "confirmed_by", "updated_at"])
         return Response(staff_state(request.tenant, homework))
+
+
+class WeeklyOmrReportView(APIView):
+    permission_classes = [IsAuthenticated, TenantResolvedAndMember]
+
+    @extend_schema(
+        parameters=[OpenApiParameter("enrollment_id", int, required=True)],
+        responses=WeeklyOmrReport,
+    )
+    def get(self, request, homework_id):
+        require_weekly_omr(request)
+        enrollment_id = parse_query_int(request.query_params, "enrollment_id", min_value=1, max_value=2**63 - 1)
+        if enrollment_id is None:
+            raise ValidationError({"enrollment_id": "수강 정보를 선택해 주세요."})
+        scoped = assignments(request.tenant).filter(homework__weeklyomrday__isnull=False)
+        if not is_effective_staff(request.user, request.tenant):
+            student = request_student(request)
+            if student is None:
+                raise PermissionDenied("학생 또는 선택한 자녀의 보고서만 확인할 수 있습니다.")
+            scoped = scoped.filter(enrollment__student=student)
+        anchor = get_object_or_404(
+            scoped.select_related("homework__weeklyomrday", "session__lecture"),
+            homework_id=homework_id, enrollment_id=enrollment_id,
+        )
+        return Response(weekly_report(request.tenant, anchor))
 
 
 class StudentWeeklyOmrBase(APIView):

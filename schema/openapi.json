@@ -26774,6 +26774,14 @@
           "online": {
             "type": "boolean"
           },
+          "question_types": {
+            "items": {
+              "maxLength": 160,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
           "revision": {
             "minLength": 1,
             "nullable": true,
@@ -26862,6 +26870,101 @@
         ],
         "type": "string"
       },
+      "WeeklyOmrReport": {
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/WeeklyOmrReportDay"
+            },
+            "type": "array"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "lecture": {
+            "type": "string"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/WeeklyOmrTypeResult"
+            },
+            "type": "array"
+          },
+          "weak_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "week": {
+            "type": "integer"
+          },
+          "wrong": {
+            "items": {
+              "$ref": "#/components/schemas/WeeklyOmrWrongQuestion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "days",
+          "enrollment_id",
+          "lecture",
+          "lecture_id",
+          "types",
+          "weak_types",
+          "week",
+          "wrong"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrReportDay": {
+        "properties": {
+          "class_average_pct": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "class_graded": {
+            "type": "integer"
+          },
+          "correct": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "day": {
+            "type": "integer"
+          },
+          "homework_id": {
+            "type": "integer"
+          },
+          "personal_pct": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "class_average_pct",
+          "class_graded",
+          "correct",
+          "count",
+          "day",
+          "homework_id",
+          "personal_pct",
+          "title"
+        ],
+        "type": "object"
+      },
       "WeeklyOmrRosterRow": {
         "properties": {
           "enrollment_id": {
@@ -26914,6 +27017,12 @@
           "past_due": {
             "type": "boolean"
           },
+          "question_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "revision": {
             "format": "date-time",
             "type": "string"
@@ -26937,6 +27046,7 @@
           "homework_id",
           "online",
           "past_due",
+          "question_types",
           "revision",
           "threshold",
           "title",
@@ -27065,6 +27175,48 @@
           "threshold",
           "title",
           "week"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrTypeResult": {
+        "properties": {
+          "attempted": {
+            "type": "integer"
+          },
+          "correct": {
+            "type": "integer"
+          },
+          "question_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempted",
+          "correct",
+          "question_type"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrWrongQuestion": {
+        "properties": {
+          "day": {
+            "type": "integer"
+          },
+          "homework_id": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "question_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "homework_id",
+          "number",
+          "question_type"
         ],
         "type": "object"
       },
@@ -40402,6 +40554,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WeeklyOmrStaffState"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      }
+    },
+    "/api/v1/homeworks/{homework_id}/weekly-omr/report/": {
+      "get": {
+        "operationId": "homeworks_weekly_omr_report_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeeklyOmrReport"
                 }
               }
             },

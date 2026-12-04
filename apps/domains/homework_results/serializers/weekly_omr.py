@@ -7,9 +7,19 @@ class WeeklyOmrDayInput(serializers.Serializer):
     day = serializers.IntegerField(min_value=1, max_value=7)
     first_number = serializers.IntegerField(min_value=1, max_value=9900)
     answer_key = serializers.RegexField(r"\A[1-5]{1,100}\Z", trim_whitespace=False)
+    question_types = serializers.ListField(
+        child=serializers.CharField(max_length=160, allow_blank=True, trim_whitespace=False),
+        required=False, max_length=100,
+    )
     threshold = serializers.IntegerField(min_value=0, max_value=100)
     online = serializers.BooleanField()
     revision = serializers.CharField(required=True, allow_null=True)
+
+    def validate(self, data):
+        labels = data.get("question_types")
+        if labels and len(labels) != len(data["answer_key"]):
+            raise ValidationError({"question_types": "문항 수와 같은 개수의 유형을 입력해 주세요."})
+        return data
 
 
 class WeeklyOmrAnswerInput(serializers.Serializer):
@@ -48,6 +58,7 @@ class WeeklyOmrDayInfo(serializers.Serializer):
 
 class WeeklyOmrStaffDay(WeeklyOmrDayInfo):
     answer_key = serializers.CharField()
+    question_types = serializers.ListField(child=serializers.CharField(allow_blank=True))
 
 
 class WeeklyOmrGrade(serializers.Serializer):
@@ -84,3 +95,38 @@ class WeeklyOmrStaffState(serializers.Serializer):
     day = WeeklyOmrStaffDay(allow_null=True)
     rows = WeeklyOmrRosterRow(many=True)
     distribution = serializers.ListField(child=serializers.ListField(child=serializers.IntegerField()))
+
+
+class WeeklyOmrReportDay(serializers.Serializer):
+    homework_id = serializers.IntegerField()
+    day = serializers.IntegerField()
+    title = serializers.CharField()
+    count = serializers.IntegerField()
+    correct = serializers.IntegerField(allow_null=True)
+    personal_pct = serializers.FloatField(allow_null=True)
+    class_average_pct = serializers.FloatField(allow_null=True)
+    class_graded = serializers.IntegerField()
+
+
+class WeeklyOmrWrongQuestion(serializers.Serializer):
+    homework_id = serializers.IntegerField()
+    day = serializers.IntegerField()
+    number = serializers.IntegerField()
+    question_type = serializers.CharField(allow_blank=True)
+
+
+class WeeklyOmrTypeResult(serializers.Serializer):
+    question_type = serializers.CharField(allow_blank=True)
+    correct = serializers.IntegerField()
+    attempted = serializers.IntegerField()
+
+
+class WeeklyOmrReport(serializers.Serializer):
+    lecture_id = serializers.IntegerField()
+    lecture = serializers.CharField()
+    week = serializers.IntegerField()
+    enrollment_id = serializers.IntegerField()
+    days = WeeklyOmrReportDay(many=True)
+    wrong = WeeklyOmrWrongQuestion(many=True)
+    types = WeeklyOmrTypeResult(many=True)
+    weak_types = serializers.ListField(child=serializers.CharField())

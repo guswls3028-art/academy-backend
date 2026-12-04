@@ -56,6 +56,15 @@ def public_day(day):
     }
 
 
+def question_types_for(day, first_number, count):
+    """Keep labels bound to printed question numbers when an unanswered day is resized."""
+    old = day.question_types or []
+    return [
+        old[number - day.first_number] if 0 <= number - day.first_number < len(old) else ""
+        for number in range(first_number, first_number + count)
+    ]
+
+
 def result(day, entry):
     if not entry:
         return None
