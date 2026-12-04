@@ -69,7 +69,7 @@ def deleted_mock_receipts(tenant, ownership_start):
                     and not log.success
                     and log.failure_reason == "recipient_contact_changed"
                     and not log.provider_message_id
-                    and not log.provider_reference_kind
+                    and log.provider_reference_kind == "none"
                     and log.amount_deducted == 0
                 )
         if (
