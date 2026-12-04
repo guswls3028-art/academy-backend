@@ -81,6 +81,21 @@ SASL 수용, 기존 native/platform HOLD와 새 후보의 필수 릴리스 검�
 절차를 수행한다. 차단이 지속되면 담당자, 확인한 출처와 다음 확인 조건을
 남기고 기존 복구 감시에 연결한다.
 
+## 2026-12-04 정성원 개발 후보의 Debian OpenSSL 보안판
+
+정성원 개발 후보의 새 서비스 이미지에서 11월 유지보수판의 OpenSSL High 9건이
+확인됐다. Debian의 DSA-6682-1은 이 9건을 포함하며 trixie의 수정 버전을
+`3.5.10-1~deb13u1`로 명시한다. [개발 후보 스캔](https://github.com/guswls3028-art/academy-backend/actions/runs/47331066902) · [Debian 보안 공지](https://security-tracker.debian.org/tracker/DSA-6682-1)
+
+이 브랜치에서 새로 빌드하는 base는 Debian 보안 저장소의 고정 시점 서명 목록으로
+네 패키지를 받는다. `fetch-fixed-openssl.sh`는 arm64·amd64별 SHA-256, 소스·바이너리
+패키지 이름, 버전과 아키텍처를 대조한다. 빌더에는 개발 헤더를 함께 설치하고 런타임은
+CLI, `libssl3t64`, legacy provider의 설치 버전을 확인한다. default·legacy provider 로드와
+Python의 `libcrypto.so.3`·TLS 컨텍스트를 검사하고, 버전·출처·해시는
+`/usr/local/share/academy/native-security/openssl-build.json`에 기록한다.
+다운로드 검증 실패 시 빌드가 중단된다. 새 base와 서비스 digest가 기존 ECR 게이트를
+통과해야 개발 배포용 영수증이 발행된다. [서명된 Debian 보관본](https://snapshot.debian.org/archive/debian-security/20261204T112439Z/dists/trixie-security/InRelease)
+
 ## 2026-11-24 OpenSSL 3.5 유지보수 스냅샷
 
 [배포 44934386925](https://github.com/guswls3028-art/academy-backend/actions/runs/44934386925)의

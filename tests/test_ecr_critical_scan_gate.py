@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -481,12 +482,26 @@ def test_high_acceptance_remains_valid_through_expiry_day() -> None:
 
 
 def test_base_image_requires_security_fixed_openssl() -> None:
-    dockerfile = (
-        Path(__file__).parents[1] / "docker" / "Dockerfile.base"
-    ).read_text(encoding="utf-8")
+    docker = Path(__file__).parents[1] / "docker"
+    dockerfile = (docker / "Dockerfile.base").read_text(encoding="utf-8")
+    fetch = (docker / "native-security/fetch-fixed-openssl.sh").read_text(encoding="utf-8")
 
-    assert "openssl \\" in dockerfile
-    assert 'dpkg --compare-versions "$openssl_version" ge "3.5.7-1~deb13u3"' in dockerfile
+    assert "sh /usr/local/bin/fetch-fixed-openssl.sh /build/openssl" in dockerfile
+    assert "version='3.5.10-1~deb13u1'" in fetch
+    assert "snapshot.debian.org/archive/debian-security/20261204T112439Z/" in fetch
+    assert "signed-by=/usr/share/keyrings/debian-archive-keyring.gpg" in fetch
+    assert "sha256sum --check --strict SHA256SUMS" in fetch
+    expected_archives = ["libssl-dev.deb", "libssl3t64.deb", "openssl-provider-legacy.deb", "openssl.deb"]
+    for architecture in ("arm64", "amd64"):
+        checksums = fetch.split(f"    {architecture})", 1)[1].split(";;", 1)[0]
+        archives = re.findall(r"^[0-9a-f]{64}  (\S+\.deb)$", checksums, re.MULTILINE)
+        assert sorted(archives) == expected_archives
+    for package in ("openssl", "libssl3t64", "openssl-provider-legacy"):
+        assert f"/tmp/academy-openssl/{package}.deb" in dockerfile
+        assert f"dpkg-query -W -f='${{Version}}' {package})" in dockerfile
+    assert "/build/openssl/build/libssl-dev.deb" in dockerfile
+    assert 'openssl list -providers -provider default -provider legacy' in dockerfile
+    assert "ssl.OPENSSL_VERSION.split()[1] == '3.5.10'" in dockerfile
 
 
 def test_base_image_requires_security_fixed_util_linux() -> None:
