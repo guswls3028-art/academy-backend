@@ -6,12 +6,12 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import Tenant, TenantMembership
 from apps.domains.homework_results.models import Homework, WeeklyOmrResponse
 from apps.domains.homework_results.views.weekly_omr import StaffWeeklyOmr, StudentWeeklyOmrDays, StudentWeeklyOmrSubmit
-from apps.domains.submissions.views.homework_submission_media_view import HomeworkSubmissionMediaCollectionView, HomeworkSubmissionMediaDetailView
 from apps.support.submissions.dependencies import homework_submission_revisions
 
 
@@ -87,22 +87,28 @@ class WeeklyOmrTests(TestCase):
     def test_photo_review_ownership_and_regrade(self):
         rev = self.config().data["day"]["revision"]
         self.assertEqual(self.submit(rev, photo_id=999).status_code, 400)
-        upload = APIRequestFactory().post("/", {
+        media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
+        upload = APIRequestFactory().post(media_url, {
             "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + b"QA", content_type="image/jpeg"),
             "enrollment_id": self.enrollment.pk, "position": 0, "client_file_id": uuid.uuid4(), "upload_batch_id": uuid.uuid4(),
         }, format="multipart")
         upload.tenant = self.tenant
         force_authenticate(upload, user=self.user)
         with patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2") as storage:
-            saved = HomeworkSubmissionMediaCollectionView.as_view()(upload, homework_id=self.homework.pk)
+            route = resolve(media_url)
+            saved = route.func(upload, **route.kwargs)
             self.assertEqual(saved.status_code, 201, saved.data)
             storage.assert_called_once()
         photo_id = int(saved.data["id"])
         response = self.submit(rev, photo_id=photo_id)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIsNone(response.data["correct"])
-        deleted = self.call(HomeworkSubmissionMediaDetailView, "delete", user=self.user, homework_id=self.homework.pk,
-                            media_id=str(photo_id), data={"enrollment_id": self.enrollment.pk})
+        remove_url = f"{media_url}{photo_id}/"
+        remove = APIRequestFactory().delete(remove_url, {"enrollment_id": self.enrollment.pk}, format="json")
+        remove.tenant = self.tenant
+        force_authenticate(remove, user=self.user)
+        route = resolve(remove_url)
+        deleted = route.func(remove, **route.kwargs)
         self.assertEqual(deleted.status_code, 409, deleted.data)
         update = dict(enrollment_id=self.enrollment.id, choices="123", revision=response.data["revision"], day_revision=rev)
         confirmed = self.call(StaffWeeklyOmr, "patch", data=update, homework_id=self.homework.id)
