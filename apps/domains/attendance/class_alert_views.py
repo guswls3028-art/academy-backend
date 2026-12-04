@@ -81,7 +81,7 @@ class ClassAlertActionView(APIView):
             return Response({"accepted_count": token.payload["accepted_count"]})
         if token.expires_at <= timezone.now():
             raise AlertChanged("미리보기가 만료되었습니다. 출결을 다시 확인해 주세요.")
-        groups = class_alerts.prepare(session, scope)
+        groups = class_alerts.prepare(session, scope, manual=True)
         if class_alerts.fingerprint(groups) != token.payload["digest"]:
             raise AlertChanged()
         count = class_alerts.admit(session, groups, request.user.pk, scope)
