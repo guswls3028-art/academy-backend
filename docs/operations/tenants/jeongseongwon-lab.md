@@ -4,6 +4,15 @@
 
 **상태** [정성원영어.com](https://xn--oj4bo6fugp3an0c.com/)에서 이용 가능하다. 학원 로고가 표시되는 첫 화면에서 원장·학생이 로그인해 각자 대시보드를 열고 새로고침 후에도 같은 권한을 유지했다.
 
+## 전용 HTTPS 검수 API
+
+검수 웹 주소는 `https://dev.xn--oj4bo6fugp3an0c.com`이다. 전용 API 이미지에서 `DJANGO_SETTINGS_MODULE=apps.api.config.settings.jeongseongwon_review`를 선택한다. 역방향 프록시가 요청의 전달 헤더를 지우고 정확한 개발 Host와 `X-Forwarded-Proto: https`를 설정한다. API 포트는 그 프록시에서만 접근할 수 있어야 한다. 기본 peer는 `127.0.0.1`이며 컨테이너 브리지라면 `JSW_REVIEW_PROXY_IP`에 전용 사설 IP 한 개를 지정한다. 상태 조회에도 같은 헤더를 사용한다.
+
+- **학원과 계정.** 개발 DB에 활성 학원 `12 / jeongseongwon-lab`과 정확한 개발 도메인을 등록하고 검수 계정을 신규 발급한다. 도메인이 잘못됐거나 요청의 테넌트가 다르면 API가 거절한다. 세션 쿠키와 CSRF 쿠키는 개발 호스트의 HTTPS에 한정한다. 이 학원은 개발 구독 검사에서 면제되며 결제 API·플랫폼 콘솔·내부 워커 경로는 외부에 열지 않는다.
+- **전용 자원.** PostgreSQL은 TLS로 `academy_api_development_jsw_review`에 `academy_api_development_jsw_review_app` 역할로 접속한다. 모든 R2 용도의 버킷은 비공개 `academy-development-jsw-review`다. AWS 리전은 `ap-northeast-2`이며 SQS 이름은 `academy-v1-development-jsw-review-` 뒤에 `ai`, `tools`, `messaging`, `video-delete-r2`를 붙인다. 검수 버킷 키와 AWS 서비스 역할을 이 자원들로 제한한다. 검수 인스턴스에 공용 자격증명 파일을 마운트하지 않는다. 정확한 환경 변수명은 [기동 검사](../../../apps/api/config/settings/jeongseongwon_review_env.py)에 있다.
+- **키와 외부 호출.** 비밀 저장소에서 고유한 DB 비밀번호와 Django·HLS·메시징 서명 키를 각각 생성한다. R2 계정 HTTPS 엔드포인트와 전용 자격증명을 주입하고 `SOLAPI_MOCK=true`를 사용한다. 이메일은 개발 더미 백엔드를 사용한다. 외부 공급자 키와 Batch 설정은 비워 둔다. 과제 사진은 전용 R2의 서명 URL로 읽는다. 일반 영상 서명은 같은 호스트의 `/media/tenants/12/video/hls/…`용이며 이 경로에는 서명을 확인하는 전용 미디어 제공자가 필요하다. 제출영상 재생은 별도 `/review-media/…` 경로에서 입장 검사를 거친다.
+- **공개 전 검증.** 마이그레이션·학원 생성 후 실제 이미지와 서비스 역할로 `python manage.py check_jsw_review_runtime --production-db <운영_DB명>`을 실행한다. 이 명령은 검수 DB 안에서 현재 DB·역할·TLS와 운영/상시 QA DB의 CONNECT 거부를 읽고, 학원·도메인과 전용 버킷·큐의 접근을 확인한다. R2 키의 버킷 제한과 AWS 역할의 허용 범위는 할당 정책으로 별도 확인한다. 합성 교사·학생으로 로그인, 새로고침, 사진 제출과 교사 재열람을 검증한다. 실패하면 진입을 열기 전에 설정·권한·도메인을 고치고 같은 이미지로 다시 확인한다.
+
 ## 요청사항
 
 - 공개 학원명은 정성원영어이며 대표원장은 정성원이다. 운영 테넌트 ID는 `12`, 내부 코드는 `jeongseongwon-lab`이다.

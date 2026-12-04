@@ -205,6 +205,10 @@ class TenantAwareTokenRefreshSerializer(TokenRefreshSerializer):
         if user_id is None or tenant_id is None or token_version is None:
             raise AuthenticationFailed("유효하지 않은 로그인 세션입니다.", code="invalid_session")
 
+        bound_tenant = getattr(self.context.get("request"), "tenant", None)
+        if bound_tenant is not None and tenant_id != bound_tenant.pk:
+            raise AuthenticationFailed("유효하지 않은 로그인 세션입니다.", code="invalid_session")
+
         User = get_user_model()
         user = User.objects.filter(**{api_settings.USER_ID_FIELD: user_id}).first()
         tenant = core_repo.tenant_get_by_id(tenant_id)

@@ -55,6 +55,9 @@ class TenantMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    def resolve(self, request):
+        return resolve_tenant_from_request(request)
+
     def __call__(self, request):
         clear_current_tenant()
         request.tenant = None  # type: ignore[attr-defined]
@@ -73,7 +76,7 @@ class TenantMiddleware:
                 clear_current_tenant()
 
         try:
-            tenant = resolve_tenant_from_request(request)
+            tenant = self.resolve(request)
         except TenantResolutionError as e:
             # tenant context는 이미 clear 상태 (403=tenant_inactive, 404=tenant_invalid 등)
             payload = {
