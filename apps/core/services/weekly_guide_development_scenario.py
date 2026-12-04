@@ -133,47 +133,60 @@ def run(tenant, password, *, release, production_database):
             "Guide guardian login did not match the linked parent.",
         )
         guardian.headers["X-Student-Id"] = str(first.student_id)
+        api(guardian, "GET", published, 404)
+        guardian.headers["X-Student-Id"] = str(second.student_id)
+        api(guardian, "GET", published, 403)
+        require(second.student.parent_id is None, "Guide synthetic second parent link changed.")
+        second.student.parent = parent
+        second.student.parent_phone = parent.phone
+        second.student.save(update_fields=["parent", "parent_phone"])
         api(employee, "GET", base, 403)
         api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": True})
         check_shared_exam_preview(tenant, session, first, membership.user)
         before = api(employee, "GET", base)
         common = dict.fromkeys(COMMON_FIELDS, "이번 주 학습 사항 " * 30)
+        feedback = {first.pk: "첫째 개별 피드백", second.pk: "둘째 개별 피드백"}
         inputs = {
             "version": before["version"],
             "common": common,
             "students": [
                 {
-                    "enrollment_id": first.pk,
+                    "enrollment_id": eid,
                     "completion_percent": 80,
-                    "exam_feedback": "검증 피드백",
+                    "exam_feedback": note,
                     "dimensions": {"이해": 70},
                 }
+                for eid, note in feedback.items()
             ],
         }
         saved = api(employee, "PUT", base, json=inputs)
         require(api(employee, "GET", base) == saved, "Guide save/reload mismatch.")
         api(guardian, "GET", published, 404)
-        preview = api(employee, "POST", base + "preview/", json={"enrollment_ids": [first.pk]})
+        preview = api(employee, "POST", base + "preview/", json={"enrollment_ids": list(feedback)})
+        student_ids = {first.pk: first.student_id, second.pk: second.student_id}
         require(
-            preview["eligible_count"] == 1
-            and f"/student/weekly-reports/{session.pk}?" in preview["recipients"][0]["body"]
-            and len(preview["recipients"][0]["body"]) <= 1000,
+            preview["eligible_count"] == len(feedback)
+            and {r["enrollment_id"] for r in preview["recipients"]} == set(feedback)
+            and all(
+                f"/student/weekly-reports/{session.pk}?student={student_ids[r['enrollment_id']]}" in r["body"]
+                and len(r["body"]) <= 1000
+                for r in preview["recipients"]
+            ),
             "Guide compact approved preview unavailable.",
         )
         for _ in range(2):
             require(
-                api(employee, "POST", base + "confirm/", json={"token": preview["token"]})["accepted_count"] == 1,
+                api(employee, "POST", base + "confirm/", json={"token": preview["token"]})["accepted_count"] == 2,
                 "Guide confirmation lost its receipt.",
             )
-        report = api(guardian, "GET", published)
-        require(
-            report["student_id"] == first.student_id
-            and "검증 피드백" in report["body"]
-            and common["next_lesson"].strip() in report["body"],
-            "Selected guardian could not read the complete saved report.",
-        )
-        guardian.headers["X-Student-Id"] = str(second.student_id)
-        api(guardian, "GET", published, 403)
+        for child, sibling in ((first, second), (second, first)):
+            guardian.headers["X-Student-Id"] = str(child.student_id)
+            report = api(guardian, "GET", published)
+            require(
+                report["student_id"] == child.student_id and feedback[child.pk] in report["body"]
+                and feedback[sibling.pk] not in report["body"] and common["next_lesson"].strip() in report["body"],
+                "Guardian could not read the selected child's complete, distinct report.",
+            )
         rule = api(admin, "PUT", alerts, json={"enabled": True, "default_time": "09:00", "version": 0})
         require(rule["enabled"] and rule["due_at"], "Scheduled attendance time missing.")
         Attendance.objects.create(tenant=tenant, session=session, enrollment=first, status="PRESENT")
@@ -199,29 +212,37 @@ def run(tenant, password, *, release, production_database):
         )
         boxes = list(ScheduledNotification.objects.filter(tenant=tenant, origin_type__in=ORIGINS).order_by("id"))
         require(
-            len(boxes) == 3
+            len(boxes) == 4
             and {x.trigger for x in boxes} == {"weekly_class_guide", "check_in_complete", "absent_occurred"},
-            "Expected three distinct constrained parent deliveries.",
+            "Expected two weekly reports and two attendance deliveries.",
         )
-        process_due_notifications(notification_ids=[b.pk for b in boxes], batch_size=len(boxes))
+        # Only the automatically scheduled absence needs the isolated scheduler tick.
+        auto_id = ClassAttendanceAlertDelivery.objects.get(session=session, automatic=True).outbox_id
+        require(
+            all(b.status == ScheduledNotification.Status.SENT for b in boxes if b.pk != auto_id),
+            "A manual confirmation did not hand its own outboxes to the worker.",
+        )
+        process_due_notifications(notification_ids=[auto_id], batch_size=1)
         keys = [b.business_idempotency_key for b in boxes]
 
         def read():
             return list(
                 NotificationLog.objects.filter(
                     tenant_id=owner_id(), source_tenant=tenant, business_idempotency_key__in=keys
-                ).values("id", "status", "success", "sqs_message_id", "provider_message_id")
+                ).values("id", "status", "success", "sqs_message_id", "provider_message_id", "notification_type", "target_id")
             )
 
         logs = poll(
             read,
-            lambda rows: len(rows) == 3 and all(r["status"] == "sent" for r in rows),
+            lambda rows: len(rows) == 4 and all(r["status"] == "sent" for r in rows),
             lambda rows: any(r["status"] in ("failed", "ambiguous") for r in rows),
             "Guide mock worker deliveries",
             180,
         )
         require(
-            all(
+            {r["target_id"] for r in logs if r["notification_type"] == "weekly_class_guide"}
+            == {str(first.student_id), str(second.student_id)}
+            and all(
                 r["success"] and r["sqs_message_id"] and re.fullmatch(r"mock-[0-9a-f]{12}", r["provider_message_id"])
                 for r in logs
             ),
@@ -232,7 +253,7 @@ def run(tenant, password, *, release, production_database):
         api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": False})
         api(employee, "GET", base, 403)
     return {
-        "report_recipients": 1,
+        "report_recipients": 2,
         "attendance_recipients": 2,
         "source_tenant_id": tenant.pk,
         "owner_tenant_id": owner_id(),

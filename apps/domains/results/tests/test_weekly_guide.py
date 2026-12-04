@@ -2,7 +2,9 @@ from datetime import date
 from unittest.mock import patch
 
 from django.apps import apps
+from django.db import transaction
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import Program, Tenant, TenantDomain, TenantMembership, User
@@ -133,15 +135,67 @@ class WeeklyGuideTests(TestCase):
             self.assertIn(txt, body)
         self.assertNotIn("가상1", body)
         self.assertNotIn("적용 미기록", body)
-        self.assertEqual(self.confirm(preview.data["token"]).data, {"accepted_count": 1})
-        self.assertEqual(self.confirm(preview.data["token"]).data, {"accepted_count": 1})
+        with (
+            patch("apps.domains.messaging.scheduled.process_due_notifications") as dispatch,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertEqual(self.confirm(preview.data["token"]).data, {"accepted_count": 1})
+            self.assertEqual(self.confirm(preview.data["token"]).data, {"accepted_count": 1})
+            dispatch.assert_not_called()
         row = apps.get_model("messaging", "ScheduledNotification").objects.get()
+        dispatch.assert_called_once_with(batch_size=1, notification_ids=[row.pk])
         self.assertEqual(row.payload["text"], body)
         self.assertTrue(weekly_guide_delivery_is_current(row.payload, self.tenant.pk, row.business_idempotency_key))
         self.roster[0].enrollment.student.__class__.objects.filter(pk=self.roster[0].enrollment.student_id).update(
             parent_phone="01099990001"
         )
         self.assertFalse(weekly_guide_delivery_is_current(row.payload, self.tenant.pk, row.business_idempotency_key))
+
+    def test_rolled_back_confirmation_never_dispatches(self):
+        preview = self.preview().data
+        with (
+            patch("apps.domains.messaging.scheduled.process_due_notifications") as dispatch,
+            self.captureOnCommitCallbacks(execute=True),
+            transaction.atomic(),
+        ):
+            self.assertEqual(self.confirm(preview["token"]).data, {"accepted_count": 1})
+            transaction.set_rollback(True)
+        dispatch.assert_not_called()
+        self.assertFalse(apps.get_model("messaging", "ScheduledNotification").objects.exists())
+        self.assertFalse(apps.get_model("results", "WeeklyGuideDispatch").objects.exists())
+
+    def test_two_reports_to_one_phone_retry_only_the_unqueued_child(self):
+        from apps.domains.messaging.scheduled import process_due_notifications
+
+        ScheduledNotification = apps.get_model("messaging", "ScheduledNotification")
+        first, second = (row.enrollment for row in self.roster[:2])
+        second.student.parent_phone = first.student.parent_phone
+        second.student.save(update_fields=["parent_phone"])
+        preview = self.preview(ids=[first.pk, second.pk]).data
+        self.assertEqual(preview["eligible_count"], 2)
+        with (
+            patch("apps.domains.messaging.services.enqueue_alimtalk", side_effect=[True, False]) as enqueue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertEqual(self.confirm(preview["token"]).data, {"accepted_count": 2})
+            enqueue.assert_not_called()
+        calls = [call.kwargs for call in enqueue.call_args_list]
+        self.assertCountEqual([call["target_id"] for call in calls], [first.student_id, second.student_id])
+        self.assertEqual({call["to"] for call in calls}, {first.student.parent_phone})
+        pending = ScheduledNotification.objects.get(status="pending")
+        self.assertIsNotNone(pending.next_attempt_at)
+        self.assertEqual(ScheduledNotification.objects.filter(status="sent").count(), 1)
+        with (
+            patch("apps.domains.messaging.services.enqueue_alimtalk", return_value=True) as retry,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertEqual(self.confirm(preview["token"]).data, {"accepted_count": 2})
+        retry.assert_not_called()
+        ScheduledNotification.objects.filter(pk=pending.pk).update(next_attempt_at=timezone.now())
+        with patch("apps.domains.messaging.services.enqueue_alimtalk", return_value=True) as retry:
+            self.assertEqual(process_due_notifications()["sent"], 1)
+        self.assertEqual(retry.call_args.kwargs["occurrence_key"], calls[1]["occurrence_key"])
+        self.assertEqual(ScheduledNotification.objects.filter(status="sent").count(), 2)
 
     def test_trend_uses_actual_teaching_date_and_saved_maximum(self):
         self.groups[0].date = date(2026, 10, 7)

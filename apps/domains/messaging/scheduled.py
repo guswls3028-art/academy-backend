@@ -751,6 +751,18 @@ def _clinic_participant_reminder_is_stale(notification) -> bool:
     )
 
 
+def dispatch_outboxes_after_commit(notification_ids: list[int]) -> None:
+    """Try newly admitted outboxes once the receipt is visible to the worker."""
+    if not notification_ids:
+        return
+
+    def dispatch():
+        process_due_notifications(batch_size=len(notification_ids), notification_ids=notification_ids)
+
+    # The periodic dispatcher can still claim due rows if this handoff fails.
+    transaction.on_commit(dispatch, robust=True)
+
+
 def process_due_notifications(
     batch_size: int = 100,
     *,

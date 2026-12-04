@@ -22,6 +22,7 @@ from apps.domains.attendance.models import (
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.lectures.services.schedules import roster_for, schedule_enrollment_ids
 from apps.domains.messaging.notification_dispatch import execute_notification_batch
+from apps.domains.messaging.scheduled import dispatch_outboxes_after_commit
 from apps.domains.messaging.alimtalk_content_builders import (
     TYPE_ATTENDANCE,
     build_manual_replacements,
@@ -263,7 +264,7 @@ def fingerprint(groups):
 def admit(session, groups, actor_id, scope, *, automatic=False):
     from apps.domains.messaging.models import ScheduledNotification
 
-    accepted = 0
+    admitted_ids = []
     for group in groups:
         result = execute_notification_batch(
             session.lecture.tenant, group, str(uuid.uuid4()), actor_id, process=False, class_alert_session_id=session.pk
@@ -282,8 +283,10 @@ def admit(session, groups, actor_id, scope, *, automatic=False):
                 schedule_id=recipient["schedule_id"],
                 automatic=automatic,
             )
-            accepted += 1
-    return accepted
+            admitted_ids.append(notice.pk)
+    if not automatic:
+        dispatch_outboxes_after_commit(admitted_ids)
+    return len(admitted_ids)
 
 
 def manual_preview(session, scope, actor):
