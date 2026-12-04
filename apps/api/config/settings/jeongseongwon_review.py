@@ -10,6 +10,7 @@ JSW_REVIEW_PROXY_IP = review.validate_review_environment(os.environ)
 from .base import *  # noqa: E402,F403
 
 DEBUG = False
+JSW_REVIEW_CHAT_ENABLED = True
 ALLOWED_HOSTS = [review.HOST]
 API_BASE_URL = SITE_URL = review.ORIGIN
 USE_X_FORWARDED_HOST = False

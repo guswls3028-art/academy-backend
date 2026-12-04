@@ -17153,6 +17153,221 @@
         ],
         "type": "object"
       },
+      "ReviewChatContact": {
+        "properties": {
+          "member_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "name",
+          "role"
+        ],
+        "type": "object"
+      },
+      "ReviewChatContactList": {
+        "properties": {
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChatContact"
+            },
+            "type": "array"
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "contacts",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "ReviewChatDirectInputRequest": {
+        "properties": {
+          "member_ids": {
+            "items": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "member_ids"
+        ],
+        "type": "object"
+      },
+      "ReviewChatMessageData": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "sender_name": {
+            "type": "string"
+          },
+          "sender_role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "created_at",
+          "id",
+          "mine",
+          "sender_name",
+          "sender_role"
+        ],
+        "type": "object"
+      },
+      "ReviewChatMessageInputRequest": {
+        "properties": {
+          "body": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "client_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "client_id"
+        ],
+        "type": "object"
+      },
+      "ReviewChatMessageList": {
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChatMessageData"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "has_more",
+          "messages"
+        ],
+        "type": "object"
+      },
+      "ReviewChatReadInputRequest": {
+        "properties": {
+          "message_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "type": "object"
+      },
+      "ReviewChatReadResult": {
+        "properties": {
+          "last_read_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "last_read_id"
+        ],
+        "type": "object"
+      },
+      "ReviewChatRoomData": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReviewChatRoomDataKindEnum"
+          },
+          "last_message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewChatMessageData"
+              }
+            ],
+            "nullable": true
+          },
+          "lecture_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "peer_role": {
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unread_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "last_message",
+          "lecture_id",
+          "peer_role",
+          "title",
+          "unread_count"
+        ],
+        "type": "object"
+      },
+      "ReviewChatRoomDataKindEnum": {
+        "description": "* `direct` - direct\n* `lecture` - lecture\n* `section` - section\n* `staff` - staff",
+        "enum": [
+          "direct",
+          "lecture",
+          "section",
+          "staff"
+        ],
+        "type": "string"
+      },
+      "ReviewChatRoomList": {
+        "properties": {
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChatRoomData"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rooms"
+        ],
+        "type": "object"
+      },
       "ReviewReport": {
         "properties": {
           "duration": {
@@ -32857,6 +33072,324 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PostEntity"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/contacts/": {
+      "get": {
+        "operationId": "community_review_chat_contacts_retrieve",
+        "parameters": [
+          {
+            "description": "* `student` - student\n* `staff` - staff",
+            "in": "query",
+            "name": "audience",
+            "schema": {
+              "enum": [
+                "student",
+                "staff"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "schema": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatContactList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/direct/": {
+      "post": {
+        "operationId": "community_review_chat_direct_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatDirectInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatDirectInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatDirectInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatRoomList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/rooms/": {
+      "get": {
+        "operationId": "community_review_chat_rooms_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatRoomList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/rooms/{room_id}/messages/": {
+      "get": {
+        "operationId": "community_review_chat_rooms_messages_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatMessageList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "post": {
+        "operationId": "community_review_chat_rooms_messages_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatMessageInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatMessageInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatMessageInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatMessageData"
+                }
+              }
+            },
+            "description": ""
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatMessageData"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/rooms/{room_id}/read/": {
+      "post": {
+        "operationId": "community_review_chat_rooms_read_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatReadInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatReadInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatReadInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatReadResult"
                 }
               }
             },

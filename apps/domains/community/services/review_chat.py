@@ -1,0 +1,242 @@
+"""Private review chat. Authorization is derived again for every poll and write."""
+from dataclasses import dataclass
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Count, Max, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce
+from django.http import Http404
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+
+from apps.api.config.settings import jeongseongwon_review_env as review
+from apps.core.models import TenantMembership
+from apps.core.services.tenant_access import STAFF_ROLES
+from apps.domains.community.models import ReviewChatMessage, ReviewChatRead, ReviewChatRoom
+from apps.support.community.review_chat_access import active_enrollments, group_targets
+
+
+PAGE_SIZE = 50
+ROLE_LABEL = {"student": "학생", "teacher": "강사", "staff": "교직원", "admin": "관리자", "owner": "원장"}
+
+
+def active_members(tenant_id):
+    return TenantMembership.objects.filter(
+        tenant_id=tenant_id, is_active=True, user__is_active=True,
+    ).filter(
+        Q(role__in=STAFF_ROLES) | Q(
+            role="student", user__student_profile__tenant_id=tenant_id, user__student_profile__deleted_at__isnull=True,
+        )
+    )
+
+
+def actor(request):
+    tenant = getattr(request, "tenant", None)
+    if (not getattr(settings, "JSW_REVIEW_CHAT_ENABLED", False)
+            or request.get_host().lower() != review.HOST
+            or getattr(tenant, "pk", None) != review.TENANT_ID or tenant.code != review.TENANT_CODE):
+        raise Http404
+    member = active_members(tenant.pk).filter(user_id=request.user.pk).first()
+    if not member:
+        raise PermissionDenied("대화에 접근할 수 없습니다.")
+    return member
+
+
+def name_of(member):
+    user = member.user
+    profile = getattr(user, "student_profile" if member.role == "student" else "staff_profile", None)
+    if profile and profile.tenant_id == member.tenant_id and profile.name:
+        return profile.name
+    return user.name or user.get_full_name().strip() or ROLE_LABEL.get(member.role, "참여자")
+
+
+def with_people(query, prefix=""):
+    return query.select_related(prefix + "user__student_profile", prefix + "user__staff_profile")
+
+
+def contact_members(me):
+    qs = active_members(me.tenant_id).exclude(pk=me.pk)
+    return qs.filter(role__in=STAFF_ROLES) if me.role == "student" else qs
+
+
+def contacts(me, query):
+    qs = contact_members(me)
+    audience = query.get("audience")
+    if audience == "staff":
+        qs = qs.filter(role__in=STAFF_ROLES)
+    if audience == "student":
+        qs = qs.filter(role="student")
+    if "lecture_id" in query:
+        students = active_enrollments(me.tenant_id).filter(lecture_id=query["lecture_id"])
+        qs = qs.filter(role="student", user_id__in=students.values("student__user_id"))
+    if q := query.get("q"):
+        qs = qs.filter(
+            Q(user__name__icontains=q) | Q(user__first_name__icontains=q) | Q(user__last_name__icontains=q)
+            | Q(role="student", user__student_profile__tenant_id=me.tenant_id, user__student_profile__name__icontains=q)
+            | Q(role__in=STAFF_ROLES, user__staff_profile__tenant_id=me.tenant_id, user__staff_profile__name__icontains=q)
+        )
+    offset = query.get("offset", 0)
+    rows = list(with_people(qs).order_by("pk")[offset:offset + PAGE_SIZE + 1])
+    return {"contacts": [{"member_id": m.pk, "role": m.role, "name": name_of(m)} for m in rows[:PAGE_SIZE]],
+            "has_more": len(rows) > PAGE_SIZE}
+
+
+@dataclass(frozen=True)
+class Destination:
+    key: str
+    kind: str
+    title: str
+    lecture_id: int | None = None
+    section_id: int | None = None
+    peer_role: str | None = None
+
+    def group_identity(self):
+        return dict(first=None, second=None, section_id=self.section_id,
+                    lecture_id=self.lecture_id if self.kind == "lecture" else None)
+
+
+def groups(me, key=None):
+    lectures, sections = group_targets(me)
+    result = {}
+    if me.role in STAFF_ROLES and key in (None, "staff"):
+        result["staff"] = Destination("staff", "staff", "교직원 전체방")
+    if key:
+        kind, _, number = key.partition("-")
+        if (kind not in ("lecture", "section") or not number.isascii() or not number.isdigit()
+                or len(number) > 19 or int(number) > 2**63 - 1):
+            return result
+        if kind == "lecture":
+            lectures, sections = lectures.filter(pk=int(number)), sections.none()
+        else:
+            lectures, sections = lectures.none(), sections.filter(pk=int(number))
+    for pk, title in lectures.values_list("pk", "title"):
+        k = f"lecture-{pk}"
+        result[k] = Destination(k, "lecture", f"{title} 전체방", pk)
+    for pk, label, lecture_id, title in sections.values_list("pk", "label", "lecture_id", "lecture__title"):
+        k = f"section-{pk}"
+        result[k] = Destination(k, "section", f"{title} {label}반", lecture_id, pk)
+    return result
+
+
+def direct_rooms(me):
+    eligible = contact_members(me).values("pk")
+    qs = ReviewChatRoom.objects.filter(
+        Q(first=me, second_id__in=eligible) | Q(second=me, first_id__in=eligible),
+        tenant_id=me.tenant_id, lecture__isnull=True, section__isnull=True,
+    )
+    return with_people(with_people(qs, "first__"), "second__")
+
+
+def direct_target(me, room):
+    peer = room.second if room.first_id == me.id else room.first
+    return Destination(room.key, "direct", name_of(peer), peer_role=peer.role)
+
+
+def room_lookup(me, key, *, create=False):
+    if key.startswith("direct-"):
+        allowed = direct_rooms(me).select_related(None)
+        if create:
+            allowed = allowed.select_for_update()
+        room = allowed.filter(key=key).first()
+        if not room:
+            raise Http404
+        return room
+    target = groups(me, key).get(key)
+    if target is None:
+        raise Http404
+    identity = dict(tenant_id=me.tenant_id, key=key, **target.group_identity())
+    if create:
+        return ReviewChatRoom.objects.select_for_update().get_or_create(**identity)[0]
+    return ReviewChatRoom.objects.filter(**identity).first()
+
+
+def message_row(me, message):
+    return {"id": message.pk, "body": message.body, "sender_name": name_of(message.sender),
+            "sender_role": message.sender.role, "mine": message.sender_id == me.pk, "created_at": message.created_at}
+
+
+def messages_for(me):
+    return ReviewChatMessage.objects.filter(room__tenant_id=me.tenant_id, sender__tenant_id=me.tenant_id)
+
+
+def summaries(me, targets, rooms):
+    by_room = {room.pk: room.key for room in rooms}
+    messages = messages_for(me).filter(room_id__in=by_room)
+    latest_ids = messages.order_by().values("room_id").annotate(last=Max("id")).values("last")
+    latest = {by_room[msg.room_id]: message_row(me, msg) for msg in with_people(messages.filter(pk__in=latest_ids), "sender__")}
+    cursor = ReviewChatRead.objects.filter(room_id=OuterRef("room_id"), member=me).values("last_read_id")[:1]
+    unread = messages.exclude(sender=me).filter(pk__gt=Coalesce(Subquery(cursor), Value(0)))
+    counts = {by_room[r["room_id"]]: r["n"] for r in unread.values("room_id").annotate(n=Count("id"))}
+    return [{"id": t.key, "kind": t.kind, "title": t.title, "lecture_id": t.lecture_id,
+             "peer_role": t.peer_role, "last_message": latest.get(t.key), "unread_count": counts.get(t.key, 0)}
+            for t in targets]
+
+
+def list_rooms(me):
+    targets = groups(me)
+    existing = []
+    for room in ReviewChatRoom.objects.filter(tenant_id=me.tenant_id, key__in=targets, first=None, second=None):
+        target = targets[room.key]
+        if (room.section_id == target.section_id
+                and room.lecture_id == (target.lecture_id if target.kind == "lecture" else None)):
+            existing.append(room)
+    for room in direct_rooms(me):
+        targets[room.key] = direct_target(me, room)
+        existing.append(room)
+    rows = summaries(me, targets.values(), existing)
+    return sorted(rows, key=lambda row: (-(row["last_message"] or {}).get("id", 0), row["title"], row["id"]))
+
+
+@transaction.atomic
+def open_direct(me, ids):
+    if len(set(ids)) != len(ids):
+        raise ValidationError("중복된 대화 상대입니다.")
+    peers = with_people(contact_members(me)).in_bulk(ids)
+    if len(peers) != len(ids):
+        raise Http404
+    pairs = {}
+    for pk in sorted(ids):
+        first, second = sorted((me.pk, pk))
+        key = f"direct-{first}-{second}"
+        room, _ = ReviewChatRoom.objects.get_or_create(
+            tenant_id=me.tenant_id, key=key, first_id=first, second_id=second, lecture=None, section=None,
+        )
+        peer = peers[pk]
+        pairs[pk] = (Destination(key, "direct", name_of(peer), peer_role=peer.role), room)
+    return summaries(me, [pairs[pk][0] for pk in ids], [pair[1] for pair in pairs.values()])
+
+
+def history(me, key, before=None):
+    room = room_lookup(me, key)
+    qs = messages_for(me).filter(room=room)
+    if before is not None:
+        qs = qs.filter(pk__lt=before)
+    rows = list(with_people(qs, "sender__").order_by("-pk")[:PAGE_SIZE + 1])
+    return {"messages": [message_row(me, m) for m in reversed(rows[:PAGE_SIZE])], "has_more": len(rows) > PAGE_SIZE}
+
+
+class RetryConflict(APIException):
+    status_code = 409
+    default_detail = "같은 전송 번호로 다른 내용이 이미 저장되었습니다."
+
+
+@transaction.atomic
+def send(me, key, client_id, body):
+    # Lock before assigning an ID so a read cursor cannot skip a later commit from this room.
+    room = room_lookup(me, key, create=True)
+    message, created = ReviewChatMessage.objects.get_or_create(
+        room=room, sender=me, client_id=client_id, defaults={"body": body},
+    )
+    if message.body != body:
+        raise RetryConflict()
+    return message_row(me, message), created
+
+
+@transaction.atomic
+def read(me, key, message_id):
+    room = room_lookup(me, key)
+    if not room or not messages_for(me).filter(room=room, pk=message_id).exists():
+        raise Http404
+    cursor, _ = ReviewChatRead.objects.get_or_create(room=room, member=me)
+    ReviewChatRead.objects.filter(pk=cursor.pk, last_read_id__lt=message_id).update(last_read_id=message_id)
+    cursor.refresh_from_db(fields=["last_read_id"])
+    return {"last_read_id": cursor.last_read_id}

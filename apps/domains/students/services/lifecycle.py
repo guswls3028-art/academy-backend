@@ -807,6 +807,7 @@ def _permanently_delete_selected_students(
         "clinic_sessionparticipant", "clinic_submission",
         "video_videocomment", "video_videolike",
         "community_postentity", "community_postreply",
+        "community_reviewchatroom",
         "students_student", "accounts_user", "core_tenantmembership",
         "core_pending_password_reset",
         "token_blacklist_blacklistedtoken", "token_blacklist_outstandingtoken",
@@ -1327,6 +1328,9 @@ def _permanently_delete_selected_students(
                 [*removable_user_params, tenant_id],
             )
         if membership_removable_user_ids:
+            if _table_exists(_safe_tbl("community_reviewchatroom")):
+                from apps.support.students.review_chat_cleanup import remove_review_chat_for_students
+                remove_review_chat_for_students(tenant_id, membership_removable_user_ids)
             cursor.execute(
                 f"DELETE FROM core_tenantmembership WHERE user_id IN {removable_user_clause} "
                 "AND tenant_id = %s AND role = 'student'",
