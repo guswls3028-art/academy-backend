@@ -671,7 +671,7 @@ OpenAI source/게시 권한은 [공급자 전환 계약](openai-provider.md)이 
 
 직원이 주간 안내를 확정하면 같은 학부모에게 두 자녀의 안내가 각각 한 건씩 접수된다. 출결은 직원이 확정한 입실 한 건과 예약 시각에 자동 접수된 결석 한 건이다. 주간 안내와 수동 입실은 확정 트랜잭션 커밋으로 원래 발송 건이 큐에 전달되며, 같은 미리보기를 다시 확정해도 건수가 늘지 않아야 한다. 검증 스크립트는 자동 결석의 outbox ID 한 건에만 예약 발송 처리를 실행한다.
 
-격리 큐를 소비한 워커의 모의 공급사 접수 4건을 서로 다른 outbox ID 4개와 발송 로그 ID 4개로 대조한다. 정리 후 합성 학원과 사용자의 잔여는 0건이고 공용 발신 학원에서 삭제한 검증용 모의 영수증은 4건이어야 한다. 같은 호스트에서 복구할 때는 해당 실행의 공유 lock과 후보 manifest를 사용하며, 남아 있는 소유 범위 정리에는 `-CleanupOnly`를 추가한다.
+자동 결석을 접수한 직후 합성 학생의 학부모 번호를 변경한다. 기존 번호는 워커가 공급사 호출 전에 연락처 변경으로 거절하고, 직원이 새 미리보기에서 마스킹된 번호를 확인해 다시 접수한다. 격리 큐 워커의 모의 공급사 접수 4건과 연락처 변경 거절 1건을 서로 다른 outbox ID 5개와 발송 로그 ID 5개로 대조한다. 합성 학원·사용자는 정리 후 잔여 0건이고, 공용 발신 학원에서는 확인된 해당 실행의 기록 5건을 정리한다. 같은 호스트에서 복구할 때는 해당 실행의 공유 lock과 후보 manifest를 사용하며, 남아 있는 소유 범위 정리에는 `-CleanupOnly`를 추가한다.
 
 ```powershell
 ./scripts/v1/run-wrong-note-development-smoke.ps1 -WeeklyGuides -ManifestPath $manifestPath -ReleaseId $releaseId -ProductionDatabase $productionDatabase -LockOwner $lockOwner

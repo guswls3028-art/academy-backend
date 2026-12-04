@@ -52,7 +52,7 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
         self.assertNotIn("WeeklyGuideRecovery", workflow)
         self.assertIn(recovery.RELEASE, controller)
         for guard in ("i-00ab0b6903c2fafbf", "WEEKLY_GUIDE_REJECTION_", "WEEKLY_GUIDE_REAL_USE_PASS",
-                      '$receipt.mock_calls -ne 4', '$receipt.deleted_mock_receipts -ne 4'):
+                      '$receipt.mock_calls -ne 4', '$receipt.deleted_mock_receipts -ne 5', '$receipt.contact_rejections -ne 1'):
             self.assertIn(guard, controller)
 
 
