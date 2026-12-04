@@ -2,7 +2,7 @@ from django.db import transaction
 from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import TruncDate
 from django.shortcuts import get_object_or_404
-from rest_framework import serializers
+from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -11,33 +11,14 @@ from rest_framework.views import APIView
 from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff
 from apps.core.services.tenant_access import get_active_membership_role
 from apps.domains.homework_results.models import Homework, WeeklyOmrDay, WeeklyOmrResponse
+from apps.domains.homework_results.serializers.weekly_omr import (
+    WeeklyOmrAnswerInput, WeeklyOmrDayInput, WeeklyOmrGrade, WeeklyOmrPhotoGrade,
+    WeeklyOmrStaffState, WeeklyOmrStudentDay,
+)
 from apps.domains.homework_results.services.weekly_omr import assignments, due_date, latest_responses, public_day, require_weekly_omr, result
 from apps.support.homework.review_lock import lock_homework_review_target
 from apps.support.homework_results.weekly_omr_dependencies import submitted_photo
 from apps.support.submissions.dependencies import homework_submission_is_teacher_reviewed, homework_submission_media_lock_keys, request_student
-
-
-class DayConfig(serializers.Serializer):
-    week = serializers.IntegerField(min_value=1, max_value=52)
-    day = serializers.IntegerField(min_value=1, max_value=7)
-    first_number = serializers.IntegerField(min_value=1, max_value=9900)
-    answer_key = serializers.RegexField(r"\A[1-5]{1,100}\Z", trim_whitespace=False)
-    threshold = serializers.IntegerField(min_value=0, max_value=100)
-    online = serializers.BooleanField()
-    revision = serializers.CharField(required=True, allow_null=True)
-
-
-class AnswerInput(serializers.Serializer):
-    enrollment_id = serializers.IntegerField(min_value=1)
-    revision = serializers.CharField()
-    choices = serializers.RegexField(r"\A[1-5]{1,100}\Z", required=False, trim_whitespace=False)
-    photo_id = serializers.IntegerField(min_value=1, required=False)
-    previous_revision = serializers.CharField(required=False)
-
-    def validate(self, data):
-        if ("choices" in data) == ("photo_id" in data):
-            raise ValidationError("직접 입력한 답이나 제출할 사진 하나를 선택해 주세요.")
-        return data
 
 
 def staff_homework(request, homework_id, *, lock=False):
@@ -79,15 +60,17 @@ def conflict(message):
 class StaffWeeklyOmr(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
 
+    @extend_schema(responses=WeeklyOmrStaffState)
     def get(self, request, homework_id):
         require_weekly_omr(request)
         return Response(staff_state(request.tenant, staff_homework(request, homework_id)))
 
+    @extend_schema(request=WeeklyOmrDayInput, responses=WeeklyOmrStaffState)
     @transaction.atomic
     def put(self, request, homework_id):
         require_weekly_omr(request)
         homework = staff_homework(request, homework_id, lock=True)
-        data = DayConfig(data=request.data)
+        data = WeeklyOmrDayInput(data=request.data)
         data.is_valid(raise_exception=True)
         values = dict(data.validated_data)
         revision = values.pop("revision")
@@ -101,17 +84,18 @@ class StaffWeeklyOmr(APIView):
         WeeklyOmrDay.objects.update_or_create(homework=homework, defaults=values)
         return Response(staff_state(request.tenant, homework))
 
+    @extend_schema(request=WeeklyOmrPhotoGrade, responses=WeeklyOmrStaffState)
     @transaction.atomic
     def patch(self, request, homework_id):
         require_weekly_omr(request)
         homework = staff_homework(request, homework_id, lock=True)
         day = get_object_or_404(WeeklyOmrDay, homework=homework)
-        payload = AnswerInput(data=request.data)
+        payload = WeeklyOmrPhotoGrade(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
         assignment = get_object_or_404(assignments(request.tenant), homework=homework, enrollment_id=data["enrollment_id"])
         entry = get_object_or_404(latest_responses().select_for_update(), day=day, enrollment_id=assignment.enrollment_id, via_photo=True)
-        if data["revision"] != entry.updated_at.isoformat() or request.data.get("day_revision") != day.updated_at.isoformat():
+        if data["revision"] != entry.updated_at.isoformat() or data["day_revision"] != day.updated_at.isoformat():
             return conflict("답안이나 정답이 변경되었습니다. 새로고침 후 다시 확인해 주세요.")
         if len(data.get("choices", "")) != len(day.answer_key):
             raise ValidationError({"choices": "사진에서 확인한 모든 문항의 선택지를 입력해 주세요."})
@@ -133,6 +117,7 @@ class StudentWeeklyOmrBase(APIView):
 
 
 class StudentWeeklyOmrDays(StudentWeeklyOmrBase):
+    @extend_schema(responses=WeeklyOmrStudentDay(many=True))
     def get(self, request):
         student = self._student(request)
         rows = list(assignments(request.tenant).filter(
@@ -176,12 +161,13 @@ class StudentWeeklyOmrDays(StudentWeeklyOmrBase):
 
 
 class StudentWeeklyOmrSubmit(StudentWeeklyOmrBase):
+    @extend_schema(request=WeeklyOmrAnswerInput, responses={200: WeeklyOmrGrade, 201: WeeklyOmrGrade})
     @transaction.atomic
     def post(self, request, homework_id):
         student = self._student(request)
         if get_active_membership_role(request.user, request.tenant) != "student":
             raise PermissionDenied("학생 본인만 제출할 수 있습니다.")
-        payload = AnswerInput(data=request.data)
+        payload = WeeklyOmrAnswerInput(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
         enrollment_id = data["enrollment_id"]

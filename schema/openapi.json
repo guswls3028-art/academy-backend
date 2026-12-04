@@ -13379,6 +13379,28 @@
         },
         "type": "object"
       },
+      "PatchedWeeklyOmrPhotoGradeRequest": {
+        "properties": {
+          "choices": {
+            "minLength": 1,
+            "pattern": "^[1-5]{1,100}$",
+            "type": "string"
+          },
+          "day_revision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "enrollment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "revision": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PayTypeEnum": {
         "description": "* `HOURLY` - 시급\n* `MONTHLY` - 월급",
         "enum": [
@@ -26702,6 +26724,350 @@
         ],
         "type": "string"
       },
+      "WeeklyOmrAnswerInputRequest": {
+        "properties": {
+          "choices": {
+            "minLength": 1,
+            "pattern": "^[1-5]{1,100}$",
+            "type": "string"
+          },
+          "enrollment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "photo_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "previous_revision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "revision": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrDayInputRequest": {
+        "properties": {
+          "answer_key": {
+            "minLength": 1,
+            "pattern": "^[1-5]{1,100}$",
+            "type": "string"
+          },
+          "day": {
+            "maximum": 7,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "first_number": {
+            "maximum": 9900,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "revision": {
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "threshold": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "week": {
+            "maximum": 52,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer_key",
+          "day",
+          "first_number",
+          "online",
+          "revision",
+          "threshold",
+          "week"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrGrade": {
+        "properties": {
+          "achieved": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "choices": {
+            "type": "string"
+          },
+          "correct": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "first_submitted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "late": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/WeeklyOmrGradeModeEnum"
+          },
+          "photo_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "revision": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "achieved",
+          "attempt",
+          "choices",
+          "correct",
+          "first_submitted_at",
+          "late",
+          "mode",
+          "photo_id",
+          "revision",
+          "submitted_at"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrGradeModeEnum": {
+        "description": "* `manual` - manual\n* `photo` - photo",
+        "enum": [
+          "manual",
+          "photo"
+        ],
+        "type": "string"
+      },
+      "WeeklyOmrRosterRow": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "response": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WeeklyOmrGrade"
+              }
+            ],
+            "nullable": true
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "response",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrStaffDay": {
+        "properties": {
+          "answer_key": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "day": {
+            "type": "integer"
+          },
+          "due_date": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "first_number": {
+            "type": "integer"
+          },
+          "homework_id": {
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "past_due": {
+            "type": "boolean"
+          },
+          "revision": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "threshold": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "week": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer_key",
+          "count",
+          "day",
+          "due_date",
+          "first_number",
+          "homework_id",
+          "online",
+          "past_due",
+          "revision",
+          "threshold",
+          "title",
+          "week"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrStaffState": {
+        "properties": {
+          "day": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WeeklyOmrStaffDay"
+              }
+            ],
+            "nullable": true
+          },
+          "distribution": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/WeeklyOmrRosterRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "day",
+          "distribution",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrStudentDay": {
+        "properties": {
+          "class_assigned": {
+            "type": "integer"
+          },
+          "class_late": {
+            "type": "integer"
+          },
+          "class_submitted": {
+            "type": "integer"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "day": {
+            "type": "integer"
+          },
+          "due_date": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "first_number": {
+            "type": "integer"
+          },
+          "homework_id": {
+            "type": "integer"
+          },
+          "lecture": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "past_due": {
+            "type": "boolean"
+          },
+          "response": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WeeklyOmrGrade"
+              }
+            ],
+            "nullable": true
+          },
+          "revision": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "integer"
+          },
+          "teacher_locked": {
+            "type": "boolean"
+          },
+          "threshold": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "week": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "class_assigned",
+          "class_late",
+          "class_submitted",
+          "count",
+          "day",
+          "due_date",
+          "enrollment_id",
+          "first_number",
+          "homework_id",
+          "lecture",
+          "online",
+          "past_due",
+          "response",
+          "revision",
+          "session_id",
+          "teacher_locked",
+          "threshold",
+          "title",
+          "week"
+        ],
+        "type": "object"
+      },
       "WorkMonthLock": {
         "properties": {
           "created_at": {
@@ -39844,6 +40210,37 @@
         ]
       }
     },
+    "/api/v1/homeworks/weekly-omr/mine/": {
+      "get": {
+        "operationId": "homeworks_weekly_omr_mine_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WeeklyOmrStudentDay"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      }
+    },
     "/api/v1/homeworks/{homework_id}/save-as-template/": {
       "post": {
         "operationId": "homeworks_save_as_template_create",
@@ -39860,6 +40257,223 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      }
+    },
+    "/api/v1/homeworks/{homework_id}/weekly-omr/": {
+      "get": {
+        "operationId": "homeworks_weekly_omr_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeeklyOmrStaffState"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      },
+      "patch": {
+        "operationId": "homeworks_weekly_omr_partial_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedWeeklyOmrPhotoGradeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedWeeklyOmrPhotoGradeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedWeeklyOmrPhotoGradeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeeklyOmrStaffState"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      },
+      "put": {
+        "operationId": "homeworks_weekly_omr_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WeeklyOmrDayInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/WeeklyOmrDayInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/WeeklyOmrDayInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeeklyOmrStaffState"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      }
+    },
+    "/api/v1/homeworks/{homework_id}/weekly-omr/submit/": {
+      "post": {
+        "operationId": "homeworks_weekly_omr_submit_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WeeklyOmrAnswerInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/WeeklyOmrAnswerInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/WeeklyOmrAnswerInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeeklyOmrGrade"
+                }
+              }
+            },
+            "description": ""
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeeklyOmrGrade"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
