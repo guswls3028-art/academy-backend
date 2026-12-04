@@ -21,9 +21,11 @@ ROLES = {"task": "academy-jsw-review-task", "execution": "academy-jsw-review-exe
 VISIBILITY = {"ai": 1800, "tools": 1800, "messaging": 900, "video-delete-r2": 1800}
 TAGS = {"Project": "academy", "Environment": "development", "Tenant": "jeongseongwon-lab", "ManagedBy": "academy-jsw-review"}
 PARAMETERS = [f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/academy/jsw-review/{name}"
-              for name in ("db", "r2", "origin", "tunnel", "app")]
+              for name in ("db", "db-client", "r2", "origin", "tunnel", "app")]
 QUEUES = [f"arn:aws:sqs:{REGION}:{ACCOUNT}:{PREFIX}{name}" for name in VISIBILITY]
 ECR = f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/academy-api"
+IMAGE_REPOS = [ECR, *(ECR.replace("repository/academy-api", "repository/academy-jsw-review-"+name)
+                     for name in ("pgbouncer", "cloudflared"))]
 LOG_STREAM = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/academy/jsw-review:log-stream:*"
 VERSION = "2012-10-17"
 LOCK = Path(__file__).resolve().parents[1] / "deployment_lock.py"
@@ -45,7 +47,7 @@ def role_specs():
     execution = {"Version": VERSION, "Statement": [
         statement(["ssm:GetParameters"], PARAMETERS),
         statement(["ecr:GetAuthorizationToken"], "*"),
-        statement(["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], ECR),
+        statement(["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], IMAGE_REPOS),
         statement(["logs:CreateLogStream", "logs:PutLogEvents"], LOG_STREAM),
     ]}
     return {"trust": trust, "task": task, "execution": execution}
@@ -64,7 +66,7 @@ def simulate_roles(iam):
         ("execution", ["ssm:GetParameters"], [outside_parameter], "implicitDeny"),
         ("execution", ["ssm:GetParameterHistory", "ssm:GetParametersByPath"], PARAMETERS, "implicitDeny"),
         ("execution", ["sqs:SendMessage"], QUEUES, "implicitDeny"),
-        ("execution", ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], [ECR], "allowed"),
+        ("execution", ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], IMAGE_REPOS, "allowed"),
         ("execution", ["logs:PutLogEvents"], [LOG_STREAM.replace("*", "api/qa")], "allowed"),
         ("execution", ["iam:PassRole", "ssm:SendCommand", "kms:Decrypt"], ["*"], "implicitDeny"),
     ]

@@ -16,7 +16,7 @@ python -B -m unittest scripts.v1.jsw_review.test_identity -v
 | 주체 | 실행 시점 | 허용 범위 |
 | --- | --- | --- |
 | `academy-jsw-review-task` | Django API에서 AWS SDK 사용 | 전용 큐 네 개에서 `GetQueueUrl`, `GetQueueAttributes`, `SendMessage` |
-| `academy-jsw-review-execution` | ECS가 태스크 시작 | `/academy/jsw-review/{db,r2,origin,tunnel,app}` 다섯 파라미터의 `ssm:GetParameters`, `academy-api` ECR pull, 전용 로그 그룹 `/academy/jsw-review`의 stream 생성·쓰기 |
+| `academy-jsw-review-execution` | ECS가 태스크 시작 | `/academy/jsw-review/{db,db-client,r2,origin,tunnel,app}` 여섯 파라미터의 `ssm:GetParameters`, API·전용 PgBouncer·전용 cloudflared ECR pull, 전용 로그 그룹 `/academy/jsw-review`의 stream 생성·쓰기 |
 
 두 역할의 신뢰 주체는 `ecs-tasks.amazonaws.com`이고 소스 계정과 서울 ECS ARN을 고정한다. AWS가 클러스터별 신뢰 조건을 지원하지 않아 배포자 쪽 `iam:PassRole`을 이 두 역할과 `iam:PassedToService=ecs-tasks.amazonaws.com`에 제한해야 한다. 실행 역할에서 ECR 로그인만 전체 리소스를 요구한다. SSM은 표준 AWS 관리 키를 전제한다. 고객 관리 키를 사용하는 경우 별도 정확한 KMS 키와 SSM 경유 조건을 검토한다. ECS가 각 컨테이너의 `secrets`에 지정된 값만 주입하도록 구성하고, DB 프록시 자격과 터널 자격은 해당 컨테이너에만 배정한다. 하나의 SSM JSON에 섞인 여러 자격을 다른 권한의 컨테이너에 통째로 주입하지 않는다. 애플리케이션 태스크 역할로 SSM에서 비밀을 읽는 권한은 부여하지 않는다. [AWS ECS 태스크 역할](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html), [태스크 실행 역할과 SSM 주입](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html)
 
