@@ -1,5 +1,13 @@
 # Academy signed video CDN
 
+The separate Jeongseongwon review deployment uses `wrangler.jeongseongwon-review.toml`.
+Its only route is `dev.정성원영어.com/media/*`. Configure its own
+`CDN_HLS_SIGNING_SECRET` from the dedicated API environment and bind its private
+`academy-development-jsw-review` bucket. The wrapper verifies the hostname
+and tenant 12 before invoking the shared signature and range implementation.
+It resolves signed playlist children under the same video. Verify a playlist,
+its variant and a ranged segment through the development hostname after rollout.
+
 ## Current ownership
 
 `academy-cdn-video` serves `cdn.hakwonplus.com/tenants/*` from the private
