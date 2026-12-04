@@ -17153,6 +17153,24 @@
         ],
         "type": "object"
       },
+      "ReviewBenchmark": {
+        "properties": {
+          "count": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "rate": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "count",
+          "rate"
+        ],
+        "type": "object"
+      },
       "ReviewChatContact": {
         "properties": {
           "member_id": {
@@ -17368,6 +17386,134 @@
         ],
         "type": "object"
       },
+      "ReviewExamReport": {
+        "properties": {
+          "exam": {
+            "type": "string"
+          },
+          "lecture": {
+            "type": "string"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewItem"
+            },
+            "type": "array"
+          },
+          "school": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewExamReportStatusEnum"
+          },
+          "student_name": {
+            "type": "string"
+          },
+          "trends": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTrend"
+            },
+            "type": "array"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTypeTotals"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "ReviewExamReportStatusEnum": {
+        "description": "* `ready` - ready\n* `unconfigured` - unconfigured\n* `unpublished` - unpublished\n* `ungraded` - ungraded\n* `ambiguous_session` - ambiguous_session",
+        "enum": [
+          "ready",
+          "unconfigured",
+          "unpublished",
+          "ungraded",
+          "ambiguous_session"
+        ],
+        "type": "string"
+      },
+      "ReviewItem": {
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/ReviewBenchmark"
+          },
+          "correct": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "points": {
+            "format": "double",
+            "type": "number"
+          },
+          "school": {
+            "$ref": "#/components/schemas/ReviewBenchmark"
+          }
+        },
+        "required": [
+          "class",
+          "correct",
+          "label",
+          "number",
+          "points",
+          "school"
+        ],
+        "type": "object"
+      },
+      "ReviewQuestionSetting": {
+        "properties": {
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "label": {
+            "maxLength": 80,
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "points": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "number",
+          "points"
+        ],
+        "type": "object"
+      },
+      "ReviewQuestionTypeRequest": {
+        "properties": {
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "label": {
+            "maxLength": 80,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
       "ReviewReport": {
         "properties": {
           "duration": {
@@ -17401,6 +17547,51 @@
           "students",
           "threshold_ms",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ReviewSettingsInputRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewQuestionTypeRequest"
+            },
+            "type": "array"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "questions",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReviewSettingsOutput": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewQuestionSetting"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "questions",
+          "version"
         ],
         "type": "object"
       },
@@ -17521,6 +17712,75 @@
           "student_id",
           "student_name",
           "used_ms"
+        ],
+        "type": "object"
+      },
+      "ReviewTrend": {
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/ReviewBenchmark"
+          },
+          "exam_id": {
+            "type": "integer"
+          },
+          "max_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "rate": {
+            "format": "double",
+            "type": "number"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "school": {
+            "$ref": "#/components/schemas/ReviewBenchmark"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "class",
+          "exam_id",
+          "max_score",
+          "rate",
+          "round",
+          "school",
+          "score",
+          "title"
+        ],
+        "type": "object"
+      },
+      "ReviewTypeTotals": {
+        "properties": {
+          "attempted": {
+            "type": "integer"
+          },
+          "correct": {
+            "type": "integer"
+          },
+          "cumulative_attempted": {
+            "type": "integer"
+          },
+          "cumulative_correct": {
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempted",
+          "correct",
+          "cumulative_attempted",
+          "cumulative_correct",
+          "label"
         ],
         "type": "object"
       },
@@ -54434,6 +54694,146 @@
         ]
       }
     },
+    "/api/v1/results/admin/exams/{exam_id}/review-report/settings/": {
+      "get": {
+        "operationId": "results_admin_exams_review_report_settings_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewSettingsOutput"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_exams_review_report_settings_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSettingsInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSettingsInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSettingsInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewSettingsOutput"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/review-report/{enrollment_id}/": {
+      "get": {
+        "operationId": "results_admin_exams_review_report_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewExamReport"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/admin/exams/{exam_id}/summary/": {
       "get": {
         "description": "LEGACY COMPAT\nGET /results/admin/exams/<exam_id>/summary/\n\n✅ 계약 유지(프론트 안정성):\n- participant_count, avg/min/max, pass_count/fail_count/pass_rate, clinic_count\n\n✅ 정합성 강화:\n- Result 중복 enrollment 방어: 최신 Result만 집계\n- clinic_count 기준 통일: ClinicLink(is_auto=True) enrollment distinct\n- Session↔Exam 매핑 단일화(utils.session_exam)",
@@ -56022,6 +56422,44 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/me/exams/{exam_id}/review-report/": {
+      "get": {
+        "operationId": "results_me_exams_review_report_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewExamReport"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

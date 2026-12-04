@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from apps.domains.results.views.homework_inspection_view import HomeworkInspectionView, HomeworkInspectionWorkbookView
 
 from apps.domains.results.views.student_exam_result_view import MyExamResultView
+from apps.domains.results.views.review_exam_report import MyReviewExamReportView, ReviewExamSettingsView, StaffReviewExamReportView
 from apps.domains.results.views.student_exam_attempts_view import MyExamAttemptsView
 
 from apps.domains.results.views.admin_exam_analysis_insights_view import AdminExamAnalysisInsightsView
@@ -93,6 +94,9 @@ urlpatterns = [
     path("me/exams/<int:exam_id>/attempts/", MyExamAttemptsView.as_view(), name="my-exam-attempts"),
     path("admin/exams/<int:exam_id>/summary/", AdminExamSummaryView.as_view(), name="admin-exam-summary"),
     path("admin/exams/<int:exam_id>/results/", AdminExamResultsView.as_view(), name="admin-exam-results"),
+    path("admin/exams/<int:exam_id>/review-report/settings/", ReviewExamSettingsView.as_view()),
+    path("admin/exams/<int:exam_id>/review-report/<int:enrollment_id>/", StaffReviewExamReportView.as_view()),
+    path("me/exams/<int:exam_id>/review-report/", MyReviewExamReportView.as_view()),
     path(
         "admin/exams/<int:exam_id>/result-import/template/",
         AdminExamResultExcelTemplateView.as_view(),
