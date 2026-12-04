@@ -2,6 +2,7 @@ from datetime import date
 from unittest.mock import patch
 
 from django.apps import apps
+from django.core.management import call_command
 from django.db import transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -165,8 +166,6 @@ class WeeklyGuideTests(TestCase):
         self.assertFalse(apps.get_model("results", "WeeklyGuideDispatch").objects.exists())
 
     def test_two_reports_to_one_phone_retry_only_the_unqueued_child(self):
-        from apps.domains.messaging.scheduled import process_due_notifications
-
         ScheduledNotification = apps.get_model("messaging", "ScheduledNotification")
         first, second = (row.enrollment for row in self.roster[:2])
         second.student.parent_phone = first.student.parent_phone
@@ -193,7 +192,8 @@ class WeeklyGuideTests(TestCase):
         retry.assert_not_called()
         ScheduledNotification.objects.filter(pk=pending.pk).update(next_attempt_at=timezone.now())
         with patch("apps.domains.messaging.services.enqueue_alimtalk", return_value=True) as retry:
-            self.assertEqual(process_due_notifications()["sent"], 1)
+            call_command("process_scheduled_notifications")
+        retry.assert_called_once()
         self.assertEqual(retry.call_args.kwargs["occurrence_key"], calls[1]["occurrence_key"])
         self.assertEqual(ScheduledNotification.objects.filter(status="sent").count(), 2)
 
