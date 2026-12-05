@@ -40,6 +40,31 @@ def isolated_env():
 
 
 class ReviewStartupContractTests(SimpleTestCase):
+    def test_worker_settings_resolve_only_the_dedicated_resources(self):
+        env = {
+            **isolated_env(), "DJANGO_SETTINGS_MODULE": MODULE + "_worker", "DB_PORT": "6432",
+            "DB_SSL_MODE": "verify-full", "PGSSLROOTCERT": "/review-client-tls/root.crt",
+            "CDN_HLS_BASE_URL": review.ORIGIN + "/media", "VIDEO_BATCH_JOB_QUEUE": "",
+            "VIDEO_BATCH_JOB_DEFINITION": "", "WORKER_TYPE": "TOOLS",
+        }
+        code = """
+import django
+django.setup()
+from django.conf import settings as s
+assert s.AI_QUOTA_REQUIRED_TENANT_ID == 12 and s.AI_QUOTA_ENFORCEMENT_ENABLED
+assert s.AI_QUOTA_LIMITS['problem_studio_transcription'] == {'daily': 5, 'monthly': 30}
+assert s.AI_SQS_QUEUE_NAME_LITE.endswith('-jsw-review-ai') and s.TOOLS_SQS_QUEUE_NAME.endswith('-jsw-review-tools')
+assert 'apps.domains.fees' in s.INSTALLED_APPS and 'rest_framework' not in s.INSTALLED_APPS
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+        for key, bad in (("DB_HOST", "shared"), ("CDN_HLS_BASE_URL", "https://cdn.hakwonplus.com"),
+                         ("OPENAI_API_KEY", "unwanted"), ("TOOLS_SQS_QUEUE_NAME", "other")):
+            with self.subTest(key=key):
+                result = subprocess.run([sys.executable, "-B", "-c", "from django.conf import settings; print(settings.DEBUG)"],
+                                        env={**env, key: bad}, capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+
     def test_packaged_wsgi_and_deploy_checks_use_dedicated_settings(self):
         # A fresh interpreter exercises the WSGI entry before URL imports can cache base settings.
         code = """

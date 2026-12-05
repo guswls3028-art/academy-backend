@@ -10,6 +10,8 @@
 - 알 수 없는 kind: skip
 """
 
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -76,6 +78,27 @@ class QuotaEnabledTest(TestCase):
 
     def tearDown(self):
         clear_current_tenant()
+
+    @override_settings(AI_QUOTA_ENFORCEMENT_ENABLED=True, AI_USAGE_TRACKING_ENABLED=True)
+    def test_dedicated_budget_and_failed_reservations(self):
+        kind = "problem_studio_transcription"
+        with self.settings(AI_QUOTA_REQUIRED_TENANT_ID=self.tenant.pk, AI_QUOTA_LIMITS={kind: {"daily": 1, "monthly": 2}}):
+            consume_ai_quota(kind)
+            with self.assertRaises(AIQuotaExceeded):
+                consume_ai_quota(kind)
+            self.assertEqual(get_current_usage(kind), {
+                "daily_used": 1, "monthly_used": 1, "daily_limit": 1, "monthly_limit": 2,
+            })
+            with patch.object(AIUsageModel.objects, "select_for_update", side_effect=RuntimeError("unavailable")):
+                with self.assertRaisesMessage(RuntimeError, "unavailable"):
+                    consume_ai_quota(kind)
+            clear_current_tenant()
+            with self.assertRaisesMessage(RuntimeError, "tenant context"):
+                consume_ai_quota(kind)
+            set_current_tenant(self.tenant)
+            with self.settings(AI_QUOTA_REQUIRED_TENANT_ID=self.tenant.pk + 1):
+                with self.assertRaisesMessage(RuntimeError, "tenant context"):
+                    consume_ai_quota(kind)
 
     @override_settings(AI_QUOTA_ENFORCEMENT_ENABLED=True)
     def test_count_increments_on_success(self):

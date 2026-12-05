@@ -182,7 +182,12 @@ CDN_HLS_BASE_URL = os.getenv("CDN_HLS_BASE_URL", "https://pub-54ae4dcb984d4491b0
 CDN_HLS_SIGNING_SECRET = os.getenv("CDN_HLS_SIGNING_SECRET", "")
 CDN_HLS_SIGNING_KEY_ID = os.getenv("CDN_HLS_SIGNING_KEY_ID", "v1")
 if os.getenv("ACADEMY_RUNTIME_ENV", "").strip().lower() == "development":
-    if CDN_HLS_BASE_URL.rstrip("/") != "https://cdn.hakwonplus.com":
+    protected_cdn = "https://cdn.hakwonplus.com"
+    if os.getenv("DJANGO_SETTINGS_MODULE") == "apps.api.config.settings.jeongseongwon_review_worker":
+        from .jeongseongwon_review_env import ORIGIN
+
+        protected_cdn = ORIGIN + "/media"
+    if CDN_HLS_BASE_URL.rstrip("/") != protected_cdn:
         raise ImproperlyConfigured(
             "Development worker video playback must use the canonical protected CDN URL."
         )
