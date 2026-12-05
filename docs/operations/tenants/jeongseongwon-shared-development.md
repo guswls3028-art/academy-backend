@@ -18,14 +18,23 @@ ECS 실행 역할이 컨테이너별로 전용 설정을 전달한다. API에는
 4. `deploy.py promote --run <후보 실행> --rehearsal <태스크 ARN>`은 앞 단계의 정상 태스크 정의만 ECS 서비스에 반영한다. 서비스는 기존 정상 용량을 유지한 채 새 태스크를 시작하며 롤아웃 실패 시 ECS가 되돌린다. 서비스 태스크의 이미지와 원점 응답을 검증한 후 독립 검수 태스크를 종료한다.
 5. 전용 Pages 번들, Worker 지문, 비밀 바인딩 이름 및 검수 라우트를 확인하고, 동일 정적 번들의 PC·390px 검수를 거쳐 dev 도메인을 연결한다. 배포 후 TLS, 공개 버전, 재로그인·OMR·실모·대화·파일의 실제 결과와 임시 QA 잔여를 확인한다. 장애 복구는 검증된 직전 전용 태스크 정의와 Pages 배포를 사용한다. 검수 사이트를 닫아야 할 때는 정성원 dev DNS 또는 연결만 중단하고 전용 DB·파일을 보존한다.
 
-### 2026-12-05 배포 및 실사용 확인
+### 2026-12-05 영상·수납·알림·문서 배포 확인
 
-[정성원영어 개발 로그인](https://dev.xn--oj4bo6fugp3an0c.com/login/jeongseongwon-lab)은 전용 Pages 프런트 `cd7426c1a`, 전용 ECS 서비스는 백엔드 `88fb7dda8`을 사용한다. API digest는 `sha256:9a9c329fb126eae8955a215eeabcb80d40fb2b8ea3562696d80a4a8a2c70bc3a`다. 후보 이미지 다섯 개 및 전용 프록시·터널 이미지 두 개의 ECR 검사에서 High·Critical은 0건이었다. [백엔드 품질 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/47413517127) · [QA 이미지 영수증](https://github.com/guswls3028-art/academy-backend/actions/runs/47417623693)
+정성원 dev에 Pages `39f383ae4`와 백엔드 `8f5e9743`을 배포했다. 공식 이미지 후보 실행은 `47514657817`이며 ECS 태스크 정의는 API `academy-jsw-review:5`, 메시징 `academy-jsw-review-messaging:1`, AI `academy-jsw-review-ai:1`, Tools `academy-jsw-review-tools:1`이다. [정성원영어 개발 로그인](https://dev.xn--oj4bo6fugp3an0c.com/login/jeongseongwon-lab) · [백엔드 품질 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/47512046187) · [QA 이미지 영수증](https://github.com/guswls3028-art/academy-backend/actions/runs/47514657817)
+
+- 교사가 6초짜리 합성 MP4를 업로드했다. 전용 Batch 작업 정의 리비전 2와 인코더 이미지(digest 접두사 `sha256:bc2c5d2e`)로 HLS를 생성한 뒤, 학생이 390px 화면에서 강의 영상을 재생했다.
+- 12,300원 테스트 수납을 다시 요청하자 HTTP 409가 반환됐고, 수납 관리자가 같은 영수증을 확인했다. 알림톡은 전용 메시징 워커가 큐를 소비하고 공급자 모의 접수를 기록했다.
+- 교사가 합성 PDF 한 건을 제출하고 외부 AI 처리에 동의했다. 전용 AI 역할이 서울 리전에서 Bedrock의 `global.amazon.nova-2-lite-v1:0` 프로필을 호출했다. 이 프로필은 국외 리전에서도 추론할 수 있다. 실제 모델 호출 1회가 일·월 사용량에 각각 반영됐다. 새로고침 후에도 교사 원문과 AI 제안이 따로 유지됐고, 제안을 적용해 저장한 HWPX에서 교사의 수정 문장을 확인했다.
+- 불량 PDF가 거절된 뒤 같은 합성 PDF로 PPTX 한 장을 생성했다. 다시 내려받은 슬라이드에서 원본 덧셈 문제와 선택지 4·5를 확인했고, 학생의 교사 문서·PPT 결과 조회는 거절됐다. 문항 변환·제안·재작성 3건과 PPT 생성 1건 모두 결과 저장과 개별 SQS 수신 확인을 마쳤다. AI·Tools 서비스가 각각 정상 태스크 1개로 수렴한 뒤 이 문서 검수의 합성 자료·토큰·대기 작업 잔여 0을 확인했다. 작업별 증빙은 워크스페이스의 `_artifacts/jsw-shared-01a24041/documents-qa-jsw-ai-tools-1796473724231/delivery-verified.json`에 있다.
+
+### 2026-12-05 초기 배포 및 실사용 확인
+
+초기 배포에는 전용 Pages 프런트 `cd7426c1a`와 백엔드 `88fb7dda8`을 사용했다. 당시 API digest는 `sha256:9a9c329fb126eae8955a215eeabcb80d40fb2b8ea3562696d80a4a8a2c70bc3a`였다. 후보 이미지 다섯 개 및 전용 프록시·터널 이미지 두 개의 ECR 검사에서 High·Critical은 0건이었다. [백엔드 품질 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/47413517127) · [QA 이미지 영수증](https://github.com/guswls3028-art/academy-backend/actions/runs/47417623693)
 
 - 합성 교사 `review-teacher`와 학생 `review-student`가 같은 예시 강의에 접속한다. 비밀번호는 서울 리전 SSM SecureString `/academy/jsw-review/demo-accounts`에 있다. 로그인 불가 표본 학생 4명은 실모 반·학교 통계용이다.
 - 서비스가 기존 태스크를 교체하는 동안 원점 상태 확인 40회가 모두 성공했다. 검수용 단독 태스크 종료와 전용 서비스 1개 수렴 후 양 역할로 다시 로그인해 실모 결과와 학생 영상 재생을 확인했다.
 - 실제 도메인에서 학생의 30문항 직접 제출, 사진 제출, 교사 채점, 학생 재로그인 후 점수 조회를 검증했다. 실모 2회의 개인 분석표를 교사 PC와 학생 390px에서 열고 각 역할에서 A4 두 쪽으로 출력했다.
-- 출결 저장과 학생 조회, 반·개인 대화, 공지, 학생 질문과 교사 답변, 클리닉 신청과 승인 결과를 확인했다. 영상은 전용 R2에 둔 20초 합성 자막 수업을 사용한다. 학생 브라우저 재생, HLS 구간 요청과 수강 취소 후 신규 재생 거절을 검증했다. 외부 문자·실결제와 새 강의 영상의 Batch 인코딩은 이 개발 환경에서 실행하지 않는다.
+- 출결 저장과 학생 조회, 반·개인 대화, 공지, 학생 질문과 교사 답변, 클리닉 신청과 승인 결과를 확인했다. 당시 영상 검수에는 전용 R2에 둔 20초 합성 자막 수업을 사용했다. 학생 브라우저 재생, HLS 구간 요청과 수강 취소 후 신규 재생 거절을 검증했다. 이 초기 검수의 범위에서는 새 강의 영상의 Batch 인코딩, 외부 문자 발송과 실결제를 실행하지 않았다.
 
 ## 영상·AI·문서·알림 워커의 릴리스
 
