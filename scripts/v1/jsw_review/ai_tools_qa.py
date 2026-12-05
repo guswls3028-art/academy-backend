@@ -89,6 +89,7 @@ def run_readback(aws, artifact, args):
     config["containerDefinitions"] = [c for c in config["containerDefinitions"] if c["name"] != "connector"]
     api = next(c for c in config["containerDefinitions"] if c["name"] == "api")
     api.pop("healthCheck")
+    api["secrets"] = [s for s in api["secrets"] if s["name"] != "JSW_ORIGIN_TOKEN"]
     cache_env, parameter = private_cache(aws)
     if parameter != "/academy/jsw-review/redis-password":
         raise ValueError("Unexpected review cache credential scope.")
