@@ -53,6 +53,27 @@ def run_browser(aws, artifact, args):
                    check=True, env=env)
 
 
+def check_acknowledgements(aws, evidence):
+    logs = aws.client("logs")
+    start = int(evidence["scenario"].rsplit("-", 1)[1])
+    pending = {job_id: ("tools" if job_type == "ppt_generation" else "ai")
+               for job_id, job_type, _ in evidence["jobs"]}
+    deadline = time.monotonic() + 60
+    while pending:
+        for kind in set(pending.values()):
+            pages = logs.get_paginator("filter_log_events").paginate(
+                logGroupName=f"{LOG}/{kind}", startTime=start, filterPattern='"AI_JOB_SQS_ACK"')
+            for page in pages:
+                for event in page["events"]:
+                    ack = re.search(r"AI_JOB_SQS_ACK \| job_id=([\w-]+) \| queue=([\w-]+) \| message_id=([\w-]+)", event["message"])
+                    if ack and pending.get(ack[1]) == kind and ack[2] == "academy-v1-development-jsw-review-" + kind:
+                        del pending[ack[1]]
+        if pending:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Missing exact consumer acknowledgements for {sorted(pending)}.")
+            time.sleep(4)
+
+
 def run_readback(aws, artifact, args):
     evidence = json.loads(args.receipt.read_text(encoding="utf-8"))
     if not re.fullmatch(r"qa-jsw-ai-tools-[0-9]{13}", evidence["marker"]):
@@ -123,6 +144,7 @@ def run_readback(aws, artifact, args):
             if entry.get("exitCode") == 0 and record and (args.action != "cleanup" or cleanup):
                 print("Verified", json.dumps(record, sort_keys=True), flush=True)
                 if args.action == "inspect":
+                    check_acknowledgements(aws, record)
                     evidence_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
                 else:
                     print("Exact synthetic DB, R2, Redis and refresh-token cleanup verified.", flush=True)
