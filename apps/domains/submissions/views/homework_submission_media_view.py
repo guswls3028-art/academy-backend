@@ -30,6 +30,7 @@ from apps.support.submissions.dependencies import (
     request_student,
     student_owns_enrollment,
     target_enrollment_assignment_exists,
+    weekly_omr_photo_submitted,
 )
 
 
@@ -278,6 +279,8 @@ class HomeworkSubmissionMediaDetailView(APIView):
             )
             if not media:
                 return Response(status=status.HTTP_404_NOT_FOUND)
+            if media.removed_at is None and weekly_omr_photo_submitted(tenant, media):
+                return Response({"detail": "OMR 제출본으로 확정한 사진입니다."}, status=status.HTTP_409_CONFLICT)
             if media.removed_at is None:
                 now = timezone.now()
                 media.status = SubmissionMedia.Status.REMOVED

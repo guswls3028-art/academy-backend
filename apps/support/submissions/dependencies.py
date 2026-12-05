@@ -78,6 +78,17 @@ def homework_submission_revisions(
             for media in parent.uploaded_media_files
         )
 
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    if weekly_omr_enabled(tenant):
+        from apps.domains.homework_results.models import WeeklyOmrResponse
+
+        responses = WeeklyOmrResponse.objects.filter(
+            day__homework_id__in=tenant_homework_ids, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
+        ).values_list("enrollment_id", "day__homework_id", "pk")
+        for enrollment_id, homework_id, response_id in responses:
+            evidence.setdefault((enrollment_id, homework_id), []).append(("weekly_omr", response_id))
+
     return {
         key: hashlib.sha256(
             json.dumps(sorted(parts), separators=(",", ":")).encode("utf-8")
@@ -788,6 +799,12 @@ def homework_submission_media_lock_keys(*, tenant, enrollment_ids, homework_ids)
         key for key in latest_scores.keys() | manual_completed
         if _homework_review_source(latest_scores.get(key), key in manual_completed)
     }
+
+
+def weekly_omr_photo_submitted(tenant, media):
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    return weekly_omr_enabled(tenant) and media.weeklyomrresponse_set.exists()
 
 
 def homework_submission_is_teacher_reviewed(

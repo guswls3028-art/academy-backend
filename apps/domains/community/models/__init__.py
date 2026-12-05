@@ -17,6 +17,7 @@ from .like import PostLike, PostReplyLike
 from .report import CommunityReport
 from .user_block import CommunityUserBlock
 from .notification import CommunityNotification
+from .review_chat import ReviewChatMessage, ReviewChatRead, ReviewChatRoom
 
 __all__ = [
     "ScopeNode",
@@ -31,6 +32,9 @@ __all__ = [
     "CommunityReport",
     "CommunityUserBlock",
     "CommunityNotification",
+    "ReviewChatRoom",
+    "ReviewChatMessage",
+    "ReviewChatRead",
     "POST_TYPE_CHOICES",
     "SUPPORT_KIND_CHOICES",
     "platform_support_q",

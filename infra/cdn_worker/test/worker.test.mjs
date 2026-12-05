@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import jswReview from "../src/jeongseongwon-review.mjs";
 
 const source = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
 const { default: worker } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
@@ -21,6 +22,33 @@ function signed(path, { key = secret, exp = expiry(), uid = "42", kid = "v1" } =
   url.search = new URLSearchParams({ exp: String(exp), sig, kid, uid }).toString();
   return url;
 }
+
+test("review mount reads a signed playlist and ranged child from the dedicated tenant", async () => {
+  const origin = "https://dev.xn--oj4bo6fugp3an0c.com";
+  const root = "tenants/12/video/hls/19/";
+  const env = environment({ [root + "master.m3u8"]: "#EXTM3U\nv1/index.m3u8\n",
+    [root + "v1/index.m3u8"]: "#EXTM3U\nseg.ts\n", [root + "v1/seg.ts"]: "0123456789" });
+  const start = signed("/" + root + "master.m3u8");
+  const masterUrl = origin + "/media" + start.pathname + start.search;
+  const master = await jswReview.fetch(new Request(masterUrl), env, {});
+  assert.equal(master.status, 200);
+  const variantUrl = new URL((await master.text()).split("\n")[1], masterUrl);
+  assert.equal(variantUrl.pathname, "/media/" + root + "v1/index.m3u8");
+  const variant = await jswReview.fetch(new Request(variantUrl), env, {});
+  const segmentUrl = new URL((await variant.text()).split("\n")[1], variantUrl);
+  const segment = await jswReview.fetch(new Request(segmentUrl, { headers: { Range: "bytes=2-5" } }), env, {});
+  assert.equal(segment.status, 206);
+  assert.equal(await segment.text(), "2345");
+  const head = await jswReview.fetch(new Request(segmentUrl, { method: "HEAD" }), env, {});
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  const reads = env.calls.length;
+  for (const invalid of [masterUrl.replace("/12/", "/13/"), masterUrl.replace(origin, "https://other.invalid")]) {
+    assert.equal((await jswReview.fetch(new Request(invalid), env, {})).status, 404);
+  }
+  assert.equal((await jswReview.fetch(new Request(masterUrl.split("?")[0]), env, {})).status, 401);
+  assert.equal(env.calls.length, reads);
+});
 
 function environment(objects, key = secret) {
   const calls = [];

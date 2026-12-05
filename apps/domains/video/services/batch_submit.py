@@ -60,6 +60,8 @@ def submit_batch_job(video_job_id: str, duration_seconds: int | None = None) -> 
             queue_name=queue_name,
             job_definition=job_def_name,
             region=region,
+            **({"container_name": settings.VIDEO_BATCH_CONTAINER_NAME, "tags": settings.VIDEO_BATCH_SUBMIT_TAGS}
+               if getattr(settings, "VIDEO_BATCH_CONTAINER_NAME", None) else {}),
         )
         logger.info(
             "BATCH_SUBMIT | job_id=%s | aws_job_id=%s | queue=%s",

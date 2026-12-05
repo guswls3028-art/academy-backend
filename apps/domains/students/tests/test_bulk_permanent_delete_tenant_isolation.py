@@ -2132,6 +2132,107 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertFalse(stream_model.objects.filter(pk=stream.pk).exists())
         self.assertTrue(Video.objects.filter(pk=foreign.pk).exists())
 
+    def _booklet_day(self, tenant, lecture):
+        session = django_apps.get_model("lectures", "Session").objects.create(lecture=lecture, order=1)
+        homework = django_apps.get_model("homework_results", "Homework").objects.create(
+            tenant=tenant, session=session, title="QA weekly homework",
+        )
+        return django_apps.get_model("homework_results", "WeeklyOmrDay").objects.create(
+            homework=homework, week=1, day=1, first_number=1, answer_key="12", question_types=["A", "B"],
+        )
+
+    def _booklet_peer(self, tenant, lecture, label):
+        user = User.objects.create_user(username=f"qa-booklet-{label}", tenant=tenant)
+        student = Student.objects.create(tenant=tenant, user=user, ps_number=label, name=self.student_a.name)
+        return Enrollment.objects.create(tenant=tenant, student=student, lecture=lecture)
+
+    def _booklet_photo(self, day, enrollment):
+        submission = Submission.objects.create(
+            tenant=enrollment.tenant, user=enrollment.student.user, enrollment=enrollment,
+            target_type=Submission.TargetType.HOMEWORK, target_id=day.homework_id,
+            source=Submission.Source.HOMEWORK_IMAGE, status=Submission.Status.DONE,
+        )
+        return SubmissionMedia.objects.create(
+            tenant=enrollment.tenant, submission=submission, client_upload_id=uuid.uuid4(), upload_batch_id=uuid.uuid4(),
+            fingerprint="a" * 64, object_key=f"tenants/{enrollment.tenant_id}/ai/submissions/{submission.pk}/qa.jpg",
+            original_filename="qa.jpg", media_kind=SubmissionMedia.Kind.IMAGE, mime_type="image/jpeg",
+            size=8, position=0, status=SubmissionMedia.Status.UPLOADED,
+        )
+
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_ai")
+    def test_permanent_delete_removes_only_selected_booklet_attempts_and_owned_photo(self, delete_object):
+        responses = django_apps.get_model("homework_results", "WeeklyOmrResponse").objects
+        day = self._booklet_day(self.tenant_a, self.lecture_a)
+        foreign_lecture = Lecture.objects.create(tenant=self.tenant_b, name="QA foreign")
+        other_day = self._booklet_day(self.tenant_b, foreign_lecture)
+        photo = self._booklet_photo(day, self.enrollment_a)
+        responses.create(day=day, enrollment=self.enrollment_a, choices="11")
+        responses.create(day=day, enrollment=self.enrollment_a, attempt=2, via_photo=True, photo=photo,
+                         choices="12", confirmed_by=self.admin_a)
+        retained = []
+        for tenant, lecture, booklet, label in (
+            (self.tenant_a, self.lecture_a, day, "QA-SAME"), (self.tenant_b, foreign_lecture, other_day, "QA-OTHER"),
+        ):
+            peer = self._booklet_peer(tenant, lecture, label)
+            evidence = self._booklet_photo(booklet, peer)
+            author = self.admin_a if tenant == self.tenant_a else self.user_x
+            retained.append(responses.create(day=booklet, enrollment=peer, via_photo=True, photo=evidence,
+                                             choices="21", confirmed_by=author))
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self._call(self.tenant_a, self.admin_a, [self.student_a.pk])
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data["deleted"], 1)
+        self.assertFalse(responses.filter(enrollment_id=self.enrollment_a.pk).exists())
+        self.assertFalse(SubmissionMedia.objects.filter(pk=photo.pk).exists())
+        delete_object.assert_called_once()
+        self.assertEqual(delete_object.call_args.kwargs["key"], photo.object_key)
+        for row in retained:
+            self.assertTrue(responses.filter(pk=row.pk, choices="21", photo_id=row.photo_id, confirmed_by_id=row.confirmed_by_id).exists())
+            self.assertTrue(SubmissionMedia.objects.filter(pk=row.photo_id, object_key=row.photo.object_key).exists())
+        for booklet in (day, other_day):
+            booklet.refresh_from_db()
+            self.assertEqual((booklet.answer_key, booklet.question_types), ("12", ["A", "B"]))
+        self.assertTrue(User.objects.filter(pk=self.admin_a.pk).exists())
+
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_ai")
+    def test_mismatched_booklet_day_or_photo_blocks_deletion_before_storage(self, delete_object):
+        responses = django_apps.get_model("homework_results", "WeeklyOmrResponse").objects
+        day = self._booklet_day(self.tenant_a, self.lecture_a)
+        other_lecture = Lecture.objects.create(tenant=self.tenant_b, name="QA foreign")
+        foreign_day = self._booklet_day(self.tenant_b, other_lecture)
+        peer = self._booklet_peer(self.tenant_a, self.lecture_a, "QA-SAME")
+        foreign = self._booklet_peer(self.tenant_b, other_lecture, "QA-OTHER")
+        photo = self._booklet_photo(day, self.enrollment_a)
+        peer_photo, foreign_photo = self._booklet_photo(day, peer), self._booklet_photo(foreign_day, foreign)
+        own = responses.create(enrollment=self.enrollment_a, day=day, photo=photo, via_photo=True)
+        for enrollment, booklet, evidence, error in (
+            (self.enrollment_a, foreign_day, None, "cross_tenant_reference"),
+            (self.enrollment_a, day, foreign_photo, "cross_tenant_reference"),
+            (self.enrollment_a, day, peer_photo, "storage_cleanup_scope_mismatch"),
+            (peer, day, photo, "storage_cleanup_scope_mismatch"),
+            (foreign, foreign_day, photo, "storage_cleanup_scope_mismatch"),
+        ):
+            with self.subTest(enrollment=enrollment.pk, day=booklet.pk, photo=evidence and evidence.pk):
+                conflict = responses.create(enrollment=enrollment, day=booklet, photo=evidence, via_photo=bool(evidence), attempt=2)
+                with self.captureOnCommitCallbacks(execute=True), self.assertRaises(StudentLifecycleError) as caught:
+                    permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+                self.assertEqual(caught.exception.code, error)
+                self.assertTrue(responses.filter(pk=own.pk, photo=photo).exists())
+                self.assertTrue(responses.filter(pk=conflict.pk, photo=evidence).exists())
+                self.assertTrue(SubmissionMedia.objects.filter(pk=photo.pk).exists())
+                self.assertTrue(Student.objects.filter(pk=self.student_a.pk).exists())
+                self.assertFalse(SubmissionStorageCleanupIntent.objects.exists())
+                delete_object.assert_not_called()
+                conflict.delete()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self._call(self.tenant_a, self.admin_a, [self.student_a.pk])
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertFalse(responses.filter(pk=own.pk).exists())
+        self.assertEqual(delete_object.call_args.kwargs["key"], photo.object_key)
+        self.assertTrue(SubmissionMedia.objects.filter(pk=foreign_photo.pk).exists())
+        self.assertTrue(SubmissionMedia.objects.filter(pk=peer_photo.pk).exists())
+
     def test_permanent_delete_relation_contract_matches_model_graph(self):
         """신규 Student/Submission FK가 수동 삭제 그래프에서 누락되지 않게 한다."""
         student_relations = {

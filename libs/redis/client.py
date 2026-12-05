@@ -64,6 +64,8 @@ def get_redis_client():
             port=port,
             password=password,
             db=db,
+            **({"ssl": True, "ssl_cert_reqs": "required", "ssl_check_hostname": True}
+               if os.getenv("REDIS_TLS") == "true" else {}),
             decode_responses=True,
             socket_timeout=5,
             socket_connect_timeout=5,

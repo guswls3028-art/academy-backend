@@ -1,0 +1,218 @@
+from uuid import uuid4
+
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.db.models.deletion import RestrictedError
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
+
+from apps.api.config.settings.jeongseongwon_review_env import HOST, TENANT_CODE, TENANT_ID
+from apps.core.models import Tenant, TenantDomain, TenantMembership
+from apps.domains.community.models import ReviewChatMessage, ReviewChatRoom
+from apps.support.students.lifecycle import permanently_delete_students, soft_delete_student
+
+
+ROOT = "/api/v1/community/review-chat/"
+
+
+@override_settings(JSW_REVIEW_CHAT_ENABLED=True, BILLING_EXEMPT_TENANT_IDS={TENANT_ID})
+class ReviewChatTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.tenant = Tenant.objects.create(id=TENANT_ID, code=TENANT_CODE, name="QA", is_active=True)
+        cls.other = Tenant.objects.create(code="qa-chat-other", name="QA", is_active=True)
+        TenantDomain.objects.create(host=HOST, tenant=cls.tenant, is_primary=False)
+        TenantDomain.objects.create(host="qa-chat.example.test", tenant=cls.other, is_primary=False)
+        cls.owner = cls.person("owner", "01")
+        cls.teacher = cls.person("teacher", "02")
+        cls.assistant = cls.person("staff", "03")
+        cls.student = cls.person("student", "04")
+        cls.peer = cls.person("student", "05")
+        cls.third = cls.person("student", "06")
+        cls.parent = cls.person("parent", "07")
+        cls.foreign = cls.person("teacher", "08", cls.other)
+        cls.lecture = apps.get_model("lectures", "Lecture").objects.create(
+            tenant=cls.tenant, title="QA lecture", name="QA", subject="QA",
+        )
+        cls.section = apps.get_model("lectures", "Section").objects.create(
+            tenant=cls.tenant, lecture=cls.lecture, label="A", day_of_week=1, start_time="09:00",
+        )
+        enrollment = apps.get_model("enrollment", "Enrollment")
+        for member in (cls.student, cls.peer):
+            record = enrollment.objects.create(
+                tenant=cls.tenant, student=member.user.student_profile, lecture=cls.lecture,
+            )
+            if member == cls.student:
+                cls.enrolled = record
+                apps.get_model("lectures", "SectionAssignment").objects.create(
+                    tenant=cls.tenant, enrollment=record, class_section=cls.section,
+                )
+
+    @classmethod
+    def person(cls, role, number, tenant=None):
+        tenant = tenant or cls.tenant
+        user = get_user_model().objects.create_user(username="qa-chat-" + number, tenant=tenant, name="QA " + number)
+        if role == "student":
+            apps.get_model("students", "Student").objects.create(
+                tenant=tenant, user=user, name="QA student " + number, ps_number="QAC" + number, omr_code="000000" + number,
+            )
+        return TenantMembership.ensure_active(user=user, tenant=tenant, role=role)
+
+    def api(self, member, method, path, body=None, host=HOST):
+        client = APIClient()
+        client.force_authenticate(member.user)
+        return getattr(client, method)(ROOT + path, body or {}, format="json", secure=True, HTTP_HOST=host)
+
+    def rooms(self, me):
+        response = self.api(me, "get", "rooms/")
+        self.assertEqual(response.status_code, 200, response.content)
+        return {room["id"]: room for room in response.json()["rooms"]}
+
+    def open(self, me, *peers):
+        return self.api(me, "post", "direct/", {"member_ids": [p.pk for p in peers]})
+
+    def send(self, me, room, text="QA message", key=None):
+        return self.api(me, "post", f"rooms/{room}/messages/", {"client_id": str(key or uuid4()), "body": text})
+
+    def test_private_round_trip_unread_idempotency_and_staff_privacy(self):
+        response = self.open(self.student, self.teacher)
+        self.assertEqual(response.status_code, 200, response.content)
+        room = response.json()["rooms"][0]["id"]
+        token = uuid4()
+        first = self.send(self.student, room, key=token)
+        self.assertEqual(first.status_code, 201, first.content)
+        mid = first.json()["id"]
+        self.assertEqual(self.send(self.student, room, key=token).json()["id"], mid)
+        self.assertEqual(self.send(self.student, room, "changed", token).status_code, 409)
+        self.assertEqual(self.send(self.student, room, " ").status_code, 400)
+        self.assertEqual(ReviewChatMessage.objects.count(), 1)
+        self.assertTrue(self.rooms(self.student)[room]["last_message"]["mine"])
+        self.assertEqual(self.rooms(self.student)[room]["unread_count"], 0)
+        row = self.rooms(self.teacher)[room]
+        self.assertEqual(row["unread_count"], 1)
+        self.assertFalse(row["last_message"]["mine"])
+        for outsider in (self.owner, self.assistant, self.peer, self.foreign):
+            if outsider != self.foreign:
+                self.assertNotIn(room, self.rooms(outsider))
+            self.assertIn(self.api(outsider, "get", f"rooms/{room}/messages/").status_code, [403, 404])
+            self.assertIn(self.send(outsider, room).status_code, [403, 404])
+            self.assertIn(self.api(outsider, "post", f"rooms/{room}/read/", {"message_id": mid}).status_code, [403, 404])
+        self.assertEqual(self.api(self.teacher, "get", f"rooms/{room}/messages/").json()["messages"][0]["body"], "QA message")
+        self.assertEqual(self.rooms(self.teacher)[room]["unread_count"], 1)
+        self.assertEqual(self.api(self.teacher, "post", f"rooms/{room}/read/", {"message_id": mid}).json()["last_read_id"], mid)
+        self.assertEqual(self.rooms(self.teacher)[room]["unread_count"], 0)
+        reply = self.send(self.teacher, room, "QA reply")
+        self.assertEqual(reply.status_code, 201)
+        self.assertEqual(self.rooms(self.student)[room]["unread_count"], 1)
+        self.assertEqual(self.open(self.teacher, self.student).json()["rooms"][0]["id"], room)
+
+    def test_enrolled_lecture_section_staff_room_and_membership_revocation(self):
+        lecture, section = f"lecture-{self.lecture.pk}", f"section-{self.section.pk}"
+        self.assertEqual(set(self.rooms(self.student)), {lecture, section})
+        self.assertEqual(set(self.rooms(self.peer)), {lecture})
+        self.assertEqual(self.rooms(self.third), {})
+        self.assertEqual(ReviewChatRoom.objects.count(), 0)
+        self.assertEqual(self.send(self.student, section).status_code, 201)
+        self.assertEqual(self.send(self.peer, section).status_code, 404)
+        self.assertEqual(self.send(self.third, lecture).status_code, 404)
+        self.assertEqual(self.send(self.student, "staff").status_code, 404)
+        self.assertEqual(self.send(self.student, lecture).status_code, 201)
+        self.assertEqual(self.rooms(self.peer)[lecture]["unread_count"], 1)
+        self.assertEqual(self.send(self.assistant, "staff").status_code, 201)
+        self.assertEqual(self.rooms(self.teacher)["staff"]["unread_count"], 1)
+        team_dm = self.open(self.assistant, self.teacher).json()["rooms"][0]["id"]
+        self.assertNotIn(team_dm, self.rooms(self.owner))
+        self.enrolled.status = "INACTIVE"
+        self.enrolled.save(update_fields=["status"])
+        self.assertEqual(self.rooms(self.student), {})
+        self.assertEqual(self.api(self.student, "get", f"rooms/{section}/messages/").status_code, 404)
+        self.assertEqual(self.send(self.student, lecture).status_code, 404)
+        self.assistant.is_active = False
+        self.assistant.save(update_fields=["is_active"])
+        self.assertEqual(self.api(self.assistant, "get", "rooms/").status_code, 403)
+        self.assertNotIn(team_dm, self.rooms(self.teacher))
+
+    def test_contacts_bulk_creation_scope_and_runtime_boundary(self):
+        url = "contacts/"
+        rows = self.api(self.teacher, "get", url, {"audience": "student", "lecture_id": self.lecture.pk}).json()["contacts"]
+        self.assertEqual({r["member_id"] for r in rows}, {self.student.pk, self.peer.pk})
+        self.assertEqual(self.api(self.student, "get", url, {"audience": "student"}).json()["contacts"], [])
+        names = self.api(self.student, "get", url, {"q": "QA 02", "audience": "staff"}).json()["contacts"]
+        self.assertEqual([r["member_id"] for r in names], [self.teacher.pk])
+        self.assertEqual(self.open(self.owner, self.student, self.foreign).status_code, 404)
+        self.assertEqual(ReviewChatRoom.objects.count(), 0)
+        rooms = self.open(self.owner, self.peer, self.student).json()["rooms"]
+        self.assertEqual([r["title"] for r in rooms], [self.peer.user.student_profile.name, self.student.user.student_profile.name])
+        self.assertEqual(len(self.open(self.owner, self.student, self.peer).json()["rooms"]), 2)
+        self.assertEqual(ReviewChatRoom.objects.count(), 2)
+        self.assertEqual(self.open(self.student, self.peer).status_code, 404)
+        self.assertEqual(self.open(self.owner, self.student, self.student).status_code, 400)
+        self.assertEqual(self.api(self.parent, "get", "rooms/").status_code, 403)
+        self.assertEqual(self.api(self.teacher, "get", "rooms/", host="qa-chat.example.test").status_code, 404)
+        with self.settings(JSW_REVIEW_CHAT_ENABLED=False):
+            self.assertEqual(self.api(self.teacher, "get", "rooms/").status_code, 404)
+        self.teacher.tenant.code = "qa-unmatched"
+        self.teacher.tenant.save(update_fields=["code"])
+        self.assertEqual(self.api(self.teacher, "get", "rooms/").status_code, 404)
+
+    def test_history_paging_and_monotonic_per_member_cursor(self):
+        room_id = self.open(self.teacher, self.student).json()["rooms"][0]["id"]
+        room = ReviewChatRoom.objects.get(key=room_id)
+        ReviewChatMessage.objects.bulk_create([
+            ReviewChatMessage(room=room, sender=self.teacher, body="QA", client_id=uuid4()) for _ in range(52)
+        ])
+        path = f"rooms/{room_id}/"
+        latest = self.api(self.student, "get", path + "messages/").json()
+        self.assertTrue(latest["has_more"])
+        ids = [m["id"] for m in latest["messages"]]
+        self.assertEqual(len(ids), 50)
+        self.assertEqual(ids, sorted(ids))
+        older = self.api(self.student, "get", path + "messages/", {"before": ids[0]}).json()
+        self.assertFalse(older["has_more"])
+        self.assertEqual(len(older["messages"]), 2)
+        for num in (ids[-1], ids[0]):
+            response = self.api(self.student, "post", path + "read/", {"message_id": num})
+            self.assertEqual(response.json()["last_read_id"], ids[-1])
+        self.assertEqual(self.rooms(self.student)[room_id]["unread_count"], 0)
+        other_message = self.send(self.assistant, "staff").json()["id"]
+        self.assertEqual(self.api(self.student, "post", path + "read/", {"message_id": other_message}).status_code, 404)
+
+    def test_student_purge_preserves_group_peers_and_other_memberships(self):
+        student_profile = self.student.user.student_profile
+        shared = TenantMembership.ensure_active(tenant=self.other, user=self.student.user, role="teacher")
+        unrelated = ReviewChatRoom.objects.create(tenant=self.other, key="staff")
+        preserved = ReviewChatMessage.objects.create(room=unrelated, sender=shared, client_id=uuid4(), body="QA other")
+        direct = self.open(self.student, self.teacher).json()["rooms"][0]["id"]
+        group = f"lecture-{self.lecture.pk}"
+        self.send(self.teacher, direct)
+        self.send(self.student, group)
+        section_key = f"section-{self.section.pk}"
+        self.send(self.student, section_key)
+        peer_post = self.send(self.peer, group).json()["id"]
+        self.api(self.student, "post", f"rooms/{group}/read/", {"message_id": peer_post})
+        soft_delete_student(student_profile, tenant=self.tenant)
+        bad = ReviewChatMessage.objects.create(room=unrelated, sender=self.student, client_id=uuid4(), body="QA mismatch")
+        with self.assertRaisesMessage(ValueError, "개발 대화"):
+            permanently_delete_students(tenant=self.tenant, student_ids=[student_profile.pk])
+        self.assertTrue(ReviewChatRoom.objects.filter(key=direct).exists())
+        bad.delete()
+        permanently_delete_students(tenant=self.tenant, student_ids=[student_profile.pk])
+        self.assertFalse(TenantMembership.objects.filter(pk=self.student.pk).exists())
+        self.assertFalse(ReviewChatRoom.objects.filter(key=direct).exists())
+        self.assertFalse(ReviewChatRoom.objects.filter(key=section_key).exists())
+        self.assertEqual(set(ReviewChatMessage.objects.values_list("pk", flat=True)), {peer_post, preserved.pk})
+
+    def test_owned_academy_removal_cascades_but_scope_removal_preserves_discussions(self):
+        lecture = apps.get_model("lectures", "Lecture").objects.create(tenant=self.other, title="QA", name="QA")
+        section = apps.get_model("lectures", "Section").objects.create(
+            tenant=self.other, lecture=lecture, label="QA", day_of_week=2, start_time="09:00",
+        )
+        room = ReviewChatRoom.objects.create(tenant=self.other, section=section, key=f"section-{section.pk}")
+        ReviewChatMessage.objects.create(room=room, sender=self.foreign, body="QA", client_id=uuid4())
+        kept = self.send(self.teacher, "staff").json()["id"]
+        with self.assertRaises(RestrictedError):
+            section.delete()
+        with self.assertRaises(RestrictedError):
+            lecture.delete()
+        self.other.delete()
+        self.assertEqual(list(ReviewChatMessage.objects.values_list("pk", flat=True)), [kept])

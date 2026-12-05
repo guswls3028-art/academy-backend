@@ -1,0 +1,164 @@
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.api.config.settings.jeongseongwon_review_env import HOST, TENANT_CODE, TENANT_ID
+from apps.core.models import Tenant, TenantDomain, TenantMembership
+from apps.domains.results.models import ExamAttempt, Result, ResultFact, ResultItem, ReviewExamReportProfile
+
+
+@override_settings(JSW_REVIEW_EXAM_REPORT_ENABLED=True, BILLING_EXEMPT_TENANT_IDS={TENANT_ID})
+class ReviewExamReportTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.tenant = Tenant.objects.create(id=TENANT_ID, code=TENANT_CODE, name="QA", is_active=True)
+        TenantDomain.objects.create(tenant=cls.tenant, host=HOST, is_primary=False)
+        cls.other = Tenant.objects.create(code="qa-report-other", name="QA", is_active=True)
+        TenantDomain.objects.create(tenant=cls.other, host="qa-report.example.test", is_primary=False)
+        cls.staff = cls.user("qa-r-teacher", "teacher")
+        cls.lecture = apps.get_model("lectures", "Lecture").objects.create(tenant=cls.tenant, title="QA lecture", name="QA", subject="QA")
+        cls.roster = []
+        for i in range(6):
+            user = cls.user(f"qa-r-{i}", "student")
+            student = apps.get_model("students", "Student").objects.create(
+                tenant=cls.tenant, user=user, name=f"QA student {i}", school_type="HIGH",
+                high_school="QA school" if i < 3 else f"QA other school {i}", ps_number=f"QR{i}", omr_code=f"{i:08}")
+            enrollment = apps.get_model("enrollment", "Enrollment").objects.create(tenant=cls.tenant, lecture=cls.lecture, student=student)
+            cls.roster.append(enrollment)
+        cls.exams = []
+        cls.questions = []
+        for n in (1, 2, 3):
+            session = apps.get_model("lectures", "Session").objects.create(lecture=cls.lecture, order=n, title=f"QA round {n}")
+            exam = apps.get_model("exams", "Exam").objects.create(
+                tenant=cls.tenant, title=f"QA exam {n}", exam_type="regular", max_score=100,
+                student_results_published=True, student_rank_published=True, student_cohort_size_published=True)
+            exam.sessions.add(session)
+            sheet = apps.get_model("exams", "Sheet").objects.create(exam=exam, total_questions=2)
+            questions = [apps.get_model("exams", "ExamQuestion").objects.create(sheet=sheet, number=x, score=50) for x in (1, 2)]
+            cls.exams.append(exam)
+            cls.questions.append(questions)
+            for i, enrollment in enumerate(cls.roster):
+                apps.get_model("exams", "ExamEnrollment").objects.create(exam=exam, enrollment=enrollment)
+                answers = (True, i != 0)
+                result = Result.objects.create(target_type="exam", target_id=exam.pk, enrollment=enrollment,
+                                               total_score=50 * sum(answers), max_score=100, submitted_at=timezone.now())
+                for q, correct in zip(questions, answers):
+                    ResultItem.objects.create(result=result, question=q, score=50 * correct, max_score=50, is_correct=correct,
+                                              answer="synthetic submitted answer", source="manual")
+
+    @classmethod
+    def user(cls, name, role):
+        user = get_user_model().objects.create_user(username=name, tenant=cls.tenant)
+        TenantMembership.ensure_active(user=user, tenant=cls.tenant, role=role)
+        return user
+
+    def request(self, user, path, method="get", data=None, host=HOST):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return getattr(client, method)("/api/v1/results/" + path, data or {}, format="json", secure=True, HTTP_HOST=host)
+
+    def enable(self, index):
+        exam = self.exams[index]
+        url = f"admin/exams/{exam.pk}/review-report/settings/"
+        current = self.request(self.staff, url)
+        self.assertEqual(current.status_code, 200, current.content)
+        self.assertEqual(current.json()["version"], 0)
+        self.assertTrue(all(q["label"] == "" for q in current.json()["questions"]))
+        payload = {"version": 0, "enabled": True, "questions": [
+            {"id": self.questions[index][0].pk, "label": "독해"}, {"id": self.questions[index][1].pk, "label": " 유형 B "}]}
+        saved = self.request(self.staff, url, "put", payload)
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(self.request(self.staff, url).json(), saved.json())
+        self.assertEqual(self.request(self.staff, url, "put", payload).status_code, 409)
+        return url
+
+    def test_settings_permission_publication_and_exact_environment(self):
+        url = self.enable(0)
+        mine = f"me/exams/{self.exams[0].pk}/review-report/"
+        user = self.roster[0].student.user
+        self.assertEqual(self.request(user, url).status_code, 403)
+        self.assertEqual(self.request(self.staff, mine).status_code, 403)
+        self.assertEqual(self.request(user, mine + "?enrollment_id=23").status_code, 404)
+        self.assertIn(self.request(self.staff, url, host="qa-report.example.test").status_code, (403, 404))
+        with self.settings(JSW_REVIEW_EXAM_REPORT_ENABLED=False):
+            self.assertEqual(self.request(self.staff, url).status_code, 404)
+        self.exams[0].student_results_published = False
+        self.exams[0].save(update_fields=["student_results_published"])
+        self.assertEqual(self.request(user, mine).json(), {"status": "unpublished"})
+        self.assertFalse(ReviewExamReportProfile.objects.filter(exam=self.exams[1]).exists())
+
+    def test_same_lecture_published_rounds_and_school_regroup_on_read(self):
+        for i in range(3):
+            self.enable(i)
+        e = self.exams[1]
+        target = self.roster[0]
+        mine = f"me/exams/{e.pk}/review-report/"
+        staff = f"admin/exams/{e.pk}/review-report/{target.pk}/"
+        response = self.request(target.student.user, mine)
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual(data["status"], "ready", data)
+        self.assertEqual(self.request(self.staff, staff).json(), data)
+        self.assertEqual([r["round"] for r in data["trends"]], [1, 2])
+        self.assertEqual(data["trends"][1]["class"], {"count": 6, "rate": 91.7})
+        self.assertEqual(data["questions"][1]["school"], {"count": 3, "rate": 33.3})
+        self.assertEqual(data["questions"][1]["class"], {"count": 6, "rate": 16.7})
+        self.assertEqual(data["types"][0], {"label": " 유형 B ", "correct": 0, "attempted": 1, "cumulative_correct": 0, "cumulative_attempted": 2})
+        self.assertNotIn("QA student 1", str(data))
+        self.assertNotIn("synthetic submitted answer", str(data))
+        solo = self.request(self.roster[3].student.user, mine).json()
+        self.assertEqual(solo["trends"][1]["school"], {"count": None, "rate": None})
+        result = Result.objects.get(target_id=e.pk, enrollment=target)
+        result.total_score = 100
+        result.save(update_fields=["total_score"])
+        result.items.filter(question=self.questions[1][1]).update(is_correct=True, score=50)
+        self.exams[0].student_results_published = False
+        self.exams[0].save(update_fields=["student_results_published"])
+        e.student_rank_published = False
+        e.save(update_fields=["student_rank_published"])
+        updated = self.request(target.student.user, mine).json()
+        self.assertEqual([(r["round"], r["score"]) for r in updated["trends"]], [(2, 100)])
+        self.assertTrue(updated["questions"][1]["correct"])
+        self.assertEqual(updated["questions"][1]["class"], {"count": None, "rate": None})
+        self.assertEqual(self.request(self.staff, staff).json()["questions"][1]["school"], {"count": 3, "rate": 0.0})
+
+    def test_retake_never_replaces_first_answers_and_missing_marks_remain_unknown(self):
+        self.enable(0)
+        exam = self.exams[0]
+        student = self.roster[0]
+        first = ExamAttempt.objects.create(exam=exam, enrollment=student, attempt_index=1, status="done",
+                                          is_representative=False, meta={"initial_snapshot": {"total_score": 50, "max_score": 100}})
+        retake = ExamAttempt.objects.create(exam=exam, enrollment=student, attempt_index=2, is_retake=True, status="done")
+        result = Result.objects.get(target_id=exam.id, enrollment=student)
+        result.attempt = retake
+        result.total_score = 100
+        result.save()
+        result.items.update(is_correct=True)
+        ResultFact.objects.create(target_type="exam", target_id=exam.id, enrollment=student, attempt=first,
+                                  submission_id=171, question_id=self.questions[0][1].id, is_correct=False, source="omr")
+        path = f"me/exams/{exam.id}/review-report/"
+        report = self.request(student.student.user, path).json()
+        self.assertEqual(report["trends"][0]["score"], 50)
+        self.assertEqual([q["correct"] for q in report["questions"]], [None, False])
+        self.assertEqual(report["types"][0]["attempted"], 1)
+
+    def test_nonparticipant_foreign_exam_ambiguous_round_and_complement_privacy(self):
+        self.enable(0)
+        exam = self.exams[0]
+        target = self.roster[0]
+        path = f"admin/exams/{exam.id}/review-report/{target.id}/"
+        another = apps.get_model("exams", "Exam").objects.create(tenant=self.other, title="QA alien", exam_type="regular")
+        self.assertEqual(self.request(self.staff, f"admin/exams/{another.id}/review-report/settings/").status_code, 404)
+        Result.objects.filter(target_id=exam.id, enrollment__in=self.roster[4:]).delete()
+        data = self.request(self.staff, path).json()
+        self.assertEqual(data["trends"][0]["class"]["count"], 4)
+        self.assertIsNone(data["trends"][0]["school"]["rate"])
+        self.assertIsNone(data["questions"][1]["school"]["rate"])
+        second = apps.get_model("lectures", "Session").objects.create(lecture=self.lecture, order=99, title="QA additional")
+        exam.sessions.add(second)
+        self.assertEqual(self.request(self.staff, path).json(), {"status": "ambiguous_session"})
+        apps.get_model("exams", "ExamEnrollment").objects.filter(exam=exam, enrollment=target).delete()
+        self.assertEqual(self.request(self.staff, path).status_code, 400)
+        self.assertEqual(self.request(target.student.user, f"me/exams/{exam.id}/review-report/").status_code, 404)

@@ -626,6 +626,10 @@ def delete_submission_storage_for_permanent_delete(
     ):
         raise ValueError("submission media upload is still in progress")
     media_ids = tuple(item.id for item in media)
+    if SubmissionMedia.objects.filter(pk__in=media_ids, weeklyomrresponse__isnull=False).exists():
+        # The student lifecycle removes its exact booklet attempts first. SET_NULL
+        # on a remaining response would detach another student's original answer.
+        raise ValueError("submission media is still referenced by a booklet answer")
     candidate_keys_by_bucket: dict[str, set[str]] = {
         SubmissionStorageCleanupIntent.Bucket.AI: set(),
         SubmissionStorageCleanupIntent.Bucket.STORAGE: set(),

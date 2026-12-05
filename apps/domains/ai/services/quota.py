@@ -93,23 +93,30 @@ def consume_ai_quota(kind: QuotaKind, cost: int = 1) -> None:
     enforcement OFF 상태에서도 카운트는 계속 쌓이므로,
     나중에 AI_QUOTA_ENFORCEMENT_ENABLED=true로 토글하는 즉시 brake가 활성화된다.
     """
-    if not getattr(settings, "AI_USAGE_TRACKING_ENABLED", True):
+    required_tenant = getattr(settings, "AI_QUOTA_REQUIRED_TENANT_ID", None)
+    enforcement_on = getattr(settings, "AI_QUOTA_ENFORCEMENT_ENABLED", False)
+    tracking_on = getattr(settings, "AI_USAGE_TRACKING_ENABLED", True)
+    if required_tenant is not None and (not tracking_on or not enforcement_on or cost < 1):
+        raise RuntimeError("Dedicated AI calls require active tenant quota enforcement.")
+    if not tracking_on:
         return
 
     from apps.core.tenant.context import get_current_tenant
     from apps.domains.ai.models import AIUsageModel
 
     tenant = get_current_tenant()
+    if required_tenant is not None and (tenant is None or tenant.pk != required_tenant):
+        raise RuntimeError("Dedicated AI quota requires the review tenant context.")
     if tenant is None:
         return
 
-    limits = DEFAULT_LIMITS.get(kind)
+    limits = getattr(settings, "AI_QUOTA_LIMITS", {}).get(kind, DEFAULT_LIMITS.get(kind))
     if not limits:
+        if required_tenant is not None:
+            raise RuntimeError("Cannot account for this dedicated AI operation.")
         # 알 수 없는 kind는 tracking/enforcement 모두 skip — 의도치 않은 row 누적 방지.
         logger.warning("Unknown AI quota kind: %s — skipping", kind)
         return
-
-    enforcement_on = getattr(settings, "AI_QUOTA_ENFORCEMENT_ENABLED", False)
 
     today = timezone.localdate()
     try:
@@ -149,6 +156,8 @@ def consume_ai_quota(kind: QuotaKind, cost: int = 1) -> None:
     except AIQuotaExceeded:
         raise
     except Exception:
+        if required_tenant is not None:
+            raise
         # tracking 실패가 본 작업을 죽이면 안 됨 — DB 일시 단절 등은 silent.
         logger.warning("AI usage tracking failed | kind=%s tenant=%s",
                        kind, tenant.id, exc_info=True)
@@ -165,7 +174,7 @@ def get_current_usage(kind: QuotaKind) -> dict[str, int]:
                 "daily_limit": 0, "monthly_limit": 0}
 
     today = timezone.localdate()
-    limits = DEFAULT_LIMITS.get(kind, {"daily": 0, "monthly": 0})
+    limits = getattr(settings, "AI_QUOTA_LIMITS", {}).get(kind, DEFAULT_LIMITS.get(kind, {"daily": 0, "monthly": 0}))
 
     daily = AIUsageModel.objects.filter(
         tenant=tenant, kind=kind,

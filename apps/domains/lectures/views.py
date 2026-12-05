@@ -325,6 +325,8 @@ class LectureViewSet(ModelViewSet):
                 self.perform_destroy(lecture)
         except RestrictedError as exc:
             # A reference may appear after the explanatory preflight query.
+            if any(obj._meta.label_lower == "community.reviewchatroom" for obj in exc.restricted_objects):
+                raise PermissionDenied("대화가 저장된 강의는 삭제할 수 없습니다.") from exc
             raise PermissionDenied(_COMMUNITY_SCOPE_DELETE_MESSAGE) from exc
         return Response(status=http_status.HTTP_204_NO_CONTENT)
 
@@ -756,6 +758,14 @@ class SectionViewSet(ModelViewSet):
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ["lecture", "section_type", "is_active"]
     search_fields = ["label"]
+
+    def perform_destroy(self, instance):
+        try:
+            super().perform_destroy(instance)
+        except RestrictedError as exc:
+            if any(obj._meta.label_lower == "community.reviewchatroom" for obj in exc.restricted_objects):
+                raise PermissionDenied("대화가 저장된 반은 삭제할 수 없습니다.") from exc
+            raise
 
     def get_queryset(self):
         qs = Section.objects.filter(tenant=self.request.tenant)

@@ -62,6 +62,18 @@ class ProvisionTenantCommandTests(TestCase):
         self.assertTrue(membership.user.check_password("test1234"))
         self.assertIn("APPLIED: tenant=movementhui id=10", output)
 
+    def test_single_host_is_registered_exactly_and_reruns_preserve_the_owner(self):
+        host = "www.review.example.test"
+        with patch.dict(os.environ, {"TENANT_OWNER_INITIAL_PASSWORD": "test-only-initial-password"}):
+            self._call(domain=host, single_host=True)
+        self._call(domain=host, single_host=True)
+        tenant = Tenant.objects.get(code="movementhui")
+        hosts = list(TenantDomain.objects.filter(tenant=tenant).values_list("host", "is_primary"))
+        self.assertIn((host, True), hosts)
+        self.assertNotIn("review.example.test", [name for name, _ in hosts])
+        self.assertNotIn(f"www.{host}", [name for name, _ in hosts])
+        self.assertEqual(TenantMembership.objects.filter(tenant=tenant, role="owner").count(), 1)
+
     def test_rerun_preserves_manual_branding_and_does_not_require_password(self):
         with patch.dict(os.environ, {"TENANT_OWNER_INITIAL_PASSWORD": "test1234"}):
             self._call()

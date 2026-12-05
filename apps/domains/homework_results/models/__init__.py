@@ -2,5 +2,6 @@
 
 from .homework import Homework
 from .score import HomeworkScore
+from .weekly_omr import WeeklyOmrDay, WeeklyOmrResponse
 
-__all__ = ["Homework", "HomeworkScore"]
+__all__ = ["Homework", "HomeworkScore", "WeeklyOmrDay", "WeeklyOmrResponse"]

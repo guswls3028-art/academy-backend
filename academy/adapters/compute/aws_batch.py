@@ -21,6 +21,8 @@ def submit_video_batch_job(
     queue_name: str,
     job_definition: str,
     region: str,
+    container_name: str | None = None,
+    tags: dict[str, str] | None = None,
 ) -> str | None:
     from botocore.exceptions import ClientError
 
@@ -29,6 +31,18 @@ def submit_video_batch_job(
             {"name": "VIDEO_JOB_ID", "value": str(video_job_id)},
         ],
     }
+    if container_name:
+        container_overrides["environment"].extend([
+            {"name": "VIDEO_BATCH_JOB_QUEUE", "value": queue_name},
+            {"name": "VIDEO_BATCH_JOB_DEFINITION", "value": job_definition},
+        ])
+        overrides = {"ecsPropertiesOverride": {"taskProperties": [{"containers": [
+            {"name": container_name, **container_overrides},
+        ]}]}}
+    else:
+        overrides = {"containerOverrides": container_overrides}
+    if tags:
+        overrides["tags"] = tags
 
     try:
         resp = _batch_client(region).submit_job(
@@ -36,7 +50,7 @@ def submit_video_batch_job(
             jobQueue=queue_name,
             jobDefinition=job_definition,
             parameters={"job_id": str(video_job_id)},
-            containerOverrides=container_overrides,
+            **overrides,
         )
     except ClientError as e:
         raise AwsBatchClientError(str(e)[:2000]) from e

@@ -1,0 +1,281 @@
+import uuid
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from django.urls import resolve
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
+
+from apps.core.models import Tenant, TenantMembership
+from apps.domains.homework_results.models import Homework, WeeklyOmrResponse
+from apps.domains.homework_results.views.weekly_omr import StaffWeeklyOmr, StudentWeeklyOmrDays, StudentWeeklyOmrSubmit
+from apps.support.submissions.dependencies import homework_submission_revisions
+
+
+@patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+class WeeklyOmrTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.tenant = Tenant.objects.create(code="jeongseongwon-lab", name="QA", is_active=True)
+        user_model = get_user_model()
+        cls.staff = user_model.objects.create_user(username="qa-omr-staff", tenant=cls.tenant, is_staff=True)
+        cls.user = user_model.objects.create_user(username="qa-omr-student", tenant=cls.tenant)
+        TenantMembership.ensure_active(tenant=cls.tenant, user=cls.staff, role="admin")
+        TenantMembership.ensure_active(tenant=cls.tenant, user=cls.user, role="student")
+        cls.student = apps.get_model("students", "Student").objects.create(
+            tenant=cls.tenant, user=cls.user, name="QA", ps_number="QA01", omr_code="00000001",
+        )
+        lecture = apps.get_model("lectures", "Lecture").objects.create(tenant=cls.tenant, title="QA", name="QA", subject="ENG")
+        cls.session = apps.get_model("lectures", "Session").objects.create(lecture=lecture, order=1, title="QA Week")
+        cls.enrollment = apps.get_model("enrollment", "Enrollment").objects.create(tenant=cls.tenant, student=cls.student, lecture=lecture)
+        cls.homework = Homework.objects.create(tenant=cls.tenant, session=cls.session, title="QA DAY 2")
+        apps.get_model("homework", "HomeworkAssignment").objects.create(
+            tenant=cls.tenant, homework=cls.homework, session=cls.session, enrollment=cls.enrollment,
+        )
+
+    def call(self, view, method, *, user=None, data=None, tenant=None, **kwargs):
+        request = getattr(APIRequestFactory(), method)("/", data=data, format="json")
+        request.tenant = tenant or self.tenant
+        force_authenticate(request, user=user or self.staff)
+        return view.as_view()(request, **kwargs)
+
+    def config(self, **changes):
+        values = dict(week=1, day=2, first_number=6, answer_key="123", threshold=80, online=True, revision=None)
+        values.update(changes)
+        return self.call(StaffWeeklyOmr, "put", data=values, homework_id=self.homework.pk)
+
+    def submit(self, revision, **changes):
+        values = dict(revision=revision, enrollment_id=self.enrollment.id)
+        values.update(changes)
+        return self.call(StudentWeeklyOmrSubmit, "post", data=values, user=self.user, homework_id=self.homework.pk)
+
+    def test_manual_submit_reload_regrade_and_collision(self):
+        state = self.config()
+        self.assertEqual(state.status_code, 200, state.data)
+        rev = state.data["day"]["revision"]
+        self.assertEqual(self.submit(rev, choices="12").status_code, 400)
+        self.assertEqual(self.submit(rev, choices="128").status_code, 400)
+        self.assertFalse(WeeklyOmrResponse.objects.exists())
+        result = self.submit(rev, choices="125")
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data["correct"], 2)
+        self.assertFalse(result.data["achieved"])
+        revisions = homework_submission_revisions(tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk])
+        self.assertIn((self.enrollment.pk, self.homework.pk), revisions)
+        self.assertEqual(self.submit(rev, choices="125").status_code, 200)
+        self.assertEqual(self.submit(rev, choices="123").status_code, 409)
+        self.assertEqual(self.config(revision=rev, answer_key="12").status_code, 409)
+        changed = self.config(revision=rev, answer_key="125")
+        self.assertEqual(changed.data["distribution"], [[1,0,0,0,0],[0,1,0,0,0],[0,0,0,0,1]])
+        self.assertEqual(self.config(revision=rev, answer_key="111").status_code, 409)
+        student_row = self.call(StudentWeeklyOmrDays, "get", user=self.user).data[0]
+        self.assertTrue(student_row["response"]["achieved"])
+        self.assertEqual(student_row["response"]["correct"], 3)
+        self.assertNotIn("answer_key", student_row)
+        self.assertEqual((student_row["class_submitted"], student_row["class_assigned"]), (1, 1))
+        second = self.submit(changed.data["day"]["revision"], choices="111", previous_revision=result.data["revision"])
+        self.assertEqual(second.status_code, 201, second.data)
+        self.assertEqual(second.data["attempt"], 2)
+        self.assertEqual(WeeklyOmrResponse.objects.filter(attempt=1).get().choices, "125")
+        stats = self.call(StaffWeeklyOmr, "get", homework_id=self.homework.pk).data
+        self.assertEqual(stats["distribution"], [[1,0,0,0,0]] * 3)
+        self.assertEqual(len(stats["rows"]), 1)
+
+    def test_photo_review_ownership_and_regrade(self):
+        rev = self.config().data["day"]["revision"]
+        self.assertEqual(self.submit(rev, photo_id=999).status_code, 400)
+        media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
+        upload = APIRequestFactory().post(media_url, {
+            "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + b"QA", content_type="image/jpeg"),
+            "enrollment_id": self.enrollment.pk, "position": 0, "client_file_id": uuid.uuid4(), "upload_batch_id": uuid.uuid4(),
+        }, format="multipart")
+        upload.tenant = self.tenant
+        force_authenticate(upload, user=self.user)
+        with patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2") as storage:
+            route = resolve(media_url)
+            saved = route.func(upload, **route.kwargs)
+            self.assertEqual(saved.status_code, 201, saved.data)
+            storage.assert_called_once()
+        photo_id = int(saved.data["id"])
+        response = self.submit(rev, photo_id=photo_id)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(response.data["correct"])
+        remove_url = f"{media_url}{photo_id}/"
+        remove = APIRequestFactory().delete(remove_url, {"enrollment_id": self.enrollment.pk}, format="json")
+        remove.tenant = self.tenant
+        force_authenticate(remove, user=self.user)
+        route = resolve(remove_url)
+        deleted = route.func(remove, **route.kwargs)
+        self.assertEqual(deleted.status_code, 409, deleted.data)
+        update = dict(enrollment_id=self.enrollment.id, choices="123", revision=response.data["revision"], day_revision=rev)
+        confirmed = self.call(StaffWeeklyOmr, "patch", data=update, homework_id=self.homework.id)
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(confirmed.data["rows"][0]["response"]["correct"], 3)
+        self.assertEqual(self.call(StaffWeeklyOmr, "patch", data=update, homework_id=self.homework.id).status_code, 409)
+        self.assertEqual(self.submit(rev, photo_id=photo_id).status_code, 200)
+
+    def test_closed_day_and_access_boundaries(self):
+        data = self.config(online=False).data["day"]
+        self.assertEqual(self.submit(data["revision"], choices="123").status_code, 409)
+        self.assertEqual(self.submit(data["revision"], enrollment_id=999, choices="123").status_code, 404)
+        self.assertEqual(self.call(StaffWeeklyOmr, "get", user=self.user, homework_id=self.homework.pk).status_code, 403)
+        self.assertEqual(self.call(StudentWeeklyOmrDays, "get", user=self.staff).status_code, 403)
+        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
+            self.assertEqual(self.call(StaffWeeklyOmr, "get", homework_id=self.homework.id).status_code, 404)
+        self.tenant.code = "different-tenant"
+        self.assertEqual(self.call(StaffWeeklyOmr, "get", homework_id=self.homework.id).status_code, 404)
+
+    def test_local_deadline_and_first_submission_survive_resubmission(self):
+        self.homework.meta = {"due_date": "2026-11-15"}
+        self.homework.save()
+        revision = self.config().data["day"]["revision"]
+        before = datetime(2026, 11, 15, 14, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 11, 15, 15, 1, tzinfo=timezone.utc)
+        with patch("django.utils.timezone.now", return_value=before):
+            first = self.submit(revision, choices="111")
+        with patch("django.utils.timezone.now", return_value=after):
+            changed = self.submit(revision, choices="123", previous_revision=first.data["revision"])
+            self.assertFalse(changed.data["late"])
+            row = self.call(StudentWeeklyOmrDays, "get", user=self.user).data[0]
+            self.assertTrue(row["past_due"])
+            self.assertEqual(row["class_late"], 0)
+        WeeklyOmrResponse.objects.filter(attempt=1).update(created_at=after)
+        row = self.call(StudentWeeklyOmrDays, "get", user=self.user).data[0]
+        self.assertTrue(row["response"]["late"])
+        self.assertEqual((row["class_submitted"], row["class_late"]), (1,1))
+
+    def client_for(self, user):
+        client = APIClient(HTTP_HOST="localhost", HTTP_X_TENANT_CODE=self.tenant.code)
+        client.force_authenticate(user=user)
+        return client
+
+    def add_day(self, *, week, day):
+        hw = Homework.objects.create(tenant=self.tenant, session=self.session, title=f"QA W{week} D{day}")
+        apps.get_model("homework", "HomeworkAssignment").objects.create(
+            tenant=self.tenant, homework=hw, session=self.session, enrollment=self.enrollment,
+        )
+        url = f"/api/v1/homeworks/{hw.pk}/weekly-omr/"
+        configured = self.client_for(self.staff).put(url, {
+            "week": week, "day": day, "first_number": 21, "answer_key": "12",
+            "threshold": 80, "online": True, "revision": None,
+        }, format="json")
+        self.assertEqual(configured.status_code, 200, configured.data)
+        return hw, configured.data["day"]
+
+    def test_question_type_edit_preserves_numbering_and_recovers_from_stale_or_invalid_form(self):
+        labels = [" 문장 / 독해 ", "", "문장 / 독해"]
+        day = self.config(question_types=labels).data["day"]
+        self.assertEqual(day["question_types"], labels)
+        self.assertEqual(self.config(revision=day["revision"], question_types=["only one"]).status_code, 400)
+        self.assertEqual(self.config(question_types=["x"] * 3).status_code, 409)
+        changed = self.config(revision=day["revision"], first_number=7, answer_key="1111").data["day"]
+        self.assertEqual(changed["question_types"], ["", "문장 / 독해", "", ""])
+        self.assertEqual(self.config(revision=day["revision"], question_types=[]).status_code, 409)
+        cleared = self.config(revision=changed["revision"], question_types=[]).data["day"]
+        self.assertEqual(cleared["question_types"], ["", "", ""])
+
+    def test_real_urls_report_multiple_days_latest_peer_attempts_pending_photos_and_regrade(self):
+        label = " 추론 A/B "
+        anchor = self.config(question_types=[label, "문법", label]).data["day"]
+        second, day2 = self.add_day(week=1, day=3)
+        self.add_day(week=2, day=1)
+        self.assertEqual(day2["question_types"], ["", ""])
+        student, staff = self.client_for(self.user), self.client_for(self.staff)
+        path = f"/api/v1/homeworks/{self.homework.pk}/weekly-omr/report/"
+        target = {"enrollment_id": self.enrollment.pk}
+        self.assertEqual(student.get(path).status_code, 400)
+        self.assertEqual(student.get(path, {"enrollment_id": "invalid"}).status_code, 400)
+        initial = student.get(path, target)
+        self.assertEqual(initial.status_code, 200, initial.data)
+        self.assertEqual([d["homework_id"] for d in initial.data["days"]], [self.homework.pk, second.pk])
+        self.assertTrue(all(d["personal_pct"] is None and d["class_average_pct"] is None for d in initial.data["days"]))
+        self.assertEqual(initial.data["types"], [])
+
+        peer_user = get_user_model().objects.create_user(username="qa-peer", tenant=self.tenant)
+        peer = apps.get_model("students", "Student").objects.create(
+            tenant=self.tenant, user=peer_user, name="QA PRIVATE PEER", ps_number="QA02", omr_code="00000002",
+        )
+        peer_enrollment = apps.get_model("enrollment", "Enrollment").objects.create(
+            tenant=self.tenant, student=peer, lecture=self.session.lecture,
+        )
+        for hw in (self.homework, second):
+            apps.get_model("homework", "HomeworkAssignment").objects.create(
+                homework=hw, session=self.session, enrollment=peer_enrollment, tenant=self.tenant,
+            )
+        # The latest submitted photo awaits teacher input, so the earlier score does not enter the average.
+        first_day = self.homework.weeklyomrday
+        WeeklyOmrResponse.objects.create(day=first_day, enrollment=peer_enrollment, choices="123", attempt=1)
+        WeeklyOmrResponse.objects.create(day=first_day, enrollment=peer_enrollment, choices="", via_photo=True, attempt=2)
+        WeeklyOmrResponse.objects.create(day=second.weeklyomrday, enrollment=peer_enrollment, choices="12")
+        for hw, day, choices in ((self.homework, anchor, "221"), (second, day2, "11")):
+            submitted = student.post(f"/api/v1/homeworks/{hw.pk}/weekly-omr/submit/", {
+                **target, "revision": day["revision"], "choices": choices,
+            }, format="json")
+            self.assertEqual(submitted.status_code, 201, submitted.data)
+
+        report = student.get(path, target).data
+        self.assertEqual(staff.get(path, target).data, report)
+        self.assertNotIn("QA PRIVATE PEER", str(report))
+        self.assertNotIn("answer_key", str(report))
+        self.assertEqual([(d["correct"], d["class_average_pct"], d["class_graded"]) for d in report["days"]],
+                         [(1, 33.3, 1), (1, 75.0, 2)])
+        self.assertEqual([(q["number"], q["question_type"]) for q in report["wrong"]], [(6, label), (8, label), (22, "")])
+        self.assertEqual(report["types"], [
+            {"question_type": label, "correct": 0, "attempted": 2},
+            {"question_type": "문법", "correct": 1, "attempted": 1},
+            {"question_type": "", "correct": 1, "attempted": 2},
+        ])
+        self.assertEqual(report["weak_types"], [label])
+
+        self.assertEqual(self.config(revision=anchor["revision"], answer_key="221").status_code, 200)
+        regraded = student.get(path, target).data
+        self.assertEqual((regraded["days"][0]["personal_pct"], regraded["days"][0]["class_average_pct"]), (100.0, 100.0))
+        self.assertEqual([q["number"] for q in regraded["wrong"]], [22])
+        self.assertEqual(regraded["weak_types"], [])
+        self.assertEqual(student.get(path, {"enrollment_id": peer_enrollment.pk}).status_code, 404)
+        self.assertEqual(staff.get(path, {"enrollment_id": peer_enrollment.pk}).status_code, 200)
+        outsider = Tenant.objects.create(code="qa-other-omr", name="QA")
+        self.assertEqual(staff.get(path, target, HTTP_X_TENANT_CODE=outsider.code).status_code, 403)
+        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
+            self.assertEqual(staff.get(path, target).status_code, 404)
+
+    def test_parent_can_only_read_selected_linked_child_week(self):
+        self.config()
+        user = get_user_model().objects.create_user(username="qa-parent", tenant=self.tenant)
+        TenantMembership.ensure_active(tenant=self.tenant, user=user, role="parent")
+        parent = apps.get_model("parents", "Parent").objects.create(
+            tenant=self.tenant, user=user, phone="01000009900", name="QA",
+        )
+        self.student.parent = parent
+        self.student.save(update_fields=["parent"])
+        client = self.client_for(user)
+        url = f"/api/v1/homeworks/{self.homework.pk}/weekly-omr/report/"
+        target = {"enrollment_id": self.enrollment.pk}
+        self.assertEqual(client.get(url, target).status_code, 403)
+        self.assertEqual(client.get(url, target, HTTP_X_STUDENT_ID="9999").status_code, 403)
+        self.assertEqual(client.get(url, target, HTTP_X_STUDENT_ID=str(self.student.id)).status_code, 200)
+
+    def test_same_week_and_student_in_another_lecture_stay_separate(self):
+        self.config()
+        other_lecture = apps.get_model("lectures", "Lecture").objects.create(
+            tenant=self.tenant, title="QA other lecture", name="QA other", subject="ENG",
+        )
+        session = apps.get_model("lectures", "Session").objects.create(lecture=other_lecture, order=1, title="QA week")
+        enrollment = apps.get_model("enrollment", "Enrollment").objects.create(
+            tenant=self.tenant, lecture=other_lecture, student=self.student,
+        )
+        hw = Homework.objects.create(tenant=self.tenant, session=session, title="QA other lecture homework")
+        apps.get_model("homework", "HomeworkAssignment").objects.create(tenant=self.tenant, homework=hw, session=session, enrollment=enrollment)
+        configured = self.call(StaffWeeklyOmr, "put", data={
+            "week": 1, "day": 2, "first_number": 1, "answer_key": "2", "threshold": 80,
+            "online": True, "revision": None,
+        }, homework_id=hw.pk)
+        self.assertEqual(configured.status_code, 200)
+        client = self.client_for(self.user)
+        url = f"/api/v1/homeworks/{self.homework.pk}/weekly-omr/report/"
+        self.assertEqual(client.get(url, {"enrollment_id": enrollment.pk}).status_code, 404)
+        expected = client.get(url, {"enrollment_id": self.enrollment.pk})
+        self.assertEqual([d["homework_id"] for d in expected.data["days"]], [self.homework.pk])

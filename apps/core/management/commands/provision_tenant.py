@@ -32,9 +32,9 @@ def _normalize_code(value: str) -> str:
     return code
 
 
-def _normalize_domain(value: str) -> str:
+def _normalize_domain(value: str, *, single_host: bool = False) -> str:
     domain = str(value or "").strip().lower().rstrip(".")
-    if domain.startswith("www."):
+    if not single_host and domain.startswith("www."):
         domain = domain[4:]
     if (
         not domain
@@ -62,6 +62,10 @@ class Command(BaseCommand):
         parser.add_argument("--tenant-id", type=int, required=True)
         parser.add_argument("--name", type=str, required=True)
         parser.add_argument("--domain", type=str, required=True)
+        parser.add_argument(
+            "--single-host", action="store_true",
+            help="Register only the exact hostname supplied by --domain.",
+        )
         parser.add_argument("--login-title", type=str, default="")
         parser.add_argument("--login-subtitle", type=str, default="")
         parser.add_argument("--window-title", type=str, default="")
@@ -89,7 +93,7 @@ class Command(BaseCommand):
         name = str(options["name"] or "").strip()
         if not name or len(name) > 255:
             raise CommandError("name is required and must be at most 255 characters")
-        domain = _normalize_domain(options["domain"])
+        domain = _normalize_domain(options["domain"], single_host=options["single_host"])
         owner_username = str(options["owner_username"] or "").strip()
         owner_name = str(options["owner_name"] or "").strip()
         password_env = str(options["owner_password_env"] or "").strip()
@@ -100,7 +104,7 @@ class Command(BaseCommand):
                 code=code,
                 name=name,
             )
-            self._ensure_domains(tenant=tenant, domain=domain)
+            self._ensure_domains(tenant=tenant, domain=domain, single_host=options["single_host"])
             self._ensure_program(
                 tenant=tenant,
                 name=name,
@@ -155,8 +159,8 @@ class Command(BaseCommand):
         self.stdout.write(f"Tenant created: {tenant.code} (id={tenant.id})")
         return tenant
 
-    def _ensure_domains(self, *, tenant: Tenant, domain: str) -> None:
-        requested_hosts = (domain, f"www.{domain}")
+    def _ensure_domains(self, *, tenant: Tenant, domain: str, single_host: bool) -> None:
+        requested_hosts = (domain,) if single_host else (domain, f"www.{domain}")
         conflicts = TenantDomain.objects.filter(host__in=requested_hosts).exclude(
             tenant=tenant
         )
