@@ -173,7 +173,10 @@ def job_spec(aws, artifact, product):
     image = scan(aws.client("ecr"), REPO, {"imageTag": tag})
     config = task_definition(aws, artifact)
     init, pool, api, _ = config["containerDefinitions"]
-    init["command"] = init.pop("entryPoint") + init["command"]
+    init.pop("entryPoint")
+    init["image"] = image
+    init["command"] = ["configure-pool"]
+    init["environment"] = [setting for setting in init["environment"] if setting["name"] != "RDS_TRUST_BUNDLE"]
     init.pop("linuxParameters")
     pool["essential"] = False
     encoder = container("encoder", image, 3072)

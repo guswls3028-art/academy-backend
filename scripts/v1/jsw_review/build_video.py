@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import urllib.request
 from pathlib import Path
 
+from database import CA_URL
 from deploy import receipt, scan
 from identity import ACCOUNT, REGION, TAGS, VERSION, statement
 from stacks import REGISTRY, TAGS_LIST, locked, session, stack
@@ -12,6 +14,7 @@ from stacks import REGISTRY, TAGS_LIST, locked, session, stack
 PROJECT = "academy-jsw-review-video-build"
 REPO = "academy-jsw-review-video"
 CODEC_DIGEST = "sha256:4e3e1a568deda6d2a731b494c2003c9124c8b25b5bf62c6ffbeac4924ea3e62b"
+SEOUL_RDS_BUNDLE_SHA256 = "913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229"
 LOG = "/academy/jsw-review-video-build"
 ROOT = Path(__file__).parent
 
@@ -28,9 +31,15 @@ def inputs(aws, artifact, product):
     assert api["repository"] == "academy-api" and api["sourceSha"] == sha
     image = scan(ecr, api["repository"], {"imageDigest": api["digest"]})
     codec = scan(ecr, "academy-video-worker", {"imageDigest": CODEC_DIGEST})
+    with urllib.request.urlopen(CA_URL, timeout=20) as response:
+        bundle = response.read()
+    if hashlib.sha256(bundle).hexdigest() != SEOUL_RDS_BUNDLE_SHA256:
+        raise ValueError("The Seoul RDS trust bundle changed. Review its new fingerprint before building.")
     files = {
         "Dockerfile": (ROOT / "Dockerfile.video").read_text(),
         "video_runtime.py": (ROOT / "video_runtime.py").read_text(encoding="utf8"),
+        "pool_config.py": (ROOT / "pool_config.py").read_text(encoding="utf8"),
+        "seoul-rds.pem": bundle.decode("ascii"),
         "lecture-transcoder-smoke.py": (product / "docker/video-worker/lecture-transcoder-smoke.py").read_text(
             encoding="utf8"
         ),

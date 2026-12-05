@@ -42,6 +42,7 @@ class ReviewVideoContracts(TestCase):
         c[0].update(
             entryPoint=["python", "-B", "-c"],
             command=["init"],
+            environment=[{"name": "RDS_ENDPOINT", "value": "review-db"}, {"name": "RDS_TRUST_BUNDLE", "value": "pem"}],
             essential=False,
             secrets=[{"name": "JSW_PROXY_DATABASE", "valueFrom": "isolated-database"}],
         )
@@ -69,7 +70,9 @@ class ReviewVideoContracts(TestCase):
             {s["name"] for s in encoder["secrets"]}, {"REDIS_PASSWORD", "JSW_APP_KEYS", "JSW_R2_KEYS", "DB_PASSWORD"}
         )
         self.assertEqual({m["sourceVolume"] for m in encoder["mountPoints"]}, {"tmp", "client"})
-        self.assertEqual(init["command"], ["python", "-B", "-c", "init"])
+        self.assertEqual(init["image"], encoder["image"])
+        self.assertEqual(init["command"], ["configure-pool"])
+        self.assertEqual(init["environment"], [{"name": "RDS_ENDPOINT", "value": "review-db"}])
 
     def test_only_versioned_review_definition_gets_submit_permission(self):
         for definition in (

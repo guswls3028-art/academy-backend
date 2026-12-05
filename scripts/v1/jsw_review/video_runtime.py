@@ -5,10 +5,20 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 from uuid import UUID
 
 
 def main():
+    if sys.argv[1:] == ["configure-pool"]:
+        if os.geteuid() != 0 or not os.environ.get("JSW_PROXY_DATABASE"):
+            raise RuntimeError("Pool configuration requires the isolated database init container.")
+        import jsw_pool_config
+
+        os.environ["RDS_TRUST_BUNDLE"] = Path("/app/jsw-seoul-rds.pem").read_text(encoding="ascii")
+        jsw_pool_config.main()
+        return 0
+
     import boto3
     from psycopg2 import OperationalError
     from apps.api.config.settings import jeongseongwon_review_env as review

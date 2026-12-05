@@ -6,6 +6,8 @@ COPY --from=codec /opt/academy-ffmpeg /opt/academy-ffmpeg
 COPY --from=codec /usr/lib/aarch64-linux-gnu/libx264.so.164 /usr/lib/aarch64-linux-gnu/
 ENV PATH="/opt/academy-ffmpeg/bin:${PATH}" LD_LIBRARY_PATH="/opt/academy-ffmpeg/lib" PYTHONPATH="/app"
 COPY --chown=appuser:appuser video_runtime.py /app/review_video.py
+COPY pool_config.py /app/jsw_pool_config.py
+COPY seoul-rds.pem /app/jsw-seoul-rds.pem
 RUN --network=none --mount=type=bind,source=lecture-transcoder-smoke.py,target=/tmp/smoke.py python -B /tmp/smoke.py
 ENTRYPOINT ["python","-B","/app/review_video.py"]
 CMD ["check"]
