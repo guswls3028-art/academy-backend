@@ -41,6 +41,7 @@ CDN_HLS_SIGNING_KEY_ID = "v1"
 VIDEO_BATCH_JOB_QUEUE = os.environ.get("VIDEO_BATCH_JOB_QUEUE", "")
 VIDEO_BATCH_JOB_DEFINITION = os.environ.get("VIDEO_BATCH_JOB_DEFINITION", "")
 VIDEO_BATCH_CONTAINER_NAME = "encoder"
+VIDEO_BATCH_SUBMIT_TAGS = {"ManagedBy": "academy-jsw-review", "Tenant": review.TENANT_CODE}
 JSW_REVIEW_FEE_PAYMENTS = True
 R2_UPLOAD_CHECKPOINT_TABLE = review.QUEUE_PREFIX + "video-upload-checkpoints"
 VIDEO_JOB_LOCK_TABLE_NAME = review.QUEUE_PREFIX + "video-job-lock"
