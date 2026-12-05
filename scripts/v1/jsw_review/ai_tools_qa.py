@@ -60,14 +60,15 @@ def check_acknowledgements(aws, evidence):
                for job_id, job_type, _ in evidence["jobs"]}
     deadline = time.monotonic() + 60
     while pending:
-        for kind in set(pending.values()):
+        for job_id, kind in list(pending.items()):
             pages = logs.get_paginator("filter_log_events").paginate(
-                logGroupName=f"{LOG}/{kind}", startTime=start, filterPattern='"AI_JOB_SQS_ACK"')
+                logGroupName=f"{LOG}/{kind}", startTime=start,
+                filterPattern=f'"AI_JOB_SQS_ACK" "job_id={job_id}"')
             for page in pages:
                 for event in page["events"]:
                     ack = re.search(r"AI_JOB_SQS_ACK \| job_id=([\w-]+) \| queue=([\w-]+) \| message_id=([\w-]+)", event["message"])
-                    if ack and pending.get(ack[1]) == kind and ack[2] == "academy-v1-development-jsw-review-" + kind:
-                        del pending[ack[1]]
+                    if ack and ack[1] == job_id and ack[2] == "academy-v1-development-jsw-review-" + kind:
+                        pending.pop(job_id, None)
         if pending:
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"Missing exact consumer acknowledgements for {sorted(pending)}.")

@@ -27,7 +27,7 @@ def check_receipt(receipt, remove=False):
     conversions = ProblemStudioConversion.objects.filter(tenant=tenant, owner=user, title=marker, created_at__gte=since)
     conversion = conversions.get() if conversions.exists() else None
     if conversion and (
-        str(conversion.id) != receipt.get("conversionId")
+        (receipt.get("conversionId") and str(conversion.id) != receipt["conversionId"])
         or (receipt.get("conversionVersion") and conversion.version != receipt["conversionVersion"])
         or [s["name"] for s in conversion.source_files] != [marker + ".pdf"]
         or conversion.status in {"PENDING", "RUNNING"}
