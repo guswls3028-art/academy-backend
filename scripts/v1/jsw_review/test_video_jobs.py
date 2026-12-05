@@ -84,6 +84,8 @@ class ReviewVideoContracts(TestCase):
                 video_jobs.bind(definition, "a" * 40)
         valid = video_jobs.FAMILY + ":2"
         resources = video_jobs.bind(valid, "a" * 40)
-        submit, cancel = resources["Admission"]["Properties"]["PolicyDocument"]["Statement"]
+        submit, cancel, tag = resources["Admission"]["Properties"]["PolicyDocument"]["Statement"]
         self.assertEqual(submit["Resource"], [video_jobs.QUEUE_ARN, valid, video_jobs.JOB])
         self.assertEqual(cancel["Condition"]["StringEquals"]["aws:ResourceTag/ManagedBy"], "academy-jsw-review")
+        self.assertEqual(tag["Resource"], [video_jobs.QUEUE_ARN, valid])
+        self.assertEqual(set(tag["Condition"]["ForAllValues:StringEquals"]["aws:TagKeys"]), {"Tenant", "ManagedBy"})

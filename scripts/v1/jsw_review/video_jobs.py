@@ -152,6 +152,13 @@ def bind(definition, sha):
         **statement("batch:TerminateJob", JOB),
         "Condition": {"StringEquals": {"aws:ResourceTag/" + key: value for key, value in JOB_TAGS.items()}},
     }
+    tag_at_submit = {
+        **statement("batch:TagResource", [QUEUE_ARN, definition]),
+        "Condition": {
+            "StringEquals": {"aws:RequestTag/" + key: value for key, value in JOB_TAGS.items()},
+            "ForAllValues:StringEquals": {"aws:TagKeys": list(JOB_TAGS)},
+        },
+    }
     return {
         "WorkerConfiguration": permission(
             "ReviewEncoderConfiguration",
@@ -164,7 +171,7 @@ def bind(definition, sha):
             [statement("ssm:GetParameters", secret("x", "redis-password")["valueFrom"])],
         ),
         "ApiLedger": permission("ReviewVideoLedger", [ROLES["task"]], [tables()]),
-        "Admission": permission("ReviewVideoAdmission", [ROLES["task"], SERVICE + "-task"], [submit, terminate]),
+        "Admission": permission("ReviewVideoAdmission", [ROLES["task"], SERVICE + "-task"], [submit, terminate, tag_at_submit]),
     }
 
 
@@ -239,6 +246,8 @@ def check_admission(aws, definition, sha):
         ),
         ("batch:TerminateJob", [job], "", "implicitDeny"),
         ("batch:TerminateJob", [job], "aws:ResourceTag/", "allowed"),
+        ("batch:TagResource", [QUEUE_ARN, definition], "aws:RequestTag/", "allowed"),
+        ("batch:TagResource", [job, BATCH + "job-queue/academy-v1-video-batch-queue"], "aws:RequestTag/", "implicitDeny"),
     ]
     iam = aws.client("iam")
     for action, resources, tag_prefix, expected in tests:
@@ -248,6 +257,10 @@ def check_admission(aws, definition, sha):
                 dict(ContextKeyName=tag_prefix + k, ContextKeyType="string", ContextKeyValues=[v])
                 for k, v in JOB_TAGS.items()
             ]
+            if action == "batch:TagResource":
+                arguments["ContextEntries"].append(
+                    dict(ContextKeyName="aws:TagKeys", ContextKeyType="stringList", ContextKeyValues=list(JOB_TAGS))
+                )
         result = iam.simulate_custom_policy(**arguments)["EvaluationResults"][0]
         values = {
             row["EvalResourceName"]: row["EvalResourceDecision"] for row in result.get("ResourceSpecificResults", [])
