@@ -12,6 +12,8 @@ TENANT_ID = 12
 ORIGIN = f"https://{HOST}"
 BUCKET = "academy-development-jsw-review"
 QUEUE_PREFIX = "academy-v1-development-jsw-review-"
+VIDEO_QUEUE = QUEUE_PREFIX + "video"
+VIDEO_DEFINITION = "arn:aws:batch:ap-northeast-2:809466760795:job-definition/" + VIDEO_QUEUE
 RESOURCE_ENV = {
     "ACADEMY_RUNTIME_ENV": "development",
     "AWS_REGION": "ap-northeast-2",
@@ -43,8 +45,17 @@ def validate_review_environment(env):
         raise ImproperlyConfigured("DB_SSL_MODE must require PostgreSQL TLS.")
     if not re.fullmatch(r"https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com", env.get("R2_ENDPOINT", "")):
         raise ImproperlyConfigured("R2_ENDPOINT must be an HTTPS Cloudflare account endpoint.")
-    if env.get("REDIS_HOST", "") not in ("", "127.0.0.1", "::1"):
-        raise ImproperlyConfigured("REDIS_HOST must be dedicated loopback or unset.")
+    remote_cache = env.get("REDIS_HOST", "") not in ("", "127.0.0.1", "::1")
+    if remote_cache and not (
+        re.fullmatch(r"(?:master\.)?academy-jsw-review\.[a-z0-9]+\.(?:ng\.0001\.)?apn2\.cache\.amazonaws\.com", env["REDIS_HOST"])
+        and env.get("REDIS_TLS") == "true" and env.get("REDIS_PORT") == "6379"
+        and env.get("REDIS_DB") == "0" and re.fullmatch(r"[a-f0-9]{64}", env.get("REDIS_PASSWORD", ""))
+    ):
+        raise ImproperlyConfigured("REDIS_HOST requires the dedicated, authenticated TLS cache.")
+    if env.get("VIDEO_BATCH_JOB_QUEUE") or env.get("VIDEO_BATCH_JOB_DEFINITION"):
+        if not (remote_cache and env.get("VIDEO_BATCH_JOB_QUEUE") == VIDEO_QUEUE and
+                re.fullmatch(re.escape(VIDEO_DEFINITION) + r":[1-9][0-9]*", env.get("VIDEO_BATCH_JOB_DEFINITION", ""))):
+            raise ImproperlyConfigured("VIDEO_BATCH_JOB_QUEUE and VIDEO_BATCH_JOB_DEFINITION require the dedicated version and cache.")
     if env.get("SOLAPI_MOCK", "").lower() not in ("1", "true", "yes"):
         raise ImproperlyConfigured("SOLAPI_MOCK must enable the mock provider.")
 
@@ -56,7 +67,7 @@ def validate_review_environment(env):
         "BILLING_KEY_ENCRYPTION_PRIMARY_KEY", "BILLING_KEY_ENCRYPTION_FALLBACK_KEYS",
         "AWS_ROOT_ACCESS_KEY_ID", "AWS_ROOT_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "AI_WORKER_INSTANCE_ID", "VIDEO_WORKER_INSTANCE_ID",
-        "VIDEO_BATCH_JOB_QUEUE", "VIDEO_BATCH_JOB_DEFINITION", "HOMEWORK_PREVIEW_BATCH_JOB_QUEUE",
+        "HOMEWORK_PREVIEW_BATCH_JOB_QUEUE",
         "HOMEWORK_PREVIEW_BATCH_JOB_DEFINITION", "R2_ADMIN_PUBLIC_BASE_URL", "R2_PUBLIC_BASE_URL",
         "MESSAGING_TENANT_BINDING_FALLBACK_KEYS", "MESSAGING_DRY_RUN_TRIGGERS",
     ):

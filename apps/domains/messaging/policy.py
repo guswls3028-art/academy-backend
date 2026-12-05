@@ -232,7 +232,7 @@ def is_messaging_restricted(tenant_id: int) -> bool:
 
 def get_owner_tenant_id() -> int:
     """공용 알림톡 발송/템플릿을 소유하는 tenant ID."""
-    return getattr(settings, "OWNER_TENANT_ID", 1)
+    return getattr(settings, "MESSAGING_COMMON_OWNER_TENANT_ID", getattr(settings, "OWNER_TENANT_ID", 1))
 
 
 def get_test_tenant_id() -> int:

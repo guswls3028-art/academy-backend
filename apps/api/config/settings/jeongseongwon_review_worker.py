@@ -20,6 +20,10 @@ if (
 from .worker import *  # noqa: E402,F403
 
 OWNER_TENANT_ID = TEST_TENANT_ID = -1
+if os.environ.get("WORKER_TYPE") == "MESSAGING":
+    MESSAGING_COMMON_OWNER_TENANT_ID = review.TENANT_ID
+    SOLAPI_KAKAO_PF_ID = "development-mock-pfid"
+    SOLAPI_SENDER = "01000000000"
 API_BASE_URL = review.ORIGIN
 ALLOWED_HOSTS = [review.HOST]
 AI_QUOTA_REQUIRED_TENANT_ID = review.TENANT_ID

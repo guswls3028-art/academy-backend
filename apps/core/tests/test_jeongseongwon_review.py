@@ -40,6 +40,18 @@ def isolated_env():
 
 
 class ReviewStartupContractTests(SimpleTestCase):
+    def test_dev_encoder_requires_exact_batch_resources_and_authenticated_cache(self):
+        env = {
+            **isolated_env(), "REDIS_HOST": "master.academy-jsw-review.abcdef.apn2.cache.amazonaws.com",
+            "REDIS_PORT": "6379", "REDIS_DB": "0", "REDIS_TLS": "true", "REDIS_PASSWORD": secrets.token_hex(32),
+            "VIDEO_BATCH_JOB_QUEUE": review.VIDEO_QUEUE, "VIDEO_BATCH_JOB_DEFINITION": review.VIDEO_DEFINITION + ":2",
+        }
+        review.validate_review_environment(env)
+        for key, value in (("REDIS_TLS", "false"), ("REDIS_PASSWORD", ""), ("REDIS_HOST", "127.0.0.1"),
+                           ("VIDEO_BATCH_JOB_QUEUE", ""), ("VIDEO_BATCH_JOB_DEFINITION", review.VIDEO_DEFINITION)):
+            with self.subTest(key=key), self.assertRaises(ImproperlyConfigured):
+                review.validate_review_environment({**env, key: value})
+
     def test_worker_settings_resolve_only_the_dedicated_resources(self):
         env = {
             **isolated_env(), "DJANGO_SETTINGS_MODULE": MODULE + "_worker", "DB_PORT": "6432",

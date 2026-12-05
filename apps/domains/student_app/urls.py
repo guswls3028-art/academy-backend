@@ -25,6 +25,7 @@ from .results.views import (
 )
 from .profile.views import StudentProfileView
 from apps.support.student_app.fee_route_dependencies import (
+    review_payment_routes,
     StudentFeeInvoiceListView,
     StudentFeeInvoiceDetailView,
     StudentFeePaymentListView,
@@ -92,5 +93,6 @@ urlpatterns = [
     # Fees (수납 조회)
     path("fees/invoices/", StudentFeeInvoiceListView.as_view()),
     path("fees/invoices/<int:pk>/", StudentFeeInvoiceDetailView.as_view()),
+    *review_payment_routes(),
     path("fees/payments/", StudentFeePaymentListView.as_view()),
 ]

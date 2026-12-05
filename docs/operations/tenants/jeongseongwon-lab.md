@@ -10,8 +10,14 @@
 
 - **학원과 계정.** 개발 DB에 활성 학원 `12 / jeongseongwon-lab`과 정확한 개발 도메인을 등록하고 검수 계정을 신규 발급한다. 도메인이 잘못됐거나 요청의 테넌트가 다르면 API가 거절한다. 세션 쿠키와 CSRF 쿠키는 개발 호스트의 HTTPS에 한정한다. 이 학원은 개발 구독 검사에서 면제되며 결제 API·플랫폼 콘솔·내부 워커 경로는 외부에 열지 않는다.
 - **전용 자원.** PostgreSQL은 TLS로 `academy_api_development_jsw_review`에 `academy_api_development_jsw_review_app` 역할로 접속한다. 모든 R2 용도의 버킷은 비공개 `academy-development-jsw-review`다. AWS 리전은 `ap-northeast-2`이며 SQS 이름은 `academy-v1-development-jsw-review-` 뒤에 `ai`, `tools`, `messaging`, `video-delete-r2`를 붙인다. 검수 버킷 키와 AWS 서비스 역할을 이 자원들로 제한한다. 검수 인스턴스에 공용 자격증명 파일을 마운트하지 않는다. 정확한 환경 변수명은 [기동 검사](../../../apps/api/config/settings/jeongseongwon_review_env.py)에 있다.
-- **키와 외부 호출.** 비밀 저장소에서 고유한 DB 비밀번호와 Django·HLS·메시징 서명 키를 각각 생성한다. R2 계정 HTTPS 엔드포인트와 전용 자격증명을 주입하고 `SOLAPI_MOCK=true`를 사용한다. 이메일은 개발 더미 백엔드를 사용한다. 외부 공급자 키와 Batch 설정은 비워 둔다. 과제 사진은 전용 R2의 서명 URL로 읽는다. 일반 영상 서명은 같은 호스트의 `/media/tenants/12/video/hls/…`용이며 전용 [미디어 Worker](../../../infra/cdn_worker/wrangler.jeongseongwon-review.toml)가 개발 서명을 확인하고 같은 영상의 재생목록과 구간만 전송한다. 제출영상 재생은 별도 `/review-media/…` 경로에서 입장 검사를 거친다.
+- **키와 외부 호출.** 비밀 저장소에서 고유한 DB 비밀번호와 Django·HLS·메시징 서명 키를 각각 생성한다. R2 계정 HTTPS 엔드포인트와 전용 자격증명을 주입하고 `SOLAPI_MOCK=true`를 사용한다. 이메일은 개발 더미 백엔드를 사용한다. 외부 문자·결제 공급자 키는 비워 둔다. 영상 인코딩을 켤 때는 전용 Batch 큐와 버전이 지정된 작업 정의, 인증된 전용 TLS 캐시를 함께 지정한다. 강사가 강의 영상을 올리면 해당 작업이 전용 DB에 진행률과 완료 상태를 저장하고 비공개 버킷에 HLS를 기록한다. 강사 화면과 학생 재생 화면을 새로 열어 실제 영상 구간까지 확인한다. 과제 사진은 전용 R2의 서명 URL로 읽는다. 일반 영상 서명은 같은 호스트의 `/media/tenants/12/video/hls/…`용이며 전용 [미디어 Worker](../../../infra/cdn_worker/wrangler.jeongseongwon-review.toml)가 개발 서명을 확인하고 같은 영상의 재생목록과 구간만 전송한다. 제출영상 재생은 별도 `/review-media/…` 경로에서 입장 검사를 거친다.
 - **공개 전 검증.** 마이그레이션·학원 생성 후 실제 이미지와 서비스 역할로 `python manage.py check_jsw_review_runtime --production-db <운영_DB명>`을 실행한다. 이 명령은 검수 DB 안에서 현재 DB·역할·TLS와 운영/상시 QA DB의 CONNECT 거부를 읽고, 학원·도메인과 전용 버킷·큐의 접근을 확인한다. R2 키의 버킷 제한과 AWS 역할의 허용 범위는 할당 정책으로 별도 확인한다. 합성 교사·학생으로 로그인, 새로고침, 사진 제출과 교사 재열람을 검증한다. 실패하면 진입을 열기 전에 설정·권한·도메인을 고치고 같은 이미지로 다시 확인한다.
+
+### 모의 알림과 수강료 결제
+
+전용 워커가 준비된 뒤 API의 `JSW_REVIEW_MOCK_DELIVERY=1`로 공용 알림톡 테스트 경로를 연다. 실제 발송과 동일한 수신자·승인 봉투 검사 및 중복 방지를 적용하고 공급자 접수만 모의 처리한다. 모바일과 교사 발송 내역에서 결과를 확인한다. 운영 발송 키, SMS·LMS 대체 전송, 정기 결제를 사용하지 않는다.
+
+학생 또는 학부모는 본인 또는 선택한 자녀의 청구서에서 남은 금액을 테스트 결제할 수 있다. 전용 사이트의 `POST /api/v1/student/fees/invoices/{id}/test-payment/`는 현재 청구 금액과 기존 수납액을 행 잠금 안에서 검사하고 테스트 메모가 있는 수납 한 건을 기록한다. 재시도는 같은 시도 키로 원래 영수증을 반환한다. 금액이 변경되면 409를 표시하고 최신 청구서를 다시 읽는다. 교사가 수납 내역에서 같은 영수증과 잔액을 확인한다.
 
 ### AI 분석과 문서 변환
 
