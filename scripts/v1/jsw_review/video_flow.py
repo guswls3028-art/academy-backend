@@ -10,7 +10,8 @@ def main():
     import boto3
     import django
     from django.core.management import call_command
-    from django.db import connection
+    from django.db import connection, transaction
+    from django.db.models import Max
     from apps.api.config.settings import jeongseongwon_review_env as review
 
     django.setup()
@@ -46,9 +47,13 @@ def main():
     assert hashlib.sha256(sampledata).hexdigest() == "4a8669333c0ea670878b24be2d32b62802364d74b12dafc36bb2901417174ca3"
     raw = f"tenants/12/video/raw/{original.session_id}/{name}.ts"
     assert not Video.all_with_deleted.filter(tenant_id=12, title=name).exists()
-    video = Video.objects.create(
-        tenant_id=12, session_id=original.session_id, title=name, status=Video.Status.UPLOADED, file_key=raw
-    )
+    with transaction.atomic():
+        session = type(original.session).objects.select_for_update().get(pk=original.session_id, lecture__tenant_id=12)
+        last = Video.objects.filter(tenant_id=12, session=session, folder__isnull=True).aggregate(last=Max("order"))
+        video = Video.objects.create(
+            tenant_id=12, session=session, title=name, status=Video.Status.UPLOADED, file_key=raw,
+            order=(last["last"] or 0) + 1,
+        )
     pk = video.pk
     prefix = f"tenants/12/video/hls/{pk}/"
     written = False
