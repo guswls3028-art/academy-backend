@@ -101,6 +101,7 @@ try {
   assert.match(await proposal.innerText(), /5|다섯|five/iu);
   assert.equal(await prompt.inputValue(), original);
   await page.reload();
+  await page.getByRole("button", { name: /1번.*Find the sum/ }).click();
   await expect(proposal).toBeVisible();
   assert.equal(await prompt.inputValue(), original);
   await passed("model-proposal-persisted-separately");

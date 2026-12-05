@@ -82,7 +82,9 @@ def check_receipt(receipt, remove=False):
     ids = [j.job_id for j in jobs]
     scope = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id__in=ids)
     results = AIResultModel.objects.filter(job__in=scope)
-    redis_keys = [key for job in ids for key in (f"tenant:{tenant.pk}:job:{job}:progress", f"job:{job}:status")]
+    redis_keys = [key for job in ids for key in (
+        f"tenant:{tenant.pk}:job:{job}:status", f"tenant:{tenant.pk}:job:{job}:progress", f"job:{job}:status",
+    )]
     usage = list(AIUsageModel.objects.filter(tenant=tenant, kind="problem_studio_transcription",
                                              updated_at__gte=since).values_list("day", "count"))
     summary = {
