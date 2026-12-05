@@ -49,6 +49,7 @@ def run_browser(aws, artifact, args):
                                                                   "USERPROFILE", "TEMP", "TMP", "HOME", "DISPLAY",
                                                                   "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES"}}
     env["JSW_BROWSER_PASSWORD"] = accounts["teacher"]
+    env["JSW_STUDENT_PASSWORD"] = accounts["student"]
     subprocess.run(["node", str(ROOT / "ai_tools_browser.mjs"), args.frontend, str(args.receipt.resolve()), expected],
                    check=True, env=env)
 

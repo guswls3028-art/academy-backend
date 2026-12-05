@@ -12,10 +12,12 @@ const { PDFDocument, StandardFonts } = require("pdf-lib");
 const JSZip = require("jszip");
 const origin = "https://dev.xn--oj4bo6fugp3an0c.com";
 const teacherPassword = process.env.JSW_BROWSER_PASSWORD;
+const studentPassword = process.env.JSW_STUDENT_PASSWORD;
 delete process.env.JSW_BROWSER_PASSWORD;
-assert.ok(teacherPassword);
+delete process.env.JSW_STUDENT_PASSWORD;
+assert.ok(teacherPassword && studentPassword);
 const marker = "qa-jsw-ai-tools-" + Date.now();
-const evidence = { marker, version: expectedVersion, conversionId: null, pptJob: null, tokens: [], checks: [] };
+const evidence = { marker, version: expectedVersion, conversionId: null, pptJob: null, tokens: [], studentTokens: [], checks: [] };
 const save = () => writeFile(receiptPath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
 await writeFile(receiptPath, JSON.stringify(evidence), { flag: "wx", mode: 0o600 });
 const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -154,6 +156,27 @@ try {
   const [again] = await Promise.all([page.waitForEvent("download"), redownload.click()]);
   const checked = await JSZip.loadAsync(await readFile(await again.path()));
   assert.equal(await checked.file("ppt/slides/slide1.xml").async("string"), await pptx.file("ppt/slides/slide1.xml").async("string"));
+  const other = await browser.newContext();
+  try {
+    const tenantHeaders = { Origin: origin, Referer: origin + "/login/jeongseongwon-lab", "X-Tenant-Code": "jeongseongwon-lab" };
+    const login = await other.request.post(origin + api + "token/", {
+      headers: tenantHeaders,
+      data: { username: "review-student", password: studentPassword, tenant_code: "jeongseongwon-lab" },
+    });
+    assert.equal(login.status(), 200);
+    const tokens = await login.json();
+    const jti = JSON.parse(Buffer.from(tokens.refresh.split(".")[1], "base64url").toString()).jti;
+    assert.match(jti, /^[0-9a-f]{32}$/);
+    evidence.studentTokens.push(jti);
+    await save();
+    for (const target of [convPath + evidence.conversionId + "/", api + "jobs/" + evidence.pptJob + "/progress/"]) {
+      const denied = await other.request.get(origin + target, { headers: { ...tenantHeaders, Authorization: "Bearer " + tokens.access } });
+      assert.ok([403, 404].includes(denied.status()), "student must be denied this teacher's result");
+    }
+    await passed("student-denied-teacher-conversion-and-ppt-result");
+  } finally {
+    await other.close();
+  }
   await passed("invalid-input-recovered-and-real-pptx-downloaded-after-reload");
 } catch (error) {
   console.error(String(error.message).replace(/https?:\/\/[^\s'"]+/g, "[URL]").slice(0, 1400));

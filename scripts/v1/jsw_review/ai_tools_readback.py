@@ -34,9 +34,13 @@ def check_receipt(receipt, remove=False):
     ):
         raise RuntimeError("The exact synthetic conversion must be terminal and unmodified.")
     token_ids = receipt["tokens"]
-    if not all(re.fullmatch(r"[a-f0-9]{32}", jti) for jti in token_ids):
+    student_ids = receipt.get("studentTokens", [])
+    if not all(re.fullmatch(r"[a-f0-9]{32}", jti) for jti in [*token_ids, *student_ids]):
         raise ValueError("Unexpected browser token ID.")
     tokens = OutstandingToken.objects.filter(user=user, jti__in=token_ids)
+    if student_ids:
+        student = get_user_model().objects.get(tenant=tenant, username=user_internal_username(tenant, "review-student"))
+        tokens = tokens | OutstandingToken.objects.filter(user=student, jti__in=student_ids)
     jobs = []
     prefix = ""
     keys = set()
