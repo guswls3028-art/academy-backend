@@ -1,5 +1,7 @@
 from pathlib import Path
 import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -12,6 +14,26 @@ finally:
 
 
 class ReviewVideoContracts(TestCase):
+    def test_canary_supplies_the_parameter_referenced_by_the_job_definition(self):
+        aws = Mock()
+        submit = aws.client.return_value.submit_job
+        submit.return_value = {"jobId": "synthetic-check"}
+        sha = "a" * 40
+        definition = video_jobs.FAMILY + ":1"
+        result = {"status": "SUCCEEDED", "ecsProperties": {"taskProperties": [{"containers": []}]}}
+        with (
+            patch.object(video_jobs, "session", return_value=aws),
+            patch.object(video_jobs, "receipt", return_value=({"sourceSha": sha}, {"headRefOid": sha})),
+            patch.object(video_jobs, "matched"),
+            patch.object(video_jobs, "locked", return_value=nullcontext(lambda: None)),
+            patch.object(video_jobs, "wait_job", return_value=result),
+        ):
+            video_jobs.main(SimpleNamespace(action="canary", run=1, product=None, definition=definition))
+        request = submit.call_args.kwargs
+        encoder, = request["ecsPropertiesOverride"]["taskProperties"][0]["containers"]
+        self.assertEqual(encoder["command"], [request["parameters"]["job_id"]])
+        self.assertEqual(request["parameters"]["job_id"], "check")
+
     def test_fargate_request_matches_wire_shape_and_scopes_credentials(self):
         import boto3
         from botocore.validate import validate_parameters

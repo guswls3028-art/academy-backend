@@ -315,6 +315,7 @@ def main(args):
             jobName="qa-jsw-video-" + uuid4().hex[:12],
             jobQueue=QUEUE_ARN,
             jobDefinition=definition,
+            parameters={"job_id": "check"},
             ecsPropertiesOverride={
                 "taskProperties": [
                     {
