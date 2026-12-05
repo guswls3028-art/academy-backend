@@ -16,7 +16,8 @@ class WorkerInfrastructureTests(TestCase):
             resources = workers.worker_roles(kind)
             task = resources["Task"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             self.assertEqual(task[0]["Resource"].split(":")[-1], workers.PREFIX + kind)
-            self.assertEqual(task[0]["Action"], workers.CONSUME)
+            expected = [*workers.CONSUME, "sqs:SendMessage"] if kind=="messaging" else workers.CONSUME
+            self.assertEqual(task[0]["Action"], expected)
             self.assertNotIn("sqs:SendMessage", workers.CONSUME)
             if kind == "ai":
                 self.assertEqual(task[1]["Resource"], workers.PROFILE_ARN)

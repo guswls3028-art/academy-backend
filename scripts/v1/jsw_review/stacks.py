@@ -41,8 +41,12 @@ def locked(label):
         action("release")
 
 
-def stack(aws, name, resources):
-    if name not in {"academy-jsw-review-build", "academy-jsw-review-runtime"}:
+def stack(aws, name, resources, *, wait_checks=120):
+    if name not in {
+        "academy-jsw-review-build", "academy-jsw-review-runtime", "academy-jsw-review-video",
+        "academy-jsw-review-ai", "academy-jsw-review-tools", "academy-jsw-review-messaging",
+        "academy-jsw-review-video-build", "academy-jsw-review-video-roles", "academy-jsw-review-video-access",
+    }:
         raise ValueError("Unexpected stack.")
     cf = aws.client("cloudformation")
     template = json.dumps({"AWSTemplateFormatVersion": "2010-09-09", "Resources": resources}, separators=(",", ":"))
@@ -67,7 +71,7 @@ def stack(aws, name, resources):
             if "No updates are to be performed" not in exc.response["Error"]["Message"]:
                 raise
             return
-    for _ in range(120):
+    for _ in range(wait_checks):
         current = cf.describe_stacks(StackName=name)["Stacks"][0]["StackStatus"]
         if current in ("CREATE_COMPLETE", "UPDATE_COMPLETE"):
             return

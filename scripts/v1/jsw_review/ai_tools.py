@@ -26,7 +26,8 @@ def worker_roles(kind):
     service = f"{CLUSTER}-{kind}"
     log = f"{LOG}/{kind}"
     queue = f"arn:aws:sqs:{REGION}:{ACCOUNT}:{PREFIX}{kind}"
-    task = [statement(CONSUME, queue)]
+    actions = [*CONSUME, "sqs:SendMessage"] if kind == "messaging" else CONSUME
+    task = [statement(actions, queue)]
     if kind == "ai":
         task += [
             statement("bedrock:InvokeModel", PROFILE_ARN),
@@ -132,7 +133,9 @@ def verify_permissions(aws, kind):
     outside = queue_prefix + "academy-v1-ai-queue"
     checks = [
         ("task", CONSUME, [queue], "allowed"),
-        ("task", ["sqs:SendMessage", "sqs:PurgeQueue", "sqs:SetQueueAttributes"], [queue], "implicitDeny"),
+        ("task", ["sqs:PurgeQueue", "sqs:SetQueueAttributes"], [queue], "implicitDeny"),
+        ("task", ["sqs:SendMessage"], [queue], "allowed" if kind=="messaging" else "implicitDeny"),
+        ("task", ["sqs:SendMessage"], [*others, outside], "implicitDeny"),
         ("task", CONSUME, [*others, outside], "implicitDeny"),
         ("task", ["ssm:GetParameters"], [secret("x", "app")["valueFrom"]], "implicitDeny"),
         ("execution", ["ssm:GetParameters"], [secret("x", name)["valueFrom"] for name in ("db", "db-client", "r2", "app", "redis-password")], "allowed"),

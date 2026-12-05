@@ -188,9 +188,57 @@ def main(args):
     art, pr = receipt(args.run)
     with locked("fargate-" + args.action) as guard:
         config = task_definition(aws, art)
+        if args.video_definition:
+            from video_jobs import QUEUE, QUEUE_ARN, matched
+            from video_foundation import private_cache
+
+            matched(aws, args.video_definition, art, args.video_product)
+            job = aws.client("batch").describe_jobs(jobs=[args.video_canary])["jobs"][0]
+            assert (
+                job["status"] == "SUCCEEDED"
+                and job["jobQueue"] == QUEUE_ARN
+                and job["jobDefinition"] == args.video_definition
+            )
+            assert job["jobName"].startswith("qa-jsw-video-") and any(
+                c["name"] == "encoder" and c["command"] == ["check"]
+                for c in job["ecsProperties"]["taskProperties"][0]["containers"]
+            )
+            env, parameter = private_cache(aws)
+            assert parameter == "/academy/jsw-review/redis-password"
+            api = next(c for c in config["containerDefinitions"] if c["name"] == "api")
+            api["secrets"].append(secret("REDIS_PASSWORD", "redis-password"))
+            env.update(VIDEO_BATCH_JOB_QUEUE=QUEUE, VIDEO_BATCH_JOB_DEFINITION=args.video_definition)
+            api["environment"].extend({"name": k, "value": v} for k, v in env.items())
+        if args.mock_delivery:
+            name = CLUSTER + "-messaging"
+            service = ecs.describe_services(cluster=CLUSTER, services=[name], include=["TAGS"])["services"][0]
+            assert all(dict((x["key"], x["value"]) for x in service["tags"]).get(k) == v for k, v in TAGS.items())
+            assert service["status"] == "ACTIVE" and service["runningCount"] >= 1
+            worker = ecs.describe_task_definition(taskDefinition=service["taskDefinition"], include=["TAGS"])
+            assert dict((x["key"], x["value"]) for x in worker["tags"])["ApiSource"] == art["sourceSha"]
+            api = next(c for c in config["containerDefinitions"] if c["name"] == "api")
+            api["environment"].append({"name": "JSW_REVIEW_MOCK_DELIVERY", "value": "1"})
         stamp = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
-        if args.action in ("rehearse", "migrate"):
+        if args.action in ("rehearse", "migrate", "video-flow"):
             purpose = "jsw-review-rehearsal"
+            if args.action == "video-flow":
+                from uuid import uuid4
+
+                if not args.video_definition or pr["headRefOid"] != art["sourceSha"]:
+                    raise ValueError("The private encode requires the current, rehearsed candidate.")
+                config["family"] = CLUSTER + "-video-flow"
+                config["containerDefinitions"] = [c for c in config["containerDefinitions"] if c["name"] != "connector"]
+                api = next(c for c in config["containerDefinitions"] if c["name"] == "api")
+                api.pop("healthCheck")
+                api["secrets"] = [s for s in api["secrets"] if s["name"] != "JSW_ORIGIN_TOKEN"]
+                api["environment"].append({"name": "JSW_VIDEO_CASE", "value": str(uuid4())})
+                setup_source = (ROOT / "api_runtime.py").read_text(encoding="utf8")
+                flow_source = (ROOT / "video_flow.py").read_text(encoding="utf8")
+                api["command"] = [
+                    f"m={{'__name__':'review_setup'}};exec(compile({setup_source!r},'api_runtime.py','exec'),m);m['configure']()\n"
+                    + flow_source
+                ]
+                purpose = "jsw-review-video-flow"
             if args.action == "migrate":
                 if pr["headRefOid"] != art["sourceSha"]:
                     raise RuntimeError("Only the current review PR candidate may migrate.")
@@ -258,13 +306,21 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["rehearse", "migrate", "promote"])
+    parser.add_argument("action", choices=["rehearse", "migrate", "promote", "video-flow"])
     parser.add_argument("--run", type=int, required=True)
     parser.add_argument("--rehearsal")
+    parser.add_argument("--video-definition")
+    parser.add_argument("--video-canary")
+    parser.add_argument("--video-product")
+    parser.add_argument("--mock-delivery", action="store_true")
     parser.add_argument(
         "--seed-exam", action="store_true", help="Provision the requested synthetic exam examples after migration."
     )
     args = parser.parse_args()
+    if any([args.video_definition, args.video_canary, args.video_product]) and not all(
+        [args.video_definition, args.video_canary, args.video_product]
+    ):
+        parser.error("Provide the matching definition, successful canary job ID and product checkout.")
     if args.action == "promote" and not args.rehearsal:
         parser.error("Provide the verified rehearsal task ARN.")
     if args.seed_exam and args.action != "migrate":
