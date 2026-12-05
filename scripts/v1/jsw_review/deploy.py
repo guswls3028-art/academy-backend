@@ -222,6 +222,7 @@ def main(args):
         if args.action in ("rehearse", "migrate", "video-flow"):
             purpose = "jsw-review-rehearsal"
             if args.action == "video-flow":
+                import base64
                 from uuid import uuid4
 
                 if not args.video_definition or pr["headRefOid"] != art["sourceSha"]:
@@ -232,6 +233,10 @@ def main(args):
                 api.pop("healthCheck")
                 api["secrets"] = [s for s in api["secrets"] if s["name"] != "JSW_ORIGIN_TOKEN"]
                 api["environment"].append({"name": "JSW_VIDEO_CASE", "value": str(uuid4())})
+                api["environment"].append({
+                    "name": "JSW_VIDEO_SAMPLE",
+                    "value": base64.b64encode((ROOT / "encoder-smoke.mp4").read_bytes()).decode("ascii"),
+                })
                 setup_source = (ROOT / "api_runtime.py").read_text(encoding="utf8")
                 flow_source = (ROOT / "video_flow.py").read_text(encoding="utf8")
                 api["command"] = [

@@ -1,5 +1,6 @@
 """Submit a synthetic source from the candidate API and verify its stored HLS. Runs inside Fargate."""
 
+import base64
 import hashlib
 import os
 import time
@@ -43,9 +44,10 @@ def main():
     bucket = review.BUCKET
     sample = OpsAuditLog.objects.get(target_tenant_id=12, action="jsw_review.demo_video.v1.ready")
     original = Video.objects.get(tenant_id=12, pk=sample.payload["video_id"], status=Video.Status.READY)
-    sampledata = r2.get_object(Bucket=bucket, Key=f"tenants/12/video/hls/{original.pk}/720p/part-00.ts")["Body"].read()
-    assert hashlib.sha256(sampledata).hexdigest() == "4a8669333c0ea670878b24be2d32b62802364d74b12dafc36bb2901417174ca3"
-    raw = f"tenants/12/video/raw/{original.session_id}/{name}.ts"
+    # Use an original MP4 with seek points. A single HLS playback fragment is not a complete source upload.
+    sampledata = base64.b64decode(os.environ.pop("JSW_VIDEO_SAMPLE"), validate=True)
+    assert hashlib.sha256(sampledata).hexdigest() == "62720a44d55b541c6454db67400966ce920c3277670dd415a6db42f205b13242"
+    raw = f"tenants/12/video/raw/{original.session_id}/{name}.mp4"
     assert not Video.all_with_deleted.filter(tenant_id=12, title=name).exists()
     with transaction.atomic():
         session = type(original.session).objects.select_for_update().get(pk=original.session_id, lecture__tenant_id=12)
@@ -61,7 +63,7 @@ def main():
     try:
         assert not r2.list_objects_v2(Bucket=bucket, Prefix=prefix).get("Contents")
         r2.put_object(
-            Bucket=bucket, Key=raw, Body=sampledata, ContentType="video/mp2t", IfNoneMatch="*", Metadata={"qa": token}
+            Bucket=bucket, Key=raw, Body=sampledata, ContentType="video/mp4", IfNoneMatch="*", Metadata={"qa": token}
         )
         written = True
         attempt = create_job_and_submit_batch(video)
@@ -79,7 +81,7 @@ def main():
             job.state == "SUCCEEDED"
             and video.status == "READY"
             and video.hls_path == prefix + "master.m3u8"
-            and video.duration > 0
+            and 5 <= video.duration <= 7
         ), (job.state, video.status)
         master = r2.get_object(Bucket=bucket, Key=video.hls_path)["Body"].read()
         assert master.startswith(b"#EXTM3U")
