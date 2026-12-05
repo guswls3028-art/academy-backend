@@ -13,6 +13,10 @@ python -B -m unittest scripts.v1.jsw_review.test_identity -v
 
 ## ECS 배포 시 권한
 
+AI·Tools·메시징 소비자는 프로세스별 전용 Fargate 서비스와 역할을 쓴다. `ai_tools.py roles --kind KIND`는 해당 작업자의 역할·로그·경보를 준비하고 IAM의 실제 정책 결정을 조회한다. 소비자는 자기 큐에서 수신·삭제·가시성 갱신을 할 수 있다. 실행 역할은 해당 이미지와 DB 프록시를 가져오고 작업자의 DB·R2·TLS 캐시 비밀을 주입한다. AI만 서울의 글로벌 Nova 2 Lite 프로필을 호출할 수 있으며 직접 모델 접근은 허용하지 않는다. 프로필은 국외에서 처리될 수 있고, 정성원 검수 화면은 합성 자료와 교사 동의를 전제로 한다. [AWS 글로벌 추론 프로필](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)
+
+공식 후보 영수증과 이미지 검사 통과 후 `ai_tools.py rehearse --kind KIND --run RUN`으로 전용 태스크를 띄운다. 태스크는 자기 역할·DB·학원·비공개 버킷·큐·TLS 캐시를 확인한 후 패키지의 워커 진입점을 실행한다. 합성 작업에서 성공한 DB 결과, 큐 ACK와 화면에서 내려받은 실제 산출물을 확인한 뒤 `ai_tools.py promote --kind KIND --run RUN --rehearsal ARN`으로 같은 정의를 승격한다. 서비스가 해당 정의에서 정상인 것을 확인하고 리허설 태스크를 종료한다. 큐에서 20분 이상 기다리는 작업과 AI·Tools의 15분 내 작업 실패 2건은 전용 CloudWatch 경보로 확인한다. 실패 시 담당자는 전용 서비스 로그에서 작업 ID와 큐 ACK를 대조하고 원본·체크포인트를 보존한 채 다시 시도한다.
+
 | 주체 | 실행 시점 | 허용 범위 |
 | --- | --- | --- |
 | `academy-jsw-review-task` | Django API에서 AWS SDK 사용 | 전용 큐 네 개에서 `GetQueueUrl`, `GetQueueAttributes`, `SendMessage` |
