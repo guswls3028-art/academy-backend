@@ -45,6 +45,16 @@ rollback·변경 후 재조회 조건을 따른다. 특히 OMR 정답표가 없�
 매시 2분에 평가하도록 예약된다. GitHub 스케줄은 지연될 수 있으므로 실제 평가
 주기는 workflow 실행시각과 `cron.check_dev_alerts` 감사 로그로 확인한다.
 
+크론은 성공한 릴리스 manifest의 API digest가 호스트에 있으면 그대로 실행한다.
+새 digest이거나 로컬 이미지가 정리됐으면 ECR 인증 후 해당 digest를 받는다.
+두 경우 모두 실행 직전에 SSM에서 운영 설정을 다시 읽는다.
+
+일반 실행에서는 PDF 정리, 푸시 처리, 사용자 오류 검사를 순서대로 시도한다.
+앞 단계가 실패해도 다음 검사를 수행하고, 한 단계라도 실패하면 크론이 실패한다.
+이전 이미지에 PDF 정리 명령이 없으면 그 단계만 건너뛴다. `dry_run=true`는
+PDF 정리와 푸시를 실행하지 않고 알림 규칙을 평가한다. 실패한 단계는 SSM
+출력에서 확인하고, 오류 검사 자체의 결과는 `cron.check_dev_alerts`에서 확인한다.
+
 - API 사용자 경로의 HTTP 5xx
 - 브라우저 React/window/unhandled-rejection 오류
 - 공용 `문제 신고` 모달 접수
