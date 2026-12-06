@@ -5,6 +5,7 @@ import subprocess
 import base64
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,7 +55,7 @@ ECR_CLEANUP = REPO_ROOT / "scripts" / "v1" / "ecr-cleanup.py"
 DEPLOYMENT_LOCK = REPO_ROOT / "scripts" / "v1" / "deployment_lock.py"
 RELEASE_FRESHNESS = REPO_ROOT / "scripts" / "v1" / "release_freshness.py"
 WEEKLY_CLEANUP_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "weekly-ecr-cleanup.yml"
-DEV_ALERTS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "dev-alerts-cron.yml"
+DEV_ALERTS_SCRIPT = REPO_ROOT / "scripts" / "v1" / "inline" / "run-dev-alerts-cron.sh"
 STATIC_GHA_IAM = REPO_ROOT / "infra" / "worker_asg" / "iam_policy_gha_ecr_build.json"
 ROLLBACK_ASG = REPO_ROOT / "scripts" / "v1" / "rollback-asg.ps1"
 ROLLBACK_VIDEO = REPO_ROOT / "scripts" / "v1" / "rollback-video.ps1"
@@ -1647,15 +1648,90 @@ def test_runtime_worker_sqs_iam_converger_is_locked_and_readback_only_beyond_pol
     assert "register-job-definition" not in source
 
 
-def test_dev_alerts_cron_reconciles_failed_wrong_note_pdf_objects_safely() -> None:
-    workflow = DEV_ALERTS_WORKFLOW.read_text(encoding="utf-8")
-
-    assert "python manage.py help cleanup_failed_wrong_note_pdfs" in workflow
-    assert "python manage.py cleanup_failed_wrong_note_pdfs --silent --limit 50" in workflow
-    assert 'if [ "$DRY_RUN" = "true" ]; then' in workflow
-    assert "TEST_SMS" not in workflow
-    assert 'CLEANUP_COMMAND=""' in workflow
-    assert "${CLEANUP_COMMAND}${PUSH_COMMAND}python manage.py check_dev_alerts" in workflow
+@pytest.mark.parametrize(("dry", "full", "cached", "failure", "has_cleanup"), [
+    (False, False, True, "", True),
+    (False, True, False, "", False),
+    (True, False, True, "", True),
+    (True, True, False, "check_dev_alerts", True),
+    (False, False, True, "cleanup_failed_wrong_note_pdfs", True),
+    (False, True, True, "dispatch_platform_push", True),
+    (False, False, True, "help", True),
+    (False, False, False, "pull", True),
+])
+def test_dev_alerts_cron_runs_independent_tasks_and_reuses_verified_image(
+    tmp_path, monkeypatch, dry, full, cached, failure, has_cleanup,
+) -> None:
+    image = "example.invalid/academy-api@sha256:" + "a" * 64
+    monkeypatch.setenv("EXPECTED_IMAGE", image)
+    monkeypatch.setenv("CACHED", str(int(cached)))
+    monkeypatch.setenv("FAIL", failure or "none")
+    monkeypatch.setenv("HAS_CLEANUP", str(int(has_cleanup)))
+    monkeypatch.setenv("PYTHON_BIN", Path(sys.executable).as_posix())
+    # Keep the SSM host and Docker boundaries local. Execute the actual container
+    # script with its original argv and substitute only the management commands.
+    adapters = r"""
+aws() {
+    echo "aws $1 $2" >> calls
+    case "$1 $2" in
+        'ssm get-parameter') echo '{"SYNTHETIC":"yes"}' ;;
+        'ecr get-login-password') echo fake ;;
+        *) return 1 ;;
+    esac
+}
+mktemp() { command mktemp ./api.env.XXXXXX; }
+mv() { test "$2" = /opt/api.env && command mv "$1" ./env; }
+python3() { "$PYTHON_BIN" "$@"; }
+python() {
+    test "$1" = manage.py || return 1
+    shift
+    echo "$*" >> calls
+    test "$1" != "$FAIL" || return 1
+    if [ "$1" = help ] && [ "$HAS_CLEANUP" = 1 ]; then echo cleanup_failed_wrong_note_pdfs; fi
+}
+docker() {
+    echo "docker $1" >> calls
+    case "$1" in
+        image) test "$2" = inspect && test "$3" = "$EXPECTED_IMAGE" && test "$CACHED" = 1 ;;
+        login) cat >/dev/null ;;
+        pull) test "$2" = "$EXPECTED_IMAGE" && test "$FAIL" != pull ;;
+        run)
+            shift
+            test "$1 $2 $3 $4 $5 $6 $7 $8 $9" = "--rm -i --env-file /opt/api.env --network container:academy-api $EXPECTED_IMAGE sh -s" || return 1
+            shift 9
+            test "$1" = -- || return 1
+            shift
+            cat > container.sh
+            ( . ./container.sh )
+            ;;
+        *) return 1 ;;
+    esac
+}
+"""
+    result = subprocess.run(
+        ["sh", "-s", "--", "test-region", image, str(dry).lower(), str(full).lower()],
+        input=adapters + DEV_ALERTS_SCRIPT.read_text(encoding="utf-8"),
+        cwd=tmp_path, text=True, capture_output=True,
+    )
+    assert result.returncode == int(bool(failure)), result.stderr
+    expected = ["aws ssm get-parameter", "docker image"]
+    if not cached:
+        expected += ["aws ecr get-login-password", "docker login", "docker pull"]
+    calls = (tmp_path / "calls").read_text().splitlines()
+    # The ECR password and login commands run concurrently on opposite sides of a pipe.
+    if not cached:
+        assert sorted(calls[2:4]) == sorted(expected[2:4])
+        calls[2:4] = expected[2:4]
+    if failure != "pull":
+        expected.append("docker run")
+        if not dry:
+            expected.append("help --commands")
+            if has_cleanup and failure != "help":
+                expected.append("cleanup_failed_wrong_note_pdfs --silent --limit 50")
+            expected.append("dispatch_platform_push --silent")
+        rules = "" if full else " --rule user_incidents --rule messaging_delivery_health"
+        expected.append("check_dev_alerts --silent" + rules + (" --dry-run" if dry else ""))
+    assert calls == expected
+    assert (tmp_path / "env").read_text().strip() == "SYNTHETIC=yes"
 
 
 def test_successful_release_manifest_protects_exactly_all_six_images(

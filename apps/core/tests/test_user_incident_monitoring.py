@@ -400,24 +400,21 @@ class DevAlertsWorkflowContractTests(SimpleTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.workflow = (
-            Path(__file__).resolve().parents[3]
-            / ".github"
-            / "workflows"
-            / "dev-alerts-cron.yml"
-        ).read_text(encoding="utf-8")
+        root = Path(__file__).resolve().parents[3]
+        cls.workflow = (root / ".github/workflows/dev-alerts-cron.yml").read_text(encoding="utf-8")
+        cls.script = (root / "scripts/v1/inline/run-dev-alerts-cron.sh").read_text(encoding="utf-8")
 
     def test_five_minute_dispatch_evaluates_user_and_messaging_incidents(self):
         self.assertIn(
-            'EXTRA_ARGS="--rule user_incidents --rule messaging_delivery_health"',
-            self.workflow,
+            'set -- "$@" --rule user_incidents --rule messaging_delivery_health',
+            self.script,
         )
         self.assertIn('SCHEDULE_EXPRESSION: ${{ github.event.schedule }}', self.workflow)
         self.assertIn('"2 * * * *"', self.workflow)
         self.assertIn('FULL_RULES_INPUT: ${{ github.event.inputs.full_rules }}', self.workflow)
 
     def test_workflow_has_no_sms_or_external_signal_dispatch(self):
-        lowered = self.workflow.lower()
+        lowered = (self.workflow + self.script).lower()
         for forbidden in (
             "test_sms",
             "--test-sms",
@@ -428,11 +425,7 @@ class DevAlertsWorkflowContractTests(SimpleTestCase):
         ):
             self.assertNotIn(forbidden, lowered)
 
-    def test_dry_run_never_dispatches_platform_push(self):
-        self.assertIn('if [ "$DRY_RUN" = "true" ]; then', self.workflow)
-        self.assertIn('PUSH_COMMAND=""', self.workflow)
-        self.assertIn('CLEANUP_COMMAND=""', self.workflow)
-        self.assertIn(
-            "sh -c '${CLEANUP_COMMAND}${PUSH_COMMAND}python manage.py check_dev_alerts",
-            self.workflow,
-        )
+    def test_ssm_runs_the_checked_script_with_the_validated_inputs(self):
+        self.assertIn("--rawfile script scripts/v1/inline/run-dev-alerts-cron.sh", self.workflow)
+        self.assertIn("[$region, $image, $dry, $full] | @sh", self.workflow)
+        self.assertIn('--arg dry "$DRY_RUN" --arg full "$FULL_RULES"', self.workflow)

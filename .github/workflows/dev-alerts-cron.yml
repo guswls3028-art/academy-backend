@@ -102,18 +102,8 @@ jobs:
               exit 1
             fi
           done
-          EXTRA_ARGS="--rule user_incidents --rule messaging_delivery_health"
-          if [ "$SCHEDULE_EXPRESSION" = "2 * * * *" ] || [ "$FULL_RULES" = "true" ]; then
-            EXTRA_ARGS=""
-          fi
-          if [ "$DRY_RUN" = "true" ]; then
-            EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--dry-run"
-          fi
-          PUSH_COMMAND="python manage.py dispatch_platform_push --silent && "
-          CLEANUP_COMMAND="if python manage.py help cleanup_failed_wrong_note_pdfs >/dev/null 2>&1; then python manage.py cleanup_failed_wrong_note_pdfs --silent --limit 50; fi; "
-          if [ "$DRY_RUN" = "true" ]; then
-            PUSH_COMMAND=""
-            CLEANUP_COMMAND=""
+          if [ "$SCHEDULE_EXPRESSION" = "2 * * * *" ]; then
+            FULL_RULES=true
           fi
 
           # 검증에 실패한 latest alias는 실행하지 않는다. 저장소의 마지막
@@ -132,13 +122,10 @@ jobs:
           AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text --region ${{ env.AWS_REGION }})
           ECR_HOST="${AWS_ACCOUNT_ID}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com"
           ECR_IMAGE="${ECR_HOST}/academy-api@${API_DIGEST}"
-          DOCKER_NETWORK="--network container:academy-api"
-
-          # 매 실행마다 SSM runtime SSOT를 원자적으로 동기화한다. 설정 비활성화도
-          # 위험한 in-place 컨테이너 재시작 없이 다음 5분 실행부터 반영된다.
-          CMD="set -eu; umask 077; ENV_JSON=\$(aws ssm get-parameter --name /academy/api/env --with-decryption --query Parameter.Value --output text --region ${{ env.AWS_REGION }}); printf '%s' \"\$ENV_JSON\" | python3 -c 'import json,sys; d=json.load(sys.stdin); [print(k+chr(61)+str(v)) for k,v in d.items()]' > /opt/api.env.next; test -s /opt/api.env.next; mv /opt/api.env.next /opt/api.env; aws ecr get-login-password --region ${{ env.AWS_REGION }} | docker login --username AWS --password-stdin ${ECR_HOST} >/dev/null 2>&1; docker pull ${ECR_IMAGE} >/dev/null 2>&1; docker run --rm --env-file /opt/api.env ${DOCKER_NETWORK} ${ECR_IMAGE} sh -c '${CLEANUP_COMMAND}${PUSH_COMMAND}python manage.py check_dev_alerts --silent ${EXTRA_ARGS}' 2>&1"
-
-          SSM_PARAMS=$(jq -n --arg cmd "$CMD" '{commands: [$cmd]}')
+          SSM_PARAMS=$(jq -n --arg region "$AWS_REGION" --arg image "$ECR_IMAGE" \
+            --arg dry "$DRY_RUN" --arg full "$FULL_RULES" \
+            --rawfile script scripts/v1/inline/run-dev-alerts-cron.sh \
+            '{commands: [("set -- " + ([$region, $image, $dry, $full] | @sh)), $script]}')
 
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
