@@ -616,7 +616,7 @@ def test_tesseract_runtimes_pin_security_fixed_libcurl_and_brotli() -> None:
         dockerfile = path.read_text(encoding="utf-8")
         assert "FROM ${BASE_IMAGE} AS curl-fixed-system" in dockerfile, service
         assert "FROM curl-fixed-system AS base" in dockerfile, service
-        assert "ARG LIBCURL_VERSION=8.21.0-2~bpo13+1" in dockerfile, service
+        assert "ARG LIBCURL_VERSION=8.23.0-2~bpo13+1" in dockerfile, service
         assert "ARG LIBNGHTTP3_VERSION=1.15.0-1~bpo13+1" in dockerfile, service
         assert "ARG LIBNGTCP2_VERSION=1.22.1-1~bpo13+1" in dockerfile, service
         assert "ARG LIBBROTLI_VERSION=1.1.0-2+deb13u1" in dockerfile, service
@@ -626,7 +626,9 @@ def test_tesseract_runtimes_pin_security_fixed_libcurl_and_brotli() -> None:
             in dockerfile
         ), service
         assert (
-            "deb https://deb.debian.org/debian trixie-backports main" in dockerfile
+            "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] "
+            "https://snapshot.debian.org/archive/debian/20261205T000000Z/ trixie-backports main"
+            in dockerfile
         ), service
         assert 'libnghttp3-9="${LIBNGHTTP3_VERSION}"' in dockerfile, service
         assert 'libngtcp2-16="${LIBNGTCP2_VERSION}"' in dockerfile, service

@@ -16,7 +16,7 @@ COPY docker/native-security/build-cups-openssl.sh /usr/local/bin/
 RUN sh /usr/local/bin/build-cups-openssl.sh /out
 
 FROM ${BASE_IMAGE} AS curl-fixed-system
-ARG LIBCURL_VERSION=8.21.0-2~bpo13+1
+ARG LIBCURL_VERSION=8.23.0-2~bpo13+1
 ARG LIBNGHTTP3_VERSION=1.15.0-1~bpo13+1
 ARG LIBNGTCP2_VERSION=1.22.1-1~bpo13+1
 ARG LIBBROTLI_VERSION=1.1.0-2+deb13u1
@@ -29,7 +29,7 @@ COPY docker/native-security/verify-cups.py /usr/local/bin/
 # Problem Studio 원본 이관은 스캔 PDF/이미지의 제한적 OCR까지 tools worker에서
 # 끝내야 API 60초 경계를 피하면서도 산출물 품질이 API와 일치한다.
 # perl-base exists only while Debian configures this same apt transaction.
-RUN printf '%s\n' 'deb https://deb.debian.org/debian trixie-backports main' \
+RUN printf '%s\n' 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] https://snapshot.debian.org/archive/debian/20261205T000000Z/ trixie-backports main' \
     > /etc/apt/sources.list.d/academy-trixie-backports.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
     perl-base \

@@ -17,7 +17,7 @@
 
 ARG BASE_IMAGE=academy-base:latest
 FROM ${BASE_IMAGE} AS curl-fixed-system
-ARG LIBCURL_VERSION=8.21.0-2~bpo13+1
+ARG LIBCURL_VERSION=8.23.0-2~bpo13+1
 ARG LIBNGHTTP3_VERSION=1.15.0-1~bpo13+1
 ARG LIBNGTCP2_VERSION=1.22.1-1~bpo13+1
 ARG LIBBROTLI_VERSION=1.1.0-2+deb13u1
@@ -28,7 +28,7 @@ ENV WORKER_TYPE=CPU
 # The clean common base has no Perl, so restore perl-base only while Debian
 # configures this transaction and remove it again before the layer is sealed.
 USER root
-RUN printf '%s\n' 'deb https://deb.debian.org/debian trixie-backports main' \
+RUN printf '%s\n' 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] https://snapshot.debian.org/archive/debian/20261205T000000Z/ trixie-backports main' \
     > /etc/apt/sources.list.d/academy-trixie-backports.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
     perl-base \
