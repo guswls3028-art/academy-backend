@@ -6,7 +6,7 @@
 
 ARG BASE_IMAGE=academy-base:latest
 FROM ${BASE_IMAGE} AS curl-fixed-system
-ARG LIBCURL_VERSION=8.21.0-2~bpo13+1
+ARG LIBCURL_VERSION=8.23.0-2~bpo13+1
 ARG LIBNGHTTP3_VERSION=1.15.0-1~bpo13+1
 ARG LIBNGTCP2_VERSION=1.22.1-1~bpo13+1
 ARG LIBBROTLI_VERSION=1.1.0-2+deb13u1
@@ -19,7 +19,7 @@ USER root
 # remains isolated in the AWS Batch Video worker, so the API does not ship FFmpeg.
 # perl-base is a same-layer package-configuration prerequisite only; the clean
 # common base does not retain it and neither may this final runtime.
-RUN printf '%s\n' 'deb https://deb.debian.org/debian trixie-backports main' \
+RUN printf '%s\n' 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] https://snapshot.debian.org/archive/debian/20261205T000000Z/ trixie-backports main' \
     > /etc/apt/sources.list.d/academy-trixie-backports.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
     perl-base \
