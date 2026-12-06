@@ -1861,6 +1861,41 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             source_id=exam.id,
         )
 
+    def test_attendance_highlight_agrees_after_roster_add_edit_and_reload(self):
+        from unittest.mock import patch
+        from apps.support.attendance.serializer_dependencies import clinic_highlight_map_for_attendance
+
+        session = self.data["lec_session"]
+        target = self.data["enrollments"][0]
+        self._make_live_exam_clinic_link(target, session)
+        other = self.make_student(self.tenant, "other")
+        self.client.force_authenticate(user=self.data["admin_user"])
+        headers = self._headers(self.tenant)
+        url = "/api/v1/lectures/attendance/"
+        field = "name_highlight_clinic_target"
+        added = self.client.post(
+            url + "bulk_create/", {"session": session.id, "students": [self.student.id, other.id]},
+            format="json", **headers,
+        )
+        self.assertEqual(added.status_code, 201, added.data)
+        rows = {row["student_id"]: row for row in added.data}
+        self.assertTrue(rows[self.student.id][field])
+        self.assertFalse(rows[other.id][field])
+        with patch("apps.domains.attendance.serializers.clinic_highlight_map_for_attendance",
+                   wraps=clinic_highlight_map_for_attendance) as lookup:
+            listing = self.client.get(url, {"session": session.id}, **headers)
+            self.assertEqual(listing.status_code, 200, listing.data)
+            self.assertEqual({row["student_id"]: row[field] for row in listing.data["results"]},
+                             {self.student.id: True, other.id: False})
+            lookup.assert_called_once_with(tenant=self.tenant, enrollment_ids={target.id, rows[other.id]["enrollment_id"]})
+        detail = f"{url}{rows[self.student.id]['id']}/"
+        edited = self.client.patch(detail, {"memo": "checked"}, format="json", **headers)
+        self.assertEqual(edited.status_code, 200, edited.data)
+        self.assertTrue(edited.data[field])
+        reloaded = self.client.get(detail, **headers)
+        self.assertEqual(reloaded.status_code, 200, reloaded.data)
+        self.assertEqual((reloaded.data["memo"], reloaded.data[field]), ("checked", True))
+
     def test_student_create_cannot_force_attended_status(self):
         resp = self.client.post(
             "/api/v1/clinic/participants/",

@@ -64,6 +64,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._clinic_highlights = None
         request = self.context.get("request")
         tenant = getattr(request, "tenant", None) if request else None
         if tenant:
@@ -180,40 +181,20 @@ class AttendanceSerializer(serializers.ModelSerializer):
         except Exception:
             return None
 
-    def _get_clinic_highlight_map(self):
-        ctx = self.context
-        if "_clinic_highlight_map" in ctx:
-            return ctx["_clinic_highlight_map"]
-
-        request = ctx.get("request")
-        tenant = getattr(request, "tenant", None) if request else None
-        if not tenant:
-            ctx["_clinic_highlight_map"] = {}
-            return {}
-
-        instances = getattr(self.parent, "instance", None) if self.parent else None
-        enrollment_ids = set()
-        if instances is not None and hasattr(instances, "__iter__"):
-            for att in instances:
-                eid = getattr(att, "enrollment_id", None)
-                if eid:
-                    enrollment_ids.add(int(eid))
-
-        if not enrollment_ids:
-            ctx["_clinic_highlight_map"] = {}
-            return {}
-
-        highlight_map = clinic_highlight_map_for_attendance(
-            tenant=tenant,
-            enrollment_ids=enrollment_ids,
-        )
-        ctx["_clinic_highlight_map"] = highlight_map
-        return highlight_map
-
     def get_name_highlight_clinic_target(self, obj) -> bool:
-        highlight_map = self._get_clinic_highlight_map()
-        eid = getattr(obj, "enrollment_id", None)
-        return highlight_map.get(int(eid), False) if eid else False
+        tenant = getattr(self.context.get("request"), "tenant", None)
+        if not tenant or not obj.enrollment_id:
+            return False
+        if self._clinic_highlights is None:
+            page = self.parent.instance if isinstance(self.parent, serializers.ListSerializer) else None
+            rows = (obj,) if page is None else page
+            highlights = clinic_highlight_map_for_attendance(
+                tenant=tenant, enrollment_ids={row.enrollment_id for row in rows},
+            )
+            if page is None:
+                return highlights.get(obj.enrollment_id, False)
+            self._clinic_highlights = highlights
+        return self._clinic_highlights.get(obj.enrollment_id, False)
 
 
 class AttendanceMatrixStudentSerializer(serializers.Serializer):
