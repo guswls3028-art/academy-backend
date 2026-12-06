@@ -81,7 +81,20 @@ SASL 수용, 기존 native/platform HOLD와 새 후보의 필수 릴리스 검�
 절차를 수행한다. 차단이 지속되면 담당자, 확인한 출처와 다음 확인 조건을
 남기고 기존 복구 감시에 연결한다.
 
-## 2026-11-24 OpenSSL 3.5 유지보수 스냅샷
+## 2026-12-06 Debian 보안 패키지로 OpenSSL 교체
+
+공통 base의 OpenSSL은 Debian 13 보안 패키지 `3.5.10-1~deb13u1`을 사용한다.
+[중단된 릴리스](https://github.com/guswls3028-art/academy-backend/actions/runs/47618686432)의
+AI 이미지에 검출된 High 9건이 이 패키지에서 수정됐다. [Debian DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1)
+
+`fetch-fixed-openssl.sh`는 날짜가 고정된 보안 저장소의 서명과 InRelease SHA-256을
+검증하고 같은 버전의 CLI, 라이브러리, legacy provider와 개발 헤더를 받는다.
+이 과정으로 이전 유지보수 스냅샷의 네이티브 소스 빌드를 대체한다. 런타임은
+세 패키지의 버전, provider 로딩, Python TLS와 libcrypto ABI를 검사한다.
+출처와 인덱스 체크섬은 기존 `openssl-build.json` 위치에 기록한다.
+후속 릴리스는 여섯 이미지의 완료 스캔 및 기존 격리 개발·preprod 검증을 거친다.
+
+## 2026-11-24 OpenSSL 3.5 유지보수 스냅샷 (이전 구성)
 
 [배포 44934386925](https://github.com/guswls3028-art/academy-backend/actions/runs/44934386925)의
 완료 스캔은 기존 `openssl / 3.5.7-1~deb13u3`에서 신규 High 7건을 검출했다.
