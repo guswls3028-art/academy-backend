@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -13,6 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from apps.core.models import OpsAuditLog, Tenant, TenantMembership
 from apps.domains.enrollment.models import Enrollment
 from apps.domains.exams.models import AnswerKey, Exam, ExamEnrollment, ExamQuestion, Sheet
+from apps.domains.exams.views.answer_key_view import AnswerKeyViewSet
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.parents.models import Parent
 from apps.domains.results.models import ExamAttempt, Result, ResultItem
@@ -148,6 +150,14 @@ class ParentExamChildSelectionTests(TestCase):
         self.assertEqual([row["id"] for row in response_a.data["items"]], [self.exam_a.id])
         self.assertEqual(response_b.status_code, 200)
         self.assertEqual([row["id"] for row in response_b.data["items"]], [self.exam_b.id])
+
+    def test_staff_answer_key_permissions_exclude_student_and_parent_members(self):
+        for user in (self.student_a.user, self.parent_user):
+            request = SimpleNamespace(user=user, tenant=self.tenant)
+            for action in ("list", "retrieve"):
+                with self.subTest(user=user.pk, action=action):
+                    view = AnswerKeyViewSet(action=action)
+                    self.assertFalse(all(p.has_permission(request, view) for p in view.get_permissions()))
 
     def test_exam_list_and_detail_preserve_fractional_pass_score(self):
         self.exam_b.pass_score = 7.5

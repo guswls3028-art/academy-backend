@@ -183,7 +183,7 @@ class ExamSegmentationApproveView(APIView):
                     raw_answer = raw.get("answer")
                     if isinstance(raw_answer, (dict, list, tuple)):
                         raise ValueError
-                    answer = str(raw_answer or "").strip()
+                    answer = "" if raw_answer is None else str(raw_answer).strip()
             except (AttributeError, TypeError, ValueError):
                 raise ValidationError({"items": "문항 번호를 다시 확인해 주세요."})
             if not isinstance(included, bool):

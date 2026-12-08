@@ -214,7 +214,7 @@ class ExamSegmentationReviewTests(TestCase):
         self.p1.save(update_fields=["region_meta"])
         response = ExamSegmentationApproveView.as_view()(
             self._request("post", "/approve", {"items": [
-                {"id": self.p1.pk, "number": 9, "included": True, "answer": "0"},
+                {"id": self.p1.pk, "number": 9, "included": True, "answer": 0},
                 {"id": self.p2.pk, "number": 1, "included": True, "answer": ""},
             ]}),
             exam_id=self.exam.pk,
