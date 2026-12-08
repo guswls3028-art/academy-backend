@@ -660,6 +660,9 @@ the yellow name highlight from every unresolved enrollment for that student.
 links make both the passcard and yellow highlight return immediately; resolving all
 links makes the passcard `PASSED` and keeps the highlight off. All projections use
 tenant-scoped student and enrollment relationships and fail closed on missing data.
+Staff see the same field when listing attendance, opening a single row, saving an
+edit or adding students to a session roster. Lists and roster responses resolve
+the distinct enrollments together. Reloading reads the current clinic state.
 
 Regression entry: `apps.domains.clinic.tests.StudentClinicPermissionAPITest` exercises
 old attendance, a future booking before the assessment, same-day positive booking,

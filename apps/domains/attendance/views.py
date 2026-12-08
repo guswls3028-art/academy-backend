@@ -629,7 +629,7 @@ class AttendanceViewSet(ModelViewSet):
         # 일반 강의 입실/결석 안내는 별도 수동 preview → confirm 경로만 사용한다.
 
         return Response(
-            AttendanceSerializer(created, many=True).data,
+            self.get_serializer(created, many=True).data,
             status=status.HTTP_201_CREATED,
         )
 
