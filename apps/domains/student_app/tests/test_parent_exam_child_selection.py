@@ -14,7 +14,6 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from apps.core.models import OpsAuditLog, Tenant, TenantMembership
 from apps.domains.enrollment.models import Enrollment
 from apps.domains.exams.models import AnswerKey, Exam, ExamEnrollment, ExamQuestion, Sheet
-from apps.domains.exams.views.answer_key_view import AnswerKeyViewSet
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.parents.models import Parent
 from apps.domains.results.models import ExamAttempt, Result, ResultItem
@@ -152,11 +151,12 @@ class ParentExamChildSelectionTests(TestCase):
         self.assertEqual([row["id"] for row in response_b.data["items"]], [self.exam_b.id])
 
     def test_staff_answer_key_permissions_exclude_student_and_parent_members(self):
-        for user in (self.student_a.user, self.parent_user):
-            request = SimpleNamespace(user=user, tenant=self.tenant)
-            for action in ("list", "retrieve"):
-                with self.subTest(user=user.pk, action=action):
-                    view = AnswerKeyViewSet(action=action)
+        for path in ("/api/v1/exams/answer-keys/", "/api/v1/exams/answer-keys/1/"):
+            handler = resolve(path).func
+            view = handler.cls(action=handler.actions["get"])
+            for user in (self.student_a.user, self.parent_user):
+                with self.subTest(user=user.pk, action=view.action):
+                    request = SimpleNamespace(user=user, tenant=self.tenant)
                     self.assertFalse(all(p.has_permission(request, view) for p in view.get_permissions()))
 
     def test_exam_list_and_detail_preserve_fractional_pass_score(self):
