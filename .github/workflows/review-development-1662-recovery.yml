@@ -1,0 +1,51 @@
+name: Review development academy 1662 recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_sha256:
+        description: SHA-256 of the independently verified recovery plan for development academy 1662
+        required: true
+        type: string
+      document_sha256:
+        description: SHA-256 verified by reading back the registered fixed operator document
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate recovery review for frontend run 48111009694 attempt 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the dispatch and the two fingerprints
+        shell: bash
+        env:
+          LC_ALL: C
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          DOCUMENT_SHA256: ${{ inputs.document_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$DOCUMENT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          {
+            printf '%s\n' 'Frontend run 48111009694, attempt 1, created development academy 1662.' \
+              'The plan covers academy 1662 and requires independent confirmation that academy 1663 remains absent.'
+            printf 'Recovery plan SHA-256 `%s`\n\nRegistered operator document SHA-256 `%s`\n' "$PLAN_SHA256" "$DOCUMENT_SHA256"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  review:
+    name: Review 1662 plan ${{ inputs.plan_sha256 }} and document ${{ inputs.document_sha256 }}
+    needs: validate
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Record the protected review
+        shell: bash
+        run: printf '%s\n' 'Reviewed the specified plan and registered operator document for development academy 1662 from frontend run 48111009694/1.' >> "$GITHUB_STEP_SUMMARY"
