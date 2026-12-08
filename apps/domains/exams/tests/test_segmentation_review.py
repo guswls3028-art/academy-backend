@@ -208,6 +208,36 @@ class ExamSegmentationReviewTests(TestCase):
             {str(question.id): "2|4"},
         )
 
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_review_without_answer_file_saves_teacher_answer_on_renumbered_question(self, _dispatch):
+        self.p1.region_meta = {}
+        self.p1.save(update_fields=["region_meta"])
+        response = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": [
+                {"id": self.p1.pk, "number": 9, "included": True, "answer": "0"},
+                {"id": self.p2.pk, "number": 1, "included": True, "answer": ""},
+            ]}),
+            exam_id=self.exam.pk,
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        answered = ExamQuestion.objects.get(sheet__exam=self.exam, number=9)
+        self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers, {str(answered.pk): "0"})
+
+    @patch("apps.domains.exams.views.segmentation_review_view.generate_presigned_get_url_storage")
+    def test_shared_answer_page_is_signed_once_per_review(self, sign):
+        key = self.p1.region_meta["answer_source_image_key"]
+        self.p2.region_meta = {"answer_source_image_key": key}
+        self.p2.save(update_fields=["region_meta"])
+        sign.side_effect = lambda *, key, **_: f"https://files.test/{key}"
+        for visit in range(1, 3):
+            response = ExamSegmentationReviewView.as_view()(
+                self._request("get", "/review"), exam_id=self.exam.pk,
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([item["answer_source_image_url"] for item in response.data["items"]],
+                             [f"https://files.test/{key}"] * 2)
+            self.assertEqual(sum(call.kwargs["key"] == key for call in sign.call_args_list), visit)
+
     def test_choice_approval_fails_closed_when_requested_answer_is_missing(self):
         self.exam.grading_mode = Exam.GradingMode.CHOICE
         self.exam.save(update_fields=["grading_mode", "updated_at"])

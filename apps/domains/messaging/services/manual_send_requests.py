@@ -7,6 +7,7 @@ from datetime import timezone as datetime_timezone
 from uuid import UUID, uuid4
 
 from django.db import transaction
+from django.db.models import Count, Q
 from rest_framework.response import Response
 
 from apps.core.models import Tenant
@@ -140,9 +141,11 @@ def request_trace(receipts, logs) -> dict:
     return {
         "request_id": str(receipts[0].request_id),
         **project_request_outboxes(receipts),
-        "provider_accepted_count": logs.filter(status="sent", success=True).count(),
-        "provider_pending_count": logs.filter(status__in=["processing", "sending", "retryable_failed"]).count(),
-        "provider_failed_count": logs.filter(status="failed").count(),
-        "provider_ambiguous_count": logs.filter(status="ambiguous").count(),
+        **logs.aggregate(
+            provider_accepted_count=Count("pk", filter=Q(status="sent", success=True)),
+            provider_pending_count=Count("pk", filter=Q(status__in=["processing", "sending", "retryable_failed"])),
+            provider_failed_count=Count("pk", filter=Q(status="failed")),
+            provider_ambiguous_count=Count("pk", filter=Q(status="ambiguous")),
+        ),
         "delivered_count": None,
     }

@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.db.models.query import QuerySet
 from django.test import TestCase
 from django.urls import resolve
 from django.utils import timezone
@@ -147,6 +148,42 @@ class ParentExamChildSelectionTests(TestCase):
         self.assertEqual([row["id"] for row in response_a.data["items"]], [self.exam_a.id])
         self.assertEqual(response_b.status_code, 200)
         self.assertEqual([row["id"] for row in response_b.data["items"]], [self.exam_b.id])
+
+    def test_exam_summary_reads_one_submission_status_row_per_exam(self):
+        # Legacy completions without canonical attempts count once. Failed retries
+        # and superseded records must not change the receipt shown to the parent.
+        def submission(status):
+            return Submission(
+                tenant=self.tenant, user=self.student_b.user, enrollment=self.enrollment_b,
+                target_type=Submission.TargetType.EXAM, target_id=self.exam_b.id,
+                source=Submission.Source.ONLINE, status=status,
+            )
+
+        Submission.objects.bulk_create([
+            *(submission(Submission.Status.DONE) for _ in range(60)),
+            *(submission(Submission.Status.FAILED) for _ in range(60)),
+            *(submission(Submission.Status.SUPERSEDED) for _ in range(60)),
+            submission(Submission.Status.GRADING),
+        ])
+        materialized = []
+        fetch = QuerySet._fetch_all
+
+        def record_rows(qs):
+            fresh = qs._result_cache is None
+            fetch(qs)
+            if fresh and qs.model is Submission:
+                materialized.append(len(qs._result_cache))
+
+        with patch.object(QuerySet, "_fetch_all", record_rows):
+            response = StudentExamListView.as_view()(self._request("/student/exams/", student=self.student_b))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["items"]), 1)
+        row = response.data["items"][0]
+        self.assertEqual(row["id"], self.exam_b.id)
+        self.assertTrue(row["submission_pending"])
+        self.assertTrue(row["has_result"])
+        self.assertEqual(row["attempt_count"], 1)
+        self.assertEqual(materialized, [1])
 
     def test_parent_request_without_selected_child_fails_closed(self):
         request = self.factory.get("/student/exams/")

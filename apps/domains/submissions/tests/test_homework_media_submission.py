@@ -6,8 +6,10 @@ from unittest.mock import patch
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.db.models.query import QuerySet
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
@@ -637,11 +639,15 @@ class HomeworkSubmissionMediaTests(HomeworkMediaFixtureMixin, TestCase):
         path = f"/api/v1/submissions/submissions/homework/{self.homework.id}/"
         view = HomeworkSubmissionsListView.as_view()
         for enrollment_id, expected in ((self.enrollment.id, [evidence.id]), (self.enrollment.id + 1, [])):
-            response = view(self._request(
-                "get", path, user=self.teacher, data={"page": 1, "enrollment_id": enrollment_id},
-            ), homework_id=self.homework.id)
+            with CaptureQueriesContext(connection) as queries:
+                response = view(self._request(
+                    "get", path, user=self.teacher, data={"page": 1, "enrollment_id": enrollment_id},
+                ), homework_id=self.homework.id)
             self.assertEqual(response.status_code, 200)
             self.assertEqual([row["id"] for row in response.data["results"]], expected)
+            media_table = connection.ops.quote_name(SubmissionMedia._meta.db_table)
+            media_reads = [query for query in queries if f"FROM {media_table}" in query["sql"]]
+            self.assertEqual(len(media_reads), 1 if expected else 0)
             if expected:
                 row = response.data["results"][0]
                 self.assertEqual(row["session_title"], self.session.title)

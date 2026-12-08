@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from rest_framework.views import APIView
@@ -107,11 +108,13 @@ class AdminVideosLandingStatsView(APIView):
         cutoff_7d = now - timedelta(days=7)
 
         qs = Video.objects.filter(tenant=tenant)
-        total = qs.count()
-        ready = qs.filter(status=Video.Status.READY).count()
-        processing = qs.filter(status__in=PROCESSING_STATUSES).count()
-        failed = qs.filter(status=Video.Status.FAILED).count()
-        uploaded_7d = qs.filter(created_at__gte=cutoff_7d).count()
+        counts = qs.aggregate(
+            total=Count("pk"),
+            ready=Count("pk", filter=Q(status=Video.Status.READY)),
+            processing=Count("pk", filter=Q(status__in=PROCESSING_STATUSES)),
+            failed=Count("pk", filter=Q(status=Video.Status.FAILED)),
+            uploaded_last_7d=Count("pk", filter=Q(created_at__gte=cutoff_7d)),
+        )
 
         processing_top = list(
             qs.filter(status__in=PROCESSING_STATUSES)
@@ -126,11 +129,7 @@ class AdminVideosLandingStatsView(APIView):
 
         return Response(
             {
-                "total": int(total),
-                "ready": int(ready),
-                "processing": int(processing),
-                "failed": int(failed),
-                "uploaded_last_7d": int(uploaded_7d),
+                **counts,
                 "processing_top": [_serialize_video_summary(v) for v in processing_top],
                 "failed_top": [_serialize_video_summary(v) for v in failed_top],
             },

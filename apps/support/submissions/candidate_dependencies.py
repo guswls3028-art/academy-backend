@@ -139,31 +139,21 @@ def exam_candidate_rows(
 
 
 def homework_candidate_rows(*, tenant, homework_id: int, q: str) -> CandidateRows:
-    from apps.domains.enrollment.models import Enrollment, SessionEnrollment
+    from apps.domains.enrollment.models import Enrollment
     from apps.domains.homework_results.models import Homework
 
     homework_id = int(homework_id)
-    homework = Homework.objects.filter(id=homework_id, tenant=tenant).first()
+    homework = Homework.objects.only("session_id", "meta").filter(id=homework_id, tenant=tenant).first()
     if not homework:
         return CandidateRows(found=False, rows=[])
     if isinstance(homework.meta, dict) and homework.meta.get("removed_from_session_at"):
         return CandidateRows(found=True, rows=[])
 
-    session = homework.session
-    if not session:
+    if not homework.session_id:
         return CandidateRows(found=True, rows=[])
-
-    enrollment_ids = list(
-        SessionEnrollment.objects
-        .filter(session_id=session.id)
-        .filter(enrollment__status="ACTIVE")
-        .values_list("enrollment_id", flat=True)
-        .distinct()
-    )
-    if not enrollment_ids:
-        return CandidateRows(found=True, rows=[])
-
     enrollments = _filter_enrollments_for_query(Enrollment.objects.filter(
-        id__in=enrollment_ids, tenant=tenant, student__deleted_at__isnull=True,
+        tenant=tenant, status="ACTIVE", student__tenant=tenant, student__deleted_at__isnull=True,
+        session_enrollments__tenant=tenant, session_enrollments__session_id=homework.session_id,
+        lecture__tenant=tenant, lecture_id=F("session_enrollments__session__lecture_id"),
     ), q=q)
     return CandidateRows(found=True, rows=_candidate_rows_from_enrollments(enrollments))

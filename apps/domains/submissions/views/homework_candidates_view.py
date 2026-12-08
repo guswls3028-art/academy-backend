@@ -15,8 +15,6 @@ Tenant isolation: homework.tenant 강제.
 """
 from __future__ import annotations
 
-from typing import Set
-
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -42,17 +40,16 @@ class HomeworkCandidatesView(APIView):
         if not candidates.found:
             return Response({"detail": "과제를 찾을 수 없습니다."}, status=404)
 
-        # 이미 submission 매칭된 enrollment_id
-        matched_ids: Set[int] = set(
+        matched_ids = set(
             Submission.objects
             .filter(
                 tenant=tenant,
                 target_type=Submission.TargetType.HOMEWORK,
                 target_id=int(homework_id),
-                enrollment_id__isnull=False,
+                enrollment_id__in=[row["enrollment_id"] for row in candidates.rows],
             )
-            .exclude(enrollment_id=0)
             .values_list("enrollment_id", flat=True)
+            .distinct()
         )
 
         items = []

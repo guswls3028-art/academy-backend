@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import cache
 from io import BytesIO
 import logging
 import uuid
@@ -34,13 +35,6 @@ _MAX_PROBLEM_CROP_RATIO = 0.98
 _MAX_EXPLANATION_IMAGE_BYTES = 10 * 1024 * 1024
 
 
-def _proposal_url(*, tenant_id: int, key: str) -> str:
-    expected = f"tenants/{tenant_id}/exams/"
-    if not key or not key.startswith(expected):
-        return ""
-    return generate_presigned_get_url_storage(key=key, expires_in=3600)
-
-
 class ExamSegmentationReviewView(APIView):
     permission_classes = [TenantResolvedAndStaff]
 
@@ -52,6 +46,14 @@ class ExamSegmentationReviewView(APIView):
         ).first()
         if not exam:
             return Response({"detail": "시험을 찾을 수 없습니다."}, status=404)
+        expected_prefix = f"tenants/{int(request.tenant.id)}/exams/"
+
+        @cache
+        def proposal_url(key: str) -> str:
+            if not key or not key.startswith(expected_prefix):
+                return ""
+            return generate_presigned_get_url_storage(key=key, expires_in=3600)
+
         proposals = list(exam.question_proposals.all())
         proposal_meta = [
             item.region_meta
@@ -103,24 +105,17 @@ class ExamSegmentationReviewView(APIView):
                             item.engine in {"hwp_endnote", "hwpx_endnote"}
                             and item.explanation_image_key
                         ),
-                        "problem_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=item.problem_image_key,
-                        ),
+                        "problem_image_url": proposal_url(item.problem_image_key),
                         "explanation_text": item.explanation_text,
                         "explanation_text_requires_review": bool(
                             item.explanation_text and not item.explanation_image_key
                         ),
-                        "explanation_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=item.explanation_image_key,
-                        ),
+                        "explanation_image_url": proposal_url(item.explanation_image_key),
                         "source_render_mode": str(
                             (item.region_meta or {}).get("source_render_mode") or ""
                         ),
-                        "source_attachment_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=str(
+                        "source_attachment_image_url": proposal_url(
+                            str(
                                 (item.region_meta or {}).get(
                                     "source_attachment_image_key"
                                 )
@@ -138,9 +133,8 @@ class ExamSegmentationReviewView(APIView):
                         "answer": str(
                             (item.region_meta or {}).get("answer_candidate") or ""
                         ),
-                        "answer_source_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=str(
+                        "answer_source_image_url": proposal_url(
+                            str(
                                 (item.region_meta or {}).get(
                                     "answer_source_image_key"
                                 )
@@ -463,7 +457,7 @@ class ExamSegmentationApproveView(APIView):
                     if answer:
                         answers[str(question.id)] = answer
 
-                if answer_source_requested and answers:
+                if answers:
                     AnswerKey.objects.update_or_create(
                         exam=exam,
                         defaults={"answers": answers},

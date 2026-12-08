@@ -174,30 +174,28 @@ def submission_status_map_for_student_exams(*, tenant, student, exams, current_c
     if not enrollment_ids:
         return {}
 
-    submission_status_map: dict[int, dict[str, int | bool]] = {}
-    subs = Submission.objects.filter(
+    pending_statuses = (
+        Submission.Status.SUBMITTED, Submission.Status.DISPATCHED, Submission.Status.EXTRACTING,
+        Submission.Status.ANSWERS_READY, Submission.Status.GRADING,
+    )
+    summaries = Submission.objects.filter(
         tenant=tenant,
         enrollment_id__in=enrollment_ids,
         target_type=Submission.TargetType.EXAM,
         target_id__in=exam_ids,
-    ).values_list("target_id", "status")
-    for target_id, sub_status in subs:
-        entry = submission_status_map.setdefault(
-            int(target_id),
-            {"has_result": False, "attempt_count": 0, "submission_pending": False},
-        )
-        if sub_status == Submission.Status.DONE:
-            entry["has_result"] = True
-            # Legacy completed submissions may predate canonical attempts.
-            entry["attempt_count"] = max(int(entry["attempt_count"]), 1)
-        if sub_status in {
-            Submission.Status.SUBMITTED,
-            Submission.Status.DISPATCHED,
-            Submission.Status.EXTRACTING,
-            Submission.Status.ANSWERS_READY,
-            Submission.Status.GRADING,
-        }:
-            entry["submission_pending"] = True
+    ).values("target_id").annotate(
+        completed=Count("id", filter=Q(status=Submission.Status.DONE)),
+        pending=Count("id", filter=Q(status__in=pending_statuses)),
+    )
+    submission_status_map: dict[int, dict[str, int | bool]] = {
+        row["target_id"]: {
+            "has_result": bool(row["completed"]),
+            # Legacy completions predate canonical attempts and only establish the first attempt.
+            "attempt_count": int(row["completed"] > 0),
+            "submission_pending": bool(row["pending"]),
+        }
+        for row in summaries
+    }
     from apps.domains.results.models import ExamAttempt
 
     for row in ExamAttempt.objects.regular().filter(

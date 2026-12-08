@@ -142,20 +142,27 @@ class HomeworkSubmissionsListView(APIView):
                 request.query_params, "page_size", default=200, min_value=1, max_value=200,
             )
             submissions_list = list(paginator.paginate_queryset(qs, request, view=self))
+            all_submissions_loaded = not paginator.page.has_other_pages()
         else:
             # Older clients retain their array contract during rolling upgrades.
             submissions_list = list(qs[:200])
+            all_submissions_loaded = len(submissions_list) < 200
 
         # ✅ 클리닉 하이라이트 일괄 계산
-        enrollment_ids = set()
-        for s in submissions_list:
-            eid = getattr(s, "enrollment_id", None)
-            if eid:
-                enrollment_ids.add(int(eid))
+        enrollment_ids = {s.enrollment_id for s in submissions_list if s.enrollment_id}
         # Review fingerprints describe all current evidence for a student,
         # including historical parents outside this page.
         submissions_by_enrollment: dict[int, list[Submission]] = {}
-        for s in qs.filter(enrollment_id__in=enrollment_ids).exclude(status=Submission.Status.SUPERSEDED):
+        evidence_submissions = [
+            s for s in submissions_list if s.enrollment_id and s.status != Submission.Status.SUPERSEDED
+        ]
+        if not all_submissions_loaded:
+            evidence_submissions.extend(
+                qs.filter(enrollment_id__in=enrollment_ids)
+                .exclude(status=Submission.Status.SUPERSEDED)
+                .exclude(pk__in=[s.pk for s in evidence_submissions])
+            )
+        for s in evidence_submissions:
             submissions_by_enrollment.setdefault(int(s.enrollment_id), []).append(s)
         media_fingerprint_by_enrollment = {
             enrollment_id: homework_media_set_fingerprint_for_submissions(submissions)
