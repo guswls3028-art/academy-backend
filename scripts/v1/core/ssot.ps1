@@ -77,6 +77,28 @@ function Get-ParamFromRaw {
     return $null
 }
 
+function Get-DevelopmentBatchInventory {
+    # Only reviewed pairs may enter the account-wide inventory. Production
+    # reconciliation and teardown use SSOT_CE and SSOT_Queue independently.
+    $params = Get-ParamsYaml
+    $pairs = [ordered]@{
+        homeworkPreviewDevelopment = @("academy-development-homework-video-ce", "academy-development-homework-video-queue")
+        jswReviewVideoDevelopment = @("academy-v1-development-jsw-review-video-ce", "academy-v1-development-jsw-review-video")
+    }
+    foreach ($section in $pairs.Keys) {
+        $spec = $params[$section]
+        $ce, $queue = $pairs[$section]
+        $declared = $spec -and $spec["computeEnvironmentName"] -ceq $ce -and $spec["queueName"] -ceq $queue
+        if ($section -eq "jswReviewVideoDevelopment") {
+            $declared = $declared -and $spec["managedBy"] -ceq "academy-jsw-review" -and $spec["tenant"] -ceq "jeongseongwon-lab"
+        }
+        [PSCustomObject]@{
+            Section = $section; Declared = $declared
+            ComputeEnvironmentName = $ce; QueueName = $queue; Spec = $spec
+        }
+    }
+}
+
 function Load-SSOT {
     param([string]$Env = "prod")
     function Coerce-Int { param($val, $default = 0); if ($val -ne $null -and $val -ne "") { [int]$val } else { [int]$default } }

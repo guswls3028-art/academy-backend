@@ -270,23 +270,44 @@ class HomeworkPreviewDriftTests(unittest.TestCase):
 
     CE = "academy-development-homework-video-ce"
     QUEUE = "academy-development-homework-video-queue"
+    REVIEW_QUEUE = "academy-v1-development-jsw-review-video"
+    REVIEW_CE = REVIEW_QUEUE + "-ce"
+    BATCH_ARN = "arn:aws:batch:ap-northeast-2:123456789012:"
+    REVIEW_CE_ARN = BATCH_ARN + "compute-environment/" + REVIEW_CE
 
     def setUp(self):
+        review_tags = {"Project": "academy", "Environment": "development",
+                       "ManagedBy": "academy-jsw-review", "Tenant": "jeongseongwon-lab"}
         self.fixture = {
-            "params": {"homeworkPreviewDevelopment": {"computeEnvironmentName": self.CE, "queueName": self.QUEUE}},
+            "params": {
+                "homeworkPreviewDevelopment": {"computeEnvironmentName": self.CE, "queueName": self.QUEUE},
+                "jswReviewVideoDevelopment": {"computeEnvironmentName": self.REVIEW_CE, "queueName": self.REVIEW_QUEUE,
+                                             "managedBy": review_tags["ManagedBy"], "tenant": review_tags["Tenant"]},
+            },
             "ces": [{"computeEnvironmentName": name, "status": "VALID", "state": "ENABLED",
                      "computeResources": {"type": "EC2", "allocationStrategy": "BEST_FIT_PROGRESSIVE", "maxvCpus": 4, "instanceTypes": ["c6a.large"]}}
                     for name in ("academy-video-ce", "academy-ops-ce", self.CE)],
             "queues": [{"jobQueueName": name, "status": "VALID", "state": "ENABLED"}
                        for name in ("academy-video-queue", "academy-ops-queue", self.QUEUE)],
         }
+        self.fixture["ces"].append({
+            "computeEnvironmentName": self.REVIEW_CE, "computeEnvironmentArn": self.REVIEW_CE_ARN,
+            "status": "VALID", "state": "ENABLED", "type": "MANAGED",
+            "computeResources": {"type": "FARGATE"}, "tags": review_tags.copy(),
+        })
+        self.fixture["queues"].append({
+            "jobQueueName": self.REVIEW_QUEUE, "jobQueueArn": self.BATCH_ARN + "job-queue/" + self.REVIEW_QUEUE,
+            "status": "VALID", "state": "ENABLED", "tags": review_tags.copy(),
+            "computeEnvironmentOrder": [{"order": 1, "computeEnvironment": self.REVIEW_CE_ARN}],
+        })
 
     def drift(self):
         harness = r'''
 $ErrorActionPreference = 'Stop'
 $script:fixture = $env:DRIFT_FIXTURE | ConvertFrom-Json
 $script:params = ($env:DRIFT_FIXTURE | ConvertFrom-Json -AsHashtable).params
-$script:Region = 'qa-region'
+$script:Region = 'ap-northeast-2'
+$script:AccountId = '123456789012'
 $script:VideoCEName = 'academy-video-ce'; $script:OpsCEName = 'academy-ops-ce'
 $script:SSOT_CE = @($script:VideoCEName, $script:OpsCEName)
 $script:SSOT_Queue = @('academy-video-queue', 'academy-ops-queue')
@@ -296,6 +317,7 @@ $script:SSOT_ASG = @(); $script:SSOT_EventBridgeRule = @()
 $script:ApiASGName = 'api'; $script:MessagingASGName = 'messaging'
 $script:AiASGName = 'ai'; $script:ToolsASGName = 'tools'
 $script:ApiLaunchTemplateName = 'qa-api-lt'
+. (Join-Path $env:DRIFT_ROOT 'scripts/v1/core/ssot.ps1')
 function Get-ParamsYaml { return $script:params }
 function Invoke-AwsJson {
     param([object[]]$Arguments)
@@ -326,55 +348,121 @@ $rows = @(Get-StructuralDrift)
 
     def test_only_declared_healthy_resources_are_noop(self):
         rows = self.drift()
-        for name in (self.CE, self.QUEUE, "academy-video-ce", "academy-ops-queue"):
-            self.assertEqual(rows[name], "NoOp")
+        for name in (self.CE, self.QUEUE, self.REVIEW_CE, self.REVIEW_QUEUE, "academy-video-ce", "academy-ops-queue"):
+            self.assertEqual(rows[name], "NoOp", name)
 
     def test_development_unhealthy_missing_or_duplicate_requires_review(self):
         original = deepcopy(self.fixture)
-        for group, field, name in (("ces", "computeEnvironmentName", self.CE), ("queues", "jobQueueName", self.QUEUE)):
+        for group, field, names in (("ces", "computeEnvironmentName", (self.CE, self.REVIEW_CE)),
+                                    ("queues", "jobQueueName", (self.QUEUE, self.REVIEW_QUEUE))):
             for fault in ("disabled", "invalid", "creating", "missing", "duplicate"):
                 with self.subTest(resource=group, fault=fault):
                     self.fixture = deepcopy(original)
-                    resource = next(row for row in self.fixture[group] if row[field] == name)
-                    if fault == "missing":
-                        self.fixture[group].remove(resource)
-                    elif fault == "duplicate":
-                        self.fixture[group].append(deepcopy(resource))
-                    elif fault == "disabled":
-                        resource["state"] = "DISABLED"
-                    else:
-                        resource["status"] = fault.upper()
-                    self.assertEqual(self.drift()[name], "Review")
+                    for name in names:
+                        resource = next(row for row in self.fixture[group] if row[field] == name)
+                        if fault == "missing":
+                            self.fixture[group].remove(resource)
+                        elif fault == "duplicate":
+                            self.fixture[group].append(deepcopy(resource))
+                        elif fault == "disabled":
+                            resource["state"] = "DISABLED"
+                        else:
+                            resource["status"] = fault.upper()
+                    rows = self.drift()
+                    for name in names:
+                        self.assertEqual(rows[name], "Review")
 
     def test_unknown_similarly_named_resources_are_not_exempt(self):
-        for group, field, name in (("ces", "computeEnvironmentName", self.CE), ("queues", "jobQueueName", self.QUEUE)):
-            extra = deepcopy(self.fixture[group][-1])
-            extra[field] = name + "-unknown"
-            self.fixture[group].append(extra)
+        for group, field in (("ces", "computeEnvironmentName"), ("queues", "jobQueueName")):
+            for declared in self.fixture[group][2:]:
+                extra = deepcopy(declared)
+                extra[field] += "-unknown"
+                self.fixture[group].append(extra)
         rows = self.drift()
-        self.assertEqual(rows[self.CE + "-unknown"], "Review")
-        self.assertEqual(rows[self.QUEUE + "-unknown"], "Review")
+        for name in (self.CE, self.QUEUE, self.REVIEW_CE, self.REVIEW_QUEUE):
+            self.assertEqual(rows[name + "-unknown"], "Review")
 
     def test_missing_incomplete_or_wrong_declaration_never_guesses_names(self):
         for declaration in (None, {}, {"computeEnvironmentName": self.CE},
                             {"computeEnvironmentName": self.CE, "queueName": self.QUEUE + "-other"}):
             with self.subTest(declaration=declaration):
-                self.fixture["params"] = {} if declaration is None else {"homeworkPreviewDevelopment": declaration}
+                self.fixture["params"].pop("homeworkPreviewDevelopment", None)
+                if declaration is not None:
+                    self.fixture["params"]["homeworkPreviewDevelopment"] = declaration
                 rows = self.drift()
                 self.assertEqual(rows["homeworkPreviewDevelopment"], "Review")
                 self.assertEqual(rows[self.CE], "Review")
                 self.assertEqual(rows[self.QUEUE], "Review")
+                self.assertEqual(rows[self.REVIEW_CE], "NoOp")
+                self.assertEqual(rows[self.REVIEW_QUEUE], "NoOp")
+
+    def test_review_declaration_fails_closed_independently(self):
+        params = self.fixture["params"]
+        complete = params.pop("jswReviewVideoDevelopment")
+        for changed in (None, {}, {"queueName": self.REVIEW_QUEUE},
+                        {**complete, "computeEnvironmentName": self.CE},
+                        {**complete, "queueName": self.REVIEW_QUEUE + "-other"},
+                        {**complete, "managedBy": "other-owner"}, {**complete, "tenant": "other-tenant"}):
+            with self.subTest(declaration=changed):
+                if changed is not None:
+                    params["jswReviewVideoDevelopment"] = changed
+                rows = self.drift()
+                self.assertEqual(rows["jswReviewVideoDevelopment"], "Review")
+                for name in (self.REVIEW_CE, self.REVIEW_QUEUE):
+                    self.assertEqual(rows[name], "Review")
+                for name in (self.CE, self.QUEUE):
+                    self.assertEqual(rows[name], "NoOp")
+
+    def test_review_resources_require_their_owner_tags(self):
+        original = deepcopy(self.fixture)
+        for key, wrong in (("Project", None), ("Environment", "production"),
+                           ("ManagedBy", "foreign-owner"), ("Tenant", "other-tenant")):
+            with self.subTest(tag=key):
+                self.fixture = deepcopy(original)
+                for group in ("ces", "queues"):
+                    tags = self.fixture[group][-1]["tags"]
+                    if wrong is None:
+                        del tags[key]
+                    else:
+                        tags[key] = wrong
+                rows = self.drift()
+                for name in (self.REVIEW_CE, self.REVIEW_QUEUE):
+                    self.assertEqual(rows[name], "Review")
+
+    def test_review_queue_cannot_inherit_its_ce_tags(self):
+        tags = self.fixture["queues"][-1]["tags"]
+        tags["tenant"] = tags.pop("Tenant")
+        rows = self.drift()
+        self.assertEqual(rows[self.REVIEW_CE], "NoOp")
+        self.assertEqual(rows[self.REVIEW_QUEUE], "Review")
+
+    def test_review_ce_requires_fargate(self):
+        self.fixture["ces"][-1]["computeResources"]["type"] = "EC2"
+        self.assertEqual(self.drift()[self.REVIEW_CE], "Review")
+
+    def test_review_queue_requires_one_exact_ce_arn(self):
+        target = self.REVIEW_CE_ARN
+        for links in ([], [(1, target.replace("123456789012", "999999999999"))],
+                      [(1, target.replace("ap-northeast-2", "us-east-1"))],
+                      [(1, target.replace(self.REVIEW_CE, self.CE))], [(2, target)], [(1, target), (2, target)]):
+            with self.subTest(links=links):
+                self.fixture["queues"][-1]["computeEnvironmentOrder"] = [
+                    {"order": rank, "computeEnvironment": arn} for rank, arn in links
+                ]
+                self.assertEqual(self.drift()[self.REVIEW_QUEUE], "Review")
 
     def test_case_only_unknown_names_do_not_inherit_declared_exemption(self):
         unknown_names = []
-        for group, field, name in (("ces", "computeEnvironmentName", self.CE), ("queues", "jobQueueName", self.QUEUE)):
-            extra = deepcopy(self.fixture[group][-1])
-            extra[field] = name.rsplit("-", 1)[0] + "-" + name.rsplit("-", 1)[1].upper()
-            extra["state"] = "DISABLED"
-            unknown_names.append(extra[field])
-            self.fixture[group].append(extra)
+        for group, field in (("ces", "computeEnvironmentName"), ("queues", "jobQueueName")):
+            for declared in self.fixture[group][2:]:
+                extra = deepcopy(declared)
+                base, suffix = extra[field].rsplit("-", 1)
+                extra[field] = base + "-" + suffix.upper()
+                extra["state"] = "DISABLED"
+                unknown_names.append(extra[field])
+                self.fixture[group].append(extra)
         rows = self.drift()
-        for name in (self.CE, self.QUEUE):
+        for name in (self.CE, self.QUEUE, self.REVIEW_CE, self.REVIEW_QUEUE):
             self.assertEqual(rows[name], "NoOp")
         for name in unknown_names:
             self.assertEqual(rows[name], "Review")
@@ -386,8 +474,9 @@ $rows = @(Get-StructuralDrift)
         self.fixture["queues"] = self.fixture["queues"][:2]
         rows = self.drift()
         self.assertEqual(rows["homeworkPreviewDevelopment"], "Review")
-        self.assertNotIn(self.CE, rows)
-        self.assertNotIn(self.QUEUE, rows)
+        self.assertEqual(rows["jswReviewVideoDevelopment"], "Review")
+        for name in (self.CE, self.QUEUE, self.REVIEW_CE, self.REVIEW_QUEUE):
+            self.assertNotIn(name, rows)
 
     def test_production_repair_classification_is_unchanged(self):
         self.fixture["ces"][0]["status"] = "INVALID"
