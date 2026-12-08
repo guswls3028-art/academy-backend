@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
 from functools import cache
 from io import BytesIO
 import logging
@@ -385,7 +386,11 @@ class ExamSegmentationApproveView(APIView):
                     ]
                 )
 
-                base_score = round(float(exam.max_score or 0.0) / total, 2)
+                maximum = Decimal(str(exam.max_score or 0))
+                if not maximum.is_finite() or maximum < 0:
+                    raise ValidationError({"items": "시험 만점을 0 이상의 수로 설정한 뒤 다시 확정해 주세요."})
+                total_cents = int((maximum * 100).to_integral_value(rounding=ROUND_HALF_UP))
+                base_cents, extra_cents = divmod(total_cents, total)
                 answers: dict[str, str] = {}
                 for index, (
                     proposal,
@@ -429,15 +434,7 @@ class ExamSegmentationApproveView(APIView):
                             if index <= choice_count
                             else ExamQuestion.QuestionKind.ESSAY
                         ),
-                        score=(
-                            round(
-                                float(exam.max_score or 0.0)
-                                - base_score * (total - 1),
-                                2,
-                            )
-                            if index == total
-                            else base_score
-                        ),
+                        score=(base_cents + int(index <= extra_cents)) / 100,
                     )
                     explanation_text = (
                         proposal.explanation_text if include_explanation_text else ""

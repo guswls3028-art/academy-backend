@@ -238,6 +238,37 @@ class ExamSegmentationReviewTests(TestCase):
                              [f"https://files.test/{key}"] * 2)
             self.assertEqual(sum(call.kwargs["key"] == key for call in sign.call_args_list), visit)
 
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_approval_distributes_ten_points_across_sixty_questions(self, _dispatch):
+        self.exam.max_score = 10
+        self.exam.save(update_fields=["max_score"])
+        ExamQuestionProposal.objects.bulk_create([
+            ExamQuestionProposal(exam=self.exam, position=n, number=n) for n in range(3, 61)
+        ])
+        items = [{"id": p.pk, "number": p.number} for p in self.exam.question_proposals.all()]
+        response = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": items}), exam_id=self.exam.pk,
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        scores = list(ExamQuestion.objects.filter(sheet__exam=self.exam)
+                      .order_by("number").values_list("score", flat=True))
+        self.assertGreaterEqual(min(scores), 0)
+        self.assertEqual(scores, [0.17] * 40 + [0.16] * 20)
+
+    def test_invalid_legacy_maximum_leaves_proposals_available_to_review(self):
+        self.exam.max_score = -1
+        self.exam.pass_score = -1
+        self.exam.save(update_fields=["max_score", "pass_score"])
+        items = [{"id": p.pk, "number": p.number} for p in self.exam.question_proposals.all()]
+        response = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": items}), exam_id=self.exam.pk,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.exam.refresh_from_db()
+        self.assertEqual(self.exam.segmentation_status, Exam.SegmentationStatus.REVIEW_REQUIRED)
+        self.assertEqual(self.exam.question_proposals.count(), 2)
+        self.assertFalse(ExamQuestion.objects.filter(sheet__exam=self.exam).exists())
+
     def test_choice_approval_fails_closed_when_requested_answer_is_missing(self):
         self.exam.grading_mode = Exam.GradingMode.CHOICE
         self.exam.save(update_fields=["grading_mode", "updated_at"])
