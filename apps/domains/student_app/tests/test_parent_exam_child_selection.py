@@ -149,6 +149,21 @@ class ParentExamChildSelectionTests(TestCase):
         self.assertEqual(response_b.status_code, 200)
         self.assertEqual([row["id"] for row in response_b.data["items"]], [self.exam_b.id])
 
+    def test_exam_list_and_detail_preserve_fractional_pass_score(self):
+        self.exam_b.pass_score = 7.5
+        self.exam_b.save(update_fields=["pass_score"])
+        listing = StudentExamListView.as_view()(
+            self._request("/student/exams/", student=self.student_b)
+        )
+        detail = StudentExamDetailView.as_view()(
+            self._request(f"/student/exams/{self.exam_b.pk}/", student=self.student_b),
+            pk=self.exam_b.pk,
+        )
+        self.assertEqual(listing.status_code, 200, listing.data)
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(listing.data["items"][0]["pass_score"], 7.5)
+        self.assertEqual(detail.data["pass_score"], 7.5)
+
     def test_exam_summary_reads_one_submission_status_row_per_exam(self):
         # Legacy completions without canonical attempts count once. Failed retries
         # and superseded records must not change the receipt shown to the parent.

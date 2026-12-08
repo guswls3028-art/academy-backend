@@ -63,7 +63,7 @@ def _serialize_exam(exam, *, submission_status_map=None):
         "close_at": exam.close_at,
         "allow_retake": bool(getattr(exam, "allow_retake", False)),
         "max_attempts": int(getattr(exam, "max_attempts", 1) or 1),
-        "pass_score": int(getattr(exam, "pass_score", 0) or 0),
+        "pass_score": exam.pass_score,
         "session_id": session_id,
         "has_result": bool(sub_info.get("has_result", False) or recorded_attempt_count),
         "submission_pending": sub_info.get("submission_pending", False),
