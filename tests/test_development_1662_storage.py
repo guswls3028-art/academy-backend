@@ -36,3 +36,8 @@ class StorageComparisonTests(unittest.TestCase):
         for replacement in (self.original[1:], [["fixture/한글", '"new"', 12], self.original[1]]):
             with self.assertRaisesRegex(EvidenceMismatch, "original_inventory_changed"):
                 compare(self.storage, replacement, [])
+
+    def test_matching_fingerprint_with_wrong_count_or_size_fails(self):
+        for field in ("objects", "bytes"):
+            with self.subTest(field=field), self.assertRaisesRegex(EvidenceMismatch, "original_inventory_changed"):
+                compare({**self.storage, field: self.storage[field] + 1}, self.original, self.original)
