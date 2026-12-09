@@ -1,8 +1,6 @@
 name: Closed PR Cache Cleanup
 
 on:
-  pull_request_target:
-    types: [closed]
   schedule:
     - cron: '17 19 * * *'
   workflow_dispatch:
