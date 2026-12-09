@@ -2,6 +2,7 @@ import json
 import os
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import TestCase
 
 from apps.core.models import Tenant
@@ -35,11 +36,22 @@ class RetentionObservationTests(TestCase):
         self.assertEqual(attached["receipts"], 58)
         self.assertEqual(attached["common_staff_visible"], 0)
         self.assertNotIn("fixture-", json.dumps(attached))
-        # Construct the retired test state directly in the isolated test DB.
-        NotificationLog.objects.filter(source_tenant=self.source).update(
-            source_tenant=None, retired_source_tenant_id=PRIMARY)
+        self.source.delete()
+        self.assertEqual(check_source_state("retired"), "retired")
         retired = compare_receipts(self.keep, self.owner.pk, retired=True)
         self.assertEqual(retired, {**attached, "source_state": "retired"})
+
+    def test_failed_postcondition_rolls_back_source_retirement_and_all_receipts(self):
+        attached = compare_receipts(self.keep, self.owner.pk, retired=False)
+        first_id = self.keep["original_links"]["common_terminal_receipt_ids"][0]
+        with self.assertRaisesRegex(RetentionMismatch, "receipt_content_changed"):
+            with transaction.atomic():
+                self.source.delete()
+                NotificationLog.objects.filter(pk=first_id).update(message_body="simulated drift")
+                compare_receipts(self.keep, self.owner.pk, retired=True)
+
+        self.assertEqual(check_source_state("attached"), "attached")
+        self.assertEqual(compare_receipts(self.keep, self.owner.pk, retired=False), attached)
 
     def test_changed_body_or_mixed_attribution_fails(self):
         receipt = NotificationLog.objects.filter(source_tenant=self.source).order_by("pk").first()
