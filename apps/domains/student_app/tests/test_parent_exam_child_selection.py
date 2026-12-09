@@ -469,6 +469,18 @@ class ParentExamChildSelectionTests(TestCase):
                 row = next(row for row in response.data["items"] if row["id"] == self.exam_b.id)
                 self.assertEqual(row["session_id"], own_session.id)
 
+    def test_multiple_sessions_in_the_same_course_list_the_exam_once(self):
+        first = self.exam_b.sessions.get()
+        second = Session.objects.create(lecture=first.lecture, order=2, date=first.date, title="2회")
+        self.exam_b.sessions.add(second)
+
+        response = StudentExamListView.as_view()(
+            self._request("/student/exams/", student=self.student_b)
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([(row["id"], row["session_id"]) for row in response.data["items"]],
+                         [(self.exam_b.pk, first.pk)])
+
     def test_planned_exam_does_not_expose_questions_before_opening(self):
         self.exam_b.open_at = timezone.now() + timedelta(days=1)
         self.exam_b.save(update_fields=["open_at", "updated_at"])
