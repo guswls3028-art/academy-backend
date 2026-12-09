@@ -24,6 +24,8 @@ python -B manage.py test tests.test_development_1662_retention --settings=apps.a
 
 ## 등록 및 실행 심사
 
+[정리 변경안](change-request.md)에 대상별 변경·보존 결과, 중단 후 재개 조건, 등록·실행에 필요한 근거를 기록했다. 변경안의 로컬 소스와 격리 DB 테스트는 이 문서에서 확인할 수 있다.
+
 소스 검토 접수는 [백엔드 이슈 919](https://github.com/guswls3028-art/academy-backend/issues/919)에서 추적한다. 이 소스 단계에는 권한 부여, 등록, 데이터 변경 또는 호스트 반환 절차가 없다. 이 조회용 Automation 소스의 Git 지문은 [보호 환경 워크플로](../../../.github/workflows/review-development-1662-recovery.yml)의 `document_sha256`에 사용할 수 없다.
 
 쓰기 실행 심사에는 해당 사건의 고정 **정리 실행 문서**에 대한 소스 검토와 등록본 내용 재조회가 남는다. 실행이 허용된 뒤에도 원 호스트의 DB·스토리지·작업·리스너 잔여, 원 학원 귀속과 직원 조회 결과를 독립적으로 확인해야 호스트를 반환할 수 있다.
