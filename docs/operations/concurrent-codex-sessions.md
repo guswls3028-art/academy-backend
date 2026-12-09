@@ -447,8 +447,10 @@ Existing unmarked artifact folders are not adopted or expired automatically.
 
 Each repository's `pr-cache-cleanup.yml` removes caches only for numeric
 `refs/pull/<number>/merge` references whose PR is currently closed. Main, tags,
-other branch refs and open PR caches remain reusable. The closed-PR event handles
-normal completion; a daily sweep handles late cache uploads. The write-scoped
+other branch refs and open PR caches remain reusable. The daily sweep (19:17 UTC)
+collects caches after PR closure, including late uploads. Operators can run the
+same workflow manually from `main` for an earlier sweep. GitHub's public-repository
+policy restricts the former `pull_request_target` trigger. The write-scoped
 workflow never checks out or executes PR code. Listing, state lookup or deletion
 errors fail the job. Actions artifacts and required release evidence are not
 cache-cleanup targets. Existing artifact retention and release gates still apply.
