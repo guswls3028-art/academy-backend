@@ -238,8 +238,10 @@ if ($EnrollmentNotices) {
     }
 } elseif (-not $CleanupOnly -and ($receipt.exam_questions -ne 25 -or $receipt.homework_questions -ne 5 -or
     $receipt.approved_answers -ne 30 -or $receipt.pdf_members -ne 2 -or
+    $receipt.student_exam.listed -ne 1 -or $receipt.student_exam.pass_score -ne 50.5 -or
+    $receipt.student_exam.question_points -cne "99.99" -or
     @($receipt.acknowledged_segmentation_jobs | Sort-Object -Unique).Count -ne 2 -or
-    @($receipt.acknowledged_print_jobs | Sort-Object -Unique).Count -ne 2)) { throw "Incomplete document or queue readback." }
+    @($receipt.acknowledged_print_jobs | Sort-Object -Unique).Count -ne 2)) { throw "Incomplete document, student exam or queue readback." }
 Assert-SmokeLock
 if ((Get-SoleActiveDevelopment) -ne $instanceId) { throw "Development host changed during the scenario." }
 if ($messagingScenario) {

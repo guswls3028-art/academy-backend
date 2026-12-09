@@ -1,12 +1,16 @@
 from hashlib import sha256
+from io import StringIO
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import requests
+from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import OperationalError
-from django.test import SimpleTestCase, TestCase
+from django.test import LiveServerTestCase, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 
@@ -48,6 +52,51 @@ class WrongNoteDevelopmentScopeTests(SimpleTestCase):
             verify_pdf(content, "다른학생", numbers)
         with self.assertRaises(CommandError):
             verify_pdf(content, "검증학생", [7, 2])
+
+
+@override_settings(TENANT_HEADER_CODE_ALLOWED_HOSTS=("127.0.0.1",))
+class WrongNoteStudentReadbackTests(LiveServerTestCase):
+    host = "127.0.0.1"
+
+    def test_approved_exam_reads_once_as_student_and_login_is_cleaned(self):
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.wrong_note_development_scenario import api, expected_answer, login, verify_student_exam
+        from apps.domains.enrollment.models import Enrollment
+        from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestionProposal
+
+        password = "qa-test-student-password"
+        tenant = setup("qa-ymath-realuse-wn-1-1-123456789abc", "a" * 64, password)
+        enrollment = Enrollment.objects.filter(tenant=tenant).select_related("lecture", "student__user").order_by("pk").first()
+        first, second = enrollment.lecture.sessions.order_by("regular_order")
+        exam = Exam.objects.create(tenant=tenant, title="합성 시험", exam_type="regular", grading_mode="choice",
+                                   segmentation_status="review_required", choice_question_count=25, max_score=99.99, pass_score=50.5)
+        exam.sessions.add(first, second)
+        ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
+        proposals = [ExamQuestionProposal.objects.create(exam=exam, position=n, number=n) for n in range(1, 26)]
+        items = [{"id": p.pk, "number": p.number, "answer": expected_answer(p.number)} for p in proposals]
+        request = requests.Session.request
+
+        def loopback(http, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            return request(http, method, url.replace("http://127.0.0.1:8000", self.live_server_url, 1), **kwargs)
+
+        with patch.object(requests.Session, "request", loopback), requests.Session() as staff:
+            login(staff, tenant, "ymath-qa-teacher", password)
+            with patch("apps.domains.ai.gateway.dispatch_job"):
+                api(staff, "POST", f"exams/{exam.pk}/segmentation-review/approve/", json={"items": items})
+            keys = api(staff, "GET", "exams/answer-keys/", params={"exam": exam.pk})["results"]
+            self.assertEqual(len(keys), 1)
+            self.assertEqual(len(keys[0]["answers"]), 25)
+            receipt = verify_student_exam(tenant, password, enrollment.student, exam, first)
+            self.assertEqual(receipt, {"listed": 1, "pass_score": 50.5, "question_points": "99.99"})
+
+        out = StringIO()
+        call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=out)
+        cleanup = json.loads(out.getvalue().splitlines()[-1])
+        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 2)
+        self.assertGreaterEqual(cleanup["deleted"]["activity_audits"], 1)
+        self.assertEqual(cleanup["remaining"], {"tenants": 0, "users": 0})
+        self.assertEqual(cleanup["residue"], {"outstanding_tokens": 0, "activity_audits": 0})
 
 
 class WrongNoteQueueAckTests(TestCase):
