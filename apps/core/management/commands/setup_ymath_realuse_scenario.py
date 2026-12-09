@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -1346,13 +1347,16 @@ class Command(BaseCommand):
         return {"aborted": len(upload_ids), "deleted": len(objects), "remaining": 0}
 
     @staticmethod
-    def _cleanup_qa_r2_objects(*, tenant_id: int) -> dict[str, int]:
-        """Delete only exact disposable-tenant prefixes and prove a zero readback."""
+    def _cleanup_qa_r2_objects(*, tenant_id: int, retry_delete_500: bool = True) -> dict[str, int]:
+        """Count acknowledged deletions and verify that each disposable-tenant prefix is empty."""
 
         assert_isolated_runtime()
+        from botocore.exceptions import ClientError
+
         client = Command._r2_storage_client()
         deleted = 0
         for prefix in Command._qa_r2_prefixes(tenant_id):
+            acknowledged = set()
             while True:
                 page = client.list_objects_v2(
                     Bucket=settings.R2_STORAGE_BUCKET,
@@ -1364,16 +1368,28 @@ class Command(BaseCommand):
                     raise CommandError("R2 returned an object outside the exact QA prefix.")
                 if not keys:
                     break
-                response = client.delete_objects(
-                    Bucket=settings.R2_STORAGE_BUCKET,
-                    Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True},
-                )
+                if acknowledged.intersection(keys):
+                    raise CommandError("R2 still lists a QA object after acknowledging its deletion.")
+                try:
+                    response = client.delete_objects(
+                        Bucket=settings.R2_STORAGE_BUCKET,
+                        Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True},
+                    )
+                except ClientError as error:
+                    if (not retry_delete_500 or error.operation_name != "DeleteObjects"
+                            or error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 500):
+                        raise
+                    # The service may already have deleted some keys despite returning 500.
+                    retry_delete_500 = False
+                    time.sleep(2)
+                    continue
                 errors = response.get("Errors") or []
                 if errors:
                     raise CommandError(
                         f"Frontend QA R2 cleanup failed for {len(errors)} object(s)."
                     )
-                deleted += len(keys)
+                acknowledged.update(keys)
+            deleted += len(acknowledged)
         return {"deleted": deleted, "remaining": 0}
 
     @staticmethod

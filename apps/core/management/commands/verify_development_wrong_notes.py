@@ -90,7 +90,7 @@ def cleanup(code, capability, *, deleted_counts=None):
             tenant = Tenant.objects.select_for_update().get(pk=tenant_id, code=code)
             user_ids = list(tenant.users.values_list("pk", flat=True))
             plan = ai.prepare()
-            if Scenario._cleanup_qa_r2_objects(tenant_id=tenant_id)["remaining"] != 0:
+            if Scenario._cleanup_qa_r2_objects(tenant_id=tenant_id, retry_delete_500=False)["remaining"] != 0:
                 raise CommandError("QA storage cleanup incomplete")
             ai.delete(plan)
             output = io.StringIO()
