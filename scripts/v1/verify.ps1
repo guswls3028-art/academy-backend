@@ -145,9 +145,10 @@ try {
     $ev = Get-EvidenceSnapshot -NetprobeJobId "" -NetprobeStatus "see deploy"
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine("## Checks")
-    $ceOk = Test-VerifyDriftRows -Rows $driftRows -ResourceType "Batch CE" -ExpectedCount $script:SSOT_CE.Count
+    $developmentPairCount = @(Get-DevelopmentBatchInventory).Count
+    $ceOk = Test-VerifyDriftRows -Rows $driftRows -ResourceType "Batch CE" -ExpectedCount ($script:SSOT_CE.Count + $developmentPairCount)
     [void]$sb.AppendLine("- Batch CE VALID/ENABLED: $(if ($ceOk) { 'PASS' } else { 'FAIL' })")
-    $qOk = Test-VerifyDriftRows -Rows $driftRows -ResourceType "Batch Queue" -ExpectedCount $script:SSOT_Queue.Count
+    $qOk = Test-VerifyDriftRows -Rows $driftRows -ResourceType "Batch Queue" -ExpectedCount ($script:SSOT_Queue.Count + $developmentPairCount)
     [void]$sb.AppendLine("- Batch Queue ENABLED: $(if ($qOk) { 'PASS' } else { 'FAIL' })")
     $ebOk = Test-VerifyDriftRows -Rows $driftRows -ResourceType "EventBridge" -ExpectedCount $script:SSOT_EventBridgeRule.Count
     [void]$sb.AppendLine("- EventBridge ENABLED: $(if ($ebOk) { 'PASS' } else { 'FAIL' })")

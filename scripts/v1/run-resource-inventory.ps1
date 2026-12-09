@@ -27,14 +27,9 @@ $KeepASG = @(
 $KeepALB = @($script:ApiAlbName)
 $KeepTG = @($script:ApiTargetGroupName)
 # long path 폐기 (2026-05-10): VideoLongCE / VideoLongQueue 인벤토리 keep 대상 아님.
-$KeepBatchCE = @(
-    $script:VideoCEName,
-    $script:OpsCEName
-) | Where-Object { $_ -and $_.Trim() -ne "" }
-$KeepBatchQueue = @(
-    $script:VideoQueueName,
-    $script:OpsQueueName
-) | Where-Object { $_ -and $_.Trim() -ne "" }
+$developmentBatch = @(Get-DevelopmentBatchInventory | Where-Object Declared)
+$KeepBatchCE = @($script:SSOT_CE) + @($developmentBatch | ForEach-Object ComputeEnvironmentName)
+$KeepBatchQueue = @($script:SSOT_Queue) + @($developmentBatch | ForEach-Object QueueName)
 $KeepSGNames = @("academy-v1-sg-app", "academy-v1-sg-batch", "academy-v1-sg-data", "academy-rds", "default")
 $KeepSGIds = @(
     $script:SecurityGroupApp,
@@ -132,7 +127,7 @@ $ceList = @()
 $ceRes = Invoke-AwsJson @("batch", "describe-compute-environments", "--region", $R, "--output", "json")
 if ($ceRes -and $ceRes.computeEnvironments) {
     foreach ($ce in $ceRes.computeEnvironments) {
-        $match = $ce.computeEnvironmentName -in $KeepBatchCE
+        $match = $ce.computeEnvironmentName -cin $KeepBatchCE
         $res = $ce.computeResources
         $resourceType = if ($res -and $res.PSObject.Properties["type"]) { "$($res.type)" } else { "" }
         $max = if ($res -and $res.maxvCpus) { [int]$res.maxvCpus } else { 0 }
@@ -145,7 +140,7 @@ $queueList = @()
 $qRes = Invoke-AwsJson @("batch", "describe-job-queues", "--region", $R, "--output", "json")
 if ($qRes -and $qRes.jobQueues) {
     foreach ($q in $qRes.jobQueues) {
-        $match = $q.jobQueueName -in $KeepBatchQueue
+        $match = $q.jobQueueName -cin $KeepBatchQueue
         $queueList += [PSCustomObject]@{ Name = $q.jobQueueName; State = $q.state; SSOT = $(if ($match) { "KEEP" } else { "LEGACY_CANDIDATE" }) }
     }
 }
@@ -178,7 +173,7 @@ foreach ($asg in $asgRes.AutoScalingGroups) {
 # Batch CE ECS cluster 인스턴스도 유지
 if ($ceRes -and $ceRes.computeEnvironments) {
     foreach ($ce in $ceRes.computeEnvironments) {
-        if ($ce.computeEnvironmentName -notin $KeepBatchCE) { continue }
+        if ($ce.computeEnvironmentName -cnotin $KeepBatchCE) { continue }
         if ($ce.ecsClusterArn) {
             $clusterName = $ce.ecsClusterArn -replace '^.*/', ''
             $ciRes = Invoke-AwsJson @("ecs", "list-container-instances", "--cluster", $clusterName, "--region", $R, "--output", "json")
