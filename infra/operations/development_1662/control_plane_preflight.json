@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "0.3",
+  "description": "Read-only infrastructure preflight for development academy 1662, frontend run 48111009694 attempt 1. Compares the original account, development instance, verified release and API image registry digest.",
+  "mainSteps": [
+    {
+      "name": "CheckAccount",
+      "action": "aws:assertAwsResourceProperty",
+      "onFailure": "Abort",
+      "inputs": {
+        "Service": "sts",
+        "Api": "GetCallerIdentity",
+        "PropertySelector": "$.Account",
+        "DesiredValues": ["809466760795"]
+      }
+    },
+    {
+      "name": "CheckOriginalDevelopmentHost",
+      "action": "aws:assertAwsResourceProperty",
+      "onFailure": "Abort",
+      "inputs": {
+        "Service": "ec2",
+        "Api": "DescribeInstances",
+        "InstanceIds": ["i-0e4c1c879b9d39ecf"],
+        "Filters": [
+          {"Name": "instance-state-name", "Values": ["running"]},
+          {"Name": "instance.group-name", "Values": ["academy-v1-api-development-sg"]},
+          {"Name": "tag:Project", "Values": ["academy"]},
+          {"Name": "tag:Name", "Values": ["academy-v1-api-development"]},
+          {"Name": "tag:ManagedBy", "Values": ["academy-api-development"]},
+          {"Name": "tag:Environment", "Values": ["development"]},
+          {"Name": "tag:Lifecycle", "Values": ["active"]},
+          {"Name": "tag:ReleaseId", "Values": ["sha-bece8b04f01e2c8f03519bef90ddcaa956022a33-run-48025952860-1"]},
+          {"Name": "tag:VerifiedReleaseId", "Values": ["sha-bece8b04f01e2c8f03519bef90ddcaa956022a33-run-48025952860-1"]}
+        ],
+        "PropertySelector": "$.Reservations[0].Instances[0].InstanceId",
+        "DesiredValues": ["i-0e4c1c879b9d39ecf"]
+      }
+    },
+    {
+      "name": "CheckOriginalApiImage",
+      "action": "aws:assertAwsResourceProperty",
+      "onFailure": "Abort",
+      "inputs": {
+        "Service": "ecr",
+        "Api": "DescribeImages",
+        "registryId": "809466760795",
+        "repositoryName": "academy-api",
+        "imageIds": [{"imageTag": "sha-bece8b04f01e2c8f03519bef90ddcaa956022a33-run-48025952860-1"}],
+        "PropertySelector": "$.imageDetails[0].imageDigest",
+        "DesiredValues": ["sha256:7f0c5a245f88665a041a98b31113428cc41643e25baa7d7a7b10b5b1b2b5c01b"]
+      }
+    }
+  ]
+}
