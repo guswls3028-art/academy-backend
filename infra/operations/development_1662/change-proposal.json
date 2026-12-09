@@ -1,0 +1,237 @@
+{
+  "specification": {
+    "case": {
+      "backend_api_digest": "sha256:7f0c5a245f88665a041a98b31113428cc41643e25baa7d7a7b10b5b1b2b5c01b",
+      "cross_absent": 1663,
+      "frontend_sha": "6d10558218fd4477998e5555b2b5f913c7e9e267",
+      "original_host": "i-0e4c1c879b9d39ecf",
+      "original_run": "48111009694/1",
+      "primary": 1662,
+      "schema": 1,
+      "setup_receipt": 102252,
+      "stage": "review-proposal"
+    },
+    "database_projection": {
+      "accounts_in_delete_rows": {
+        "detached": 8,
+        "direct": 36,
+        "ids_sha256": "adda228e26db3b312d61afbc2a375fe339b392e9e933164f5e1b0da655a2ec04",
+        "total": 44
+      },
+      "ai_in_delete_rows": {
+        "job_ids_sha256": "ed0b28cc9adf31cf3de913d05f8eb8608005631507a28ec25ac7f9d21b11bb18",
+        "results": 39,
+        "terminal_jobs": 39
+      },
+      "delete_ids_sha256": "15271c25845eb62b652ee4b404bb6e963566391b4273739f219219ad76d844f9",
+      "delete_rows": 805,
+      "delete_rows_by_model": {
+        "ai_domain.AIJobModel": 39,
+        "ai_domain.AIResultModel": 39,
+        "ai_domain.AIUsageModel": 4,
+        "attendance.Attendance": 6,
+        "attendance.AttendanceQrPoint": 1,
+        "attendance.ClassAttendanceAlertRule": 1,
+        "community.CommunityNotification": 1,
+        "community.ScopeNode": 13,
+        "core.LandingConsultRequest": 1,
+        "core.LandingPage": 1,
+        "core.OpsAuditLog": 34,
+        "core.Program": 1,
+        "core.Tenant": 1,
+        "core.TenantDomain": 1,
+        "core.TenantMembership": 44,
+        "core.User": 44,
+        "enrollment.Enrollment": 8,
+        "enrollment.EnrollmentNoticeRecipient": 6,
+        "enrollment.EnrollmentNoticeRegistration": 2,
+        "enrollment.SessionEnrollment": 10,
+        "exams.AnswerKey": 6,
+        "exams.Exam": 9,
+        "exams.ExamAsset": 4,
+        "exams.ExamEnrollment": 2,
+        "exams.ExamQuestion": 29,
+        "exams.Exam_sessions": 1,
+        "exams.Sheet": 7,
+        "fees.FeeTemplate": 1,
+        "homework.HomeworkAssignment": 2,
+        "homework_results.Homework": 1,
+        "landing_public.PublicBoardPost": 1,
+        "landing_public.PublicResourceBoardAccess": 1,
+        "landing_public.PublicResourceFile": 14,
+        "landing_public.PublicResourcePost": 3,
+        "landing_public.PublicReview": 1,
+        "landing_public.PublicVideo": 4,
+        "landing_public.PublicVideoEvent": 18,
+        "landing_public.PublicVideoShowcase": 1,
+        "lectures.Lecture": 5,
+        "lectures.Session": 8,
+        "matchup.MatchupProblem": 10,
+        "messaging.AutoSendConfig": 5,
+        "messaging.ManualSendRequest": 1,
+        "messaging.MessageTemplate": 3,
+        "messaging.MessageTemplateCreateRequest": 1,
+        "messaging.NotificationPreviewToken": 5,
+        "messaging.ScheduledNotification": 59,
+        "parents.Parent": 26,
+        "problem_studio.ProblemStudioConversion": 1,
+        "progress.LectureProgress": 2,
+        "progress.ProgressPolicy": 2,
+        "progress.SessionProgress": 2,
+        "results.ResultItem": 24,
+        "results.ScoreEditDraft": 2,
+        "results.WeeklyGuide": 1,
+        "results.WeeklyGuideDispatch": 1,
+        "results.WeeklyGuidePublication": 2,
+        "results.WeeklyGuideStudent": 2,
+        "results.WrongNoteBatch": 1,
+        "results.WrongNotePDF": 2,
+        "staffs.ExpenseRecord": 1,
+        "staffs.PayrollSnapshot": 1,
+        "staffs.Staff": 4,
+        "staffs.StaffBoardPost": 4,
+        "staffs.StaffBoardWriteReceipt": 6,
+        "staffs.StaffWorkType": 4,
+        "staffs.WorkMonthLock": 1,
+        "staffs.WorkRecord": 1,
+        "staffs.WorkType": 3,
+        "students.Student": 6,
+        "students.StudentRegistrationRequest": 4,
+        "submissions.OmrUploadBatch": 4,
+        "submissions.OmrUploadBatchItem": 5,
+        "submissions.SubmissionStorageCleanupIntent": 25,
+        "surveys.Survey": 2,
+        "token_blacklist.OutstandingToken": 183,
+        "video.Video": 4,
+        "video.VideoAccess": 2,
+        "video.VideoComment": 2,
+        "video.VideoLike": 2,
+        "video.VideoPlaybackEvent": 4,
+        "video.VideoPlaybackEventBatch": 4,
+        "video.VideoPlaybackSession": 4,
+        "video.VideoProgress": 2
+      },
+      "fk_impact_by_model": {
+        "core.OpsAuditLog": 363,
+        "homework_results.Homework": 1,
+        "landing_public.PublicBoardPost": 1,
+        "landing_public.PublicResourceBoardAccess": 1,
+        "landing_public.PublicResourceFile": 14,
+        "landing_public.PublicResourcePost": 3,
+        "landing_public.PublicReview": 1,
+        "landing_public.PublicVideo": 4,
+        "landing_public.PublicVideoEvent": 18,
+        "messaging.AutoSendConfig": 3,
+        "messaging.NotificationLog": 58,
+        "parents.Parent": 26,
+        "progress.LectureProgress": 2,
+        "results.WrongNotePDF": 2,
+        "staffs.ExpenseRecord": 1,
+        "staffs.PayrollSnapshot": 1,
+        "staffs.Staff": 2,
+        "staffs.StaffBoardPost": 4,
+        "staffs.WorkMonthLock": 1,
+        "students.Student": 4,
+        "surveys.Survey": 2,
+        "video.Video": 4
+      },
+      "fk_updates_sha256": "7fccdc341140c16f6d204e5cbfbc097cbd7322e67fe26f4d7adb4e7677331abb"
+    },
+    "external_cache": {
+      "job_ids_sha256": "ed0b28cc9adf31cf3de913d05f8eb8608005631507a28ec25ac7f9d21b11bb18",
+      "proposed_scope": "only_still_present_recognized_keys_of_exact_reviewed_ai_jobs",
+      "recognized_at_census": 57,
+      "shared_weekly_progress_expiry_only": 2,
+      "unknown_at_census": 0
+    },
+    "preserve": {
+      "archived_source_links": {
+        "all_original_links_sha256": "17a7e25fe471cff3541ab21e6b2448f0f4e91ffcf136490854824218c88d0324",
+        "manual_schedules": 1,
+        "withdrawal_confirmations": 2,
+        "withdrawal_relationships_sha256": "1eb71ec7ee51461753c99c7fbef242a73e89068c1754ce2c4ec121d4f6f1f431"
+      },
+      "common_alimtalk_visible": 0,
+      "common_receipt_ids_sha256": "b378cda9d03bcee1747b816e2c36bd1e6b8016de041aeff3a6a3cf5f17dba65b",
+      "common_staff_visible": 0,
+      "common_terminal_receipts": 58,
+      "receipt_content_excluding_attribution_sha256": "c809ff08358ea80056df7a958bfedc11e252d9856eb0b3c75eabcf5bb6ca9d21",
+      "receipt_source_after": {
+        "retired_source_tenant_id": 1662,
+        "source_tenant_id": null
+      },
+      "receipt_source_before": {
+        "retired_source_tenant_id": null,
+        "source_tenant_id": 1662
+      }
+    },
+    "purpose": "expected_effects_for_review",
+    "required_readback": [
+      "Original run, host, release, isolation, setup record and cohort still match",
+      "Reconcile each exact object and external cache key with the reviewed state, preserve shared owner keys and rows",
+      "Retain the original 58 common send receipts with attribution and staff visibility unchanged and preserve the three synthetic manual action links",
+      "Independent original-host zero readback of primary and cross tenant-owned storage, AI, cache, accounts, tokens and related state, with shared record equality checked"
+    ],
+    "required_sequence": [
+      {
+        "requirements": [
+          "Establish that tenant API, worker and queued writes remain quiescent through independent readback.",
+          "Establish that no in-flight write, outstanding PUT or part URL, or reissuance can modify the reviewed objects."
+        ],
+        "stage": "storage_writer_quiescence"
+      },
+      {
+        "requirements": [
+          "Enumerate every page of the exact primary and cross-tenant prefixes and all open multipart uploads.",
+          "Reconcile the current list with the sealed original. Stop on new keys or changed ETags or sizes.",
+          "Limit the proposed effect to matching objects still present. Preserve every other key."
+        ],
+        "stage": "storage_inventory"
+      },
+      {
+        "requirements": [
+          "Reconcile exact recognized keys with the reviewed terminal job identities and current ownership.",
+          "Allow natural expiration. Preserve shared weekly progress keys for expiry and leave unrelated keys untouched."
+        ],
+        "stage": "external_cache"
+      },
+      {
+        "requirements": [
+          "Repeat the model, row identity and FK projection in the same transaction as the proposed change.",
+          "Compare the 58 common receipts before and after the attribution change within that transaction.",
+          "Require equal identities, owner, content and staff visibility, correct source attribution, and the archived manual links.",
+          "Roll back the entire transaction on any difference from the reviewed effects."
+        ],
+        "stage": "database_transaction"
+      },
+      {
+        "requirements": [
+          "Independently read back the original host and both tenant scopes after all preceding stages.",
+          "Verify the required zero counts, retained shared receipts, attribution, visibility and archived manual links.",
+          "Confirm that shared keys were left to their own expiry."
+        ],
+        "stage": "independent_post_state"
+      }
+    ],
+    "schema": 1,
+    "source": {
+      "historical_census_sha256": "7b341748713e9ae33b408d592b24e4a85e98d85cc62c8a660616517baa88310a",
+      "plan_sha256": "00bd0f4ceda00a6497a3bf7ee95e0f34da92c8c16bcaf357f1ece71333704097"
+    },
+    "storage": {
+      "missing_from_supplied_list": 0,
+      "original": {
+        "bytes": 6271251,
+        "key_etag_size_sha256": "c78f95f724441baea9e30859fef8a8e2ec35765578a7289cf4924d1084c6af4f",
+        "multipart": 0,
+        "objects": 78
+      },
+      "present_bytes": 6271251,
+      "present_in_supplied_list": 78,
+      "present_key_etag_size_sha256": "c78f95f724441baea9e30859fef8a8e2ec35765578a7289cf4924d1084c6af4f",
+      "proposed_scope": "only_original_objects_still_matching_key_etag_and_size",
+      "supplied_list_state": "complete"
+    }
+  },
+  "specification_sha256": "5fc352f808741a31fe733770f1c6b7fe472630abf9cbc7516ea8f00daf49006c"
+}
