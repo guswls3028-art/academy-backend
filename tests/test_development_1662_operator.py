@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import subprocess
 from unittest.mock import Mock
 
@@ -15,6 +16,8 @@ from infra.operations.development_1662 import admission, controller, document, h
 SOURCE = "a" * 40
 DOCUMENT = "b" * 64
 NOW = datetime(2026, 12, 10, 9, tzinfo=timezone.utc)
+# The operator verifies every byte of the release manifest at 1cffd507.
+ORIGINAL_MANIFEST = Path(__file__).parent / "fixtures" / "development_1662_manifest.json"
 
 
 def decision():
@@ -55,6 +58,7 @@ def test_admission_is_specific_to_source_attempt_fingerprints_and_reviewer():
 
 
 def test_document_embeds_fixed_sources_only(monkeypatch):
+    monkeypatch.setattr(document, "MANIFEST", ORIGINAL_MANIFEST)
     plan = {k: {} for k in ("database", "per_model_counts", "fk_impact_by_model", "keep", "r2")}
     plan.update(account_ids_sha256="test", external_work={"job_ids_sha256": "test"})
     monkeypatch.setattr(document.review_evidence, "verify", lambda *_: {"plan_sha256": admission.PLAN})
@@ -69,6 +73,16 @@ def test_document_embeds_fixed_sources_only(monkeypatch):
     script, = doc["mainSteps"][0]["inputs"]["runCommand"]
     assert "{{" not in script and admission.HOST in script and admission.PLAN in script
     compile(script.split("<<'FIXED_1662'\n")[1].rsplit("\nFIXED_1662", 1)[0], "host", "exec")
+
+
+def test_original_manifest_rejects_changed_worker_digest(monkeypatch, tmp_path):
+    manifest = json.loads(ORIGINAL_MANIFEST.read_bytes())
+    manifest["images"]["academy-tools-worker"]["digest"] = "sha256:" + "0" * 64
+    changed = tmp_path / "changed.json"
+    changed.write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
+    monkeypatch.setattr(document, "MANIFEST", changed)
+    with pytest.raises(admission.RecoveryError, match="release_manifest_changed"):
+        document.original_manifest()
 
 
 def test_registered_document_must_be_private_and_identical(monkeypatch):

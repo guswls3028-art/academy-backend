@@ -1,0 +1,30 @@
+{
+  "source_run": 47231040503,
+  "attempt": 1,
+  "source_sha": "e4039af4eb15e0616e93f146a497f9660b00c952",
+  "run_from": "2026-12-03T23:50:47+00:00",
+  "run_to": "2026-12-04T01:13:05+00:00",
+  "tenant": 1628,
+  "cross_tenant": 1629,
+  "setup_audit_id": 98057,
+  "source_code_sha256": "8833b099c65abadab3845d9f3a43c05024ea954666d32c811cdfe9abe34d15cf",
+  "original_backend_release": "sha-49af7bbbdb26a54d8a4ddb37b6019675db94912c-run-47220572444-1",
+  "delete_rows": 703,
+  "delete_ids_sha256": "92e1eb4d9bd314c047fb78e023dc5adde803166ad805ea8f31442fea0f472a11",
+  "fk_updates_sha256": "a505123078b563be4829c63a80b89a0aa61ec348fc05b2a30e0b00054ce208eb",
+  "account_ids_sha256": "5cefca4cc85e69b5bd40f0ff7a01cae8ecd42440050a58ce89ae6f1c14ba93b2",
+  "automatic_receipt_ids_sha256": "fd0c0c566dbbcefdbec64e3641a15fcdbaf17fc5754dafb794e52824d6d2e7b5",
+  "automatic_outbox_ids_sha256": "6725dede23daf6b6be0ab3cbdf2e5c9865ae317153af151f71bede2f201e0310",
+  "retained_ids_sha256": "2e360ee49ee17a613cc16c4cc93a4407989db509fb85237d9bfb115c03da6680",
+  "retained_content_sha256": "815f8b5d1ad1f4ae73a1057fd03fe665105ee11518c0f568b6c8a0bd7efb4dc6",
+  "withdrawal_confirmations_sha256": "117b56739d929aba313273bd15869bd9aab1e160bbc566c86a925e6234e7c7aa",
+  "ai_job_ids_sha256": "4665c1c0c790dcbb934d2c4b420894a06c85b3a7f6b7542154b9aa8b70f737d9",
+  "weekly_outboxes": [
+    9757,
+    9758
+  ],
+  "scope_sha256": "318fa2547cecb21f0e5fd98c8e2e7fcbb5a1fed365370b22c7aedb42a3c9e263",
+  "worker_ack_ids_sha256": "9fdbb1dac221221dff68237654382453103d4a1b201100b69cec43c775c0ce00",
+  "weekly_routes_sha256": "4cf21e43e7d091cfc03c4343b1236b383e5603ae1a0adf40e7ec3d63f3254384",
+  "plan_sha256": "a32a1c9c70c3d96361a85183af0a157e5e5d01a0a12c3c566fa62c1227239126"
+}
