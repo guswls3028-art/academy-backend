@@ -48,10 +48,12 @@ def census(phases):
                     ids.update(batch.values_list("pk", flat=True))
                 else:
                     ids.update(row.pk for row in batch)
+            # Lock even empty SET_NULL relations. An insert after the last
+            # census would otherwise lose its FK without changing delete counts.
+            modified[field.model].update(ids)
             if ids:
                 key = f"{name}:{field.model._meta.label}.{field.name}"
                 changes[key] = (len(ids), digest(sorted(ids)))
-                modified[field.model].update(ids)
     per_model = sorted((model._meta.label, (len(ids), digest(sorted(ids)))) for model, ids in deleted.items())
     return (
         deleted,

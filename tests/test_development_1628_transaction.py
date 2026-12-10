@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
+from django.apps import apps
 from django.db import connection
 
 from apps.core.models import OpsAuditLog, Tenant
@@ -42,11 +43,23 @@ def test_operator_rolls_back_delete_on_failed_readback_and_records_one_success(m
 
     document = "c" * 64
     binding = {"controller_source": "b" * 40, "api_digest": "sha256:" + "1" * 64}
+    events = apps.get_model("video", "VideoOpsEvent")
 
     def fixture_census(_):
         phases = [("tenant", Tenant.objects.filter(pk=target.pk))]
         deleted, updated, proof = census(phases)
+        assert updated.get(events) == set()
         return phases, deleted, updated, ids, proof
+
+    def control_count_under_lock(_):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND relation = %s::regclass "
+                "AND mode = 'ShareRowExclusiveLock' AND granted",
+                [events._meta.db_table],
+            )
+            assert cursor.fetchone() == (1,)
+        return Tenant.objects.filter(pk=other.pk).count()
 
     def reject(*args, **kwargs):
         raise RecoveryError("simulated_readback_failure")
@@ -55,7 +68,7 @@ def test_operator_rolls_back_delete_on_failed_readback_and_records_one_success(m
     external = Mock()
     monkeypatch.setattr(operation, "external_empty", external)
     monkeypatch.setattr(operation, "subject", fixture_census)
-    monkeypatch.setattr(operation, "unchanged_neighbours", lambda _: Tenant.objects.filter(pk=other.pk).count())
+    monkeypatch.setattr(operation, "unchanged_neighbours", control_count_under_lock)
     plan = operation.bind_plan(binding, scope, ids, fixture_census(scope)[-1])
 
     def apply(plan_id=plan, document_id=document):
