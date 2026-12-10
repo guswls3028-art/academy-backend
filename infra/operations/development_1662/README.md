@@ -26,6 +26,10 @@ python -B manage.py test tests.test_development_1662_retention --settings=apps.a
 
 [정리 변경안](change-request.md)에 대상별 변경·보존 결과, 중단 후 재개 조건, 등록·실행에 필요한 근거를 기록했다. 변경안의 로컬 소스와 격리 DB 테스트는 이 문서에서 확인할 수 있다.
 
-소스 검토 접수는 [백엔드 이슈 919](https://github.com/guswls3028-art/academy-backend/issues/919)에서 추적한다. 이 소스 단계에는 권한 부여, 등록, 데이터 변경 또는 호스트 반환 절차가 없다. 이 조회용 Automation 소스의 Git 지문은 [보호 환경 워크플로](../../../.github/workflows/review-development-1662-recovery.yml)의 `document_sha256`에 사용할 수 없다.
+원 실행의 소유권과 분리된 [운영자 도구](controller.py)는 [이슈 919](https://github.com/guswls3028-art/academy-backend/issues/919)의 단일 사건에만 사용한다. 환경·학원·명령·키를 입력받지 않는다. 원본 실사와 목록 파일은 Git 밖에 둔다.
 
-쓰기 실행 심사에는 해당 사건의 고정 **정리 실행 문서**에 대한 소스 검토와 등록본 내용 재조회가 남는다. 실행이 허용된 뒤에도 원 호스트의 DB·스토리지·작업·리스너 잔여, 원 학원 귀속과 직원 조회 결과를 독립적으로 확인해야 호스트를 반환할 수 있다.
+1. 기존 배포와 개발 세션을 조율한 뒤 검토·병합된 깨끗한 최신 main에서 `python scripts/v1/deployment_lock.py acquire --owner operator-development-1662-48111009694-1`로 공유 잠금을 취득한다. 모든 단계에서 원 배포·이미지·인스턴스와 잠금을 다시 확인한다.
+2. `python -B -m infra.operations.development_1662.controller Register --plan <plan.json> --readback <readback.txt> --original-list <original.json>`으로 [고정 문서](document.py) 버전 1을 등록한다. 본문·비공개 상태·계정·버전·지문을 재조회한다. 같은 명령에서 단계만 `Plan`으로 바꾸면 원 이미지의 읽기 전용 트랜잭션에서 삭제·FK 영향, 수동 작업 연결, 작업별 소비 확인, 저장소·캐시를 대조한다.
+3. [보호 환경 워크플로](../../../.github/workflows/review-development-1662-recovery.yml)에 원 계획 SHA-256과 **등록한 문서에서 다시 읽은** SHA-256을 제출한다. 담당자는 805행, 원본 78개 중 일치하는 잔여 객체, 종료 작업의 캐시, 보존할 공용 기록 58건, 개발 API·AI·Tools 일시 중단을 함께 검토한다. [심사 검증](admission.py)은 현재 main, 첫 시도, 두 지문, 설정된 심사자와 한 시간 이내 결정을 요구한다.
+4. `Apply` 단계에만 `--review <심사 실행 번호>`를 추가한다. [원 호스트 점검](host.py)은 유휴 상태에서 원 API·AI·Tools 컨테이너를 정상 종료한다. 다른 개발 학원도 이때 접속이 잠시 중단된다. Redis·메시징·원 EC2는 계속 실행한다. [정리 작업](recovery.py)은 원 API 이미지에서 승인과 대상을 재검증하고 객체·캐시를 대조한 뒤 DB 변경과 영수증을 한 트랜잭션에 기록한다. 별도 프로세스로 사후 상태를 검사하고, 실패 시에도 같은 컨테이너를 재개해 세 가지 상태 응답과 네 이미지를 확인한다.
+5. 응답이 유실되면 명령 ID의 종료 상태를 확인하고 `Inspect`로 커밋 여부를 조회한다. 미커밋이면 원본 목록으로 `Plan`부터 재대조한다. 새 객체, 변경된 파일, 처리 중 작업, 새 데이터나 복원 실패는 원 호스트를 보존한 상태에서 원인을 수정한다. 성공한 경우에도 별도의 `Inspect`에서 두 학원과 사용자·토큰·작업·캐시·스토리지·리스너 잔여 0, 공용 58건의 내용·귀속과 직원 노출 0을 확인한다. 검증 증거를 보관하고 이 사건의 등록본과 소유 잠금만 정리한다.

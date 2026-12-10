@@ -35,4 +35,4 @@ python -B -m infra.operations.development_1662.prepare_change --plan <plan.json>
 
 등록 대상으로 제안하는 이름은 `academy-development-1662-reviewed-recovery` 버전 1이다. 소스 검토는 등록 전에 할 수 있다. 등록 변경은 검토한 main의 단일 문서 내용을 등록하고 그 계정·이름·버전의 저장 내용을 다시 읽어 일치 여부를 확인하는 범위다. QA 역할에 이 문서에 대한 호출 권한을 붙이거나 명령·테넌트·버킷·키 접두사를 호출자가 선택하도록 열지 않는다. [AWS 문서 등록 계약](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_CreateDocument.html)
 
-실행 문서가 갖춰야 할 경계는 검토 대상의 고정, 승인 전 변경 불가, 쓰기 중단의 확인, 부분 성공 후 동일 대상 재검증이다. 이 조건을 충족하는 데이터 변경 동작과 그 실행 경로는 아직 등록되지 않았다. 기존 [보호 심사](../../../.github/workflows/review-development-1662-recovery.yml)에 제출하는 문서 지문은 실제 등록한 실행 문서에서 읽는다. 이 변경안, 생성 결과 또는 조회 문서의 지문은 그 입력으로 사용할 수 없다.
+실행 문서가 갖춰야 할 경계는 검토 대상의 고정, 승인 전 변경 불가, 쓰기 중단의 확인, 부분 성공 후 동일 대상 재검증이다. [운영자 절차](README.md#등록-및-실행-심사)에서 버전 등록과 원 호스트 조회를 진행한다. 기존 [보호 심사](../../../.github/workflows/review-development-1662-recovery.yml)에 제출하는 문서 지문은 실제 등록한 실행 문서에서 읽는다. 이 변경안, 생성 결과 또는 조회 문서의 지문은 그 입력으로 사용할 수 없다.
