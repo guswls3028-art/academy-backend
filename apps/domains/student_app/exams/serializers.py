@@ -25,7 +25,7 @@ class StudentExamSerializer(serializers.Serializer):
     close_at = serializers.DateTimeField(allow_null=True)
     allow_retake = serializers.BooleanField()
     max_attempts = serializers.IntegerField()
-    pass_score = serializers.IntegerField()
+    pass_score = serializers.FloatField()
     description = serializers.CharField(allow_null=True, required=False)
     session_id = serializers.IntegerField(allow_null=True, required=False)
     has_result = serializers.BooleanField(default=False, required=False)

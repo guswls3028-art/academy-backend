@@ -12,6 +12,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import close_old_connections, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.urls import resolve, reverse
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -331,11 +332,16 @@ class ManualSendRequestTests(ManualSendFixture, TestCase):
     def test_request_summary_preserves_ambiguous_and_is_independent_of_row_filter(self):
         self.post()
         self.stored_log(status="ambiguous", success=False)
-        response = self.logs(status="success")
+        with CaptureQueriesContext(connection) as captured:
+            response = self.logs(status="success")
         self.assertEqual(response.data["results"], [])
         self.assertEqual(response.data["request_trace"]["provider_ambiguous_count"], 1)
         self.assertEqual(response.data["request_trace"]["provider_accepted_count"], 0)
         self.assertIsNone(response.data["request_trace"]["delivered_count"])
+        # One aggregate for the receipt's four provider counters and one page count.
+        count_queries = [query for query in captured if NotificationLog._meta.db_table in query["sql"]
+                         and "COUNT(" in query["sql"]]
+        self.assertEqual(len(count_queries), 2)
 
     def run_worker_duplicate(self, *, ambiguous, different_message_id):
         from apps.worker.messaging_worker import sqs_main

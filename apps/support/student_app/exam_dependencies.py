@@ -109,13 +109,17 @@ def student_exam_queryset(student, tenant, *, include_upcoming_days: int = 0, in
         session__exams__id=OuterRef("pk"),
         status__in=INELIGIBLE_LEARNING_TODO_STATUSES,
     )
+    target_sessions = Session.objects.filter(
+        exams__id=OuterRef("pk"),
+        lecture__tenant=tenant,
+        lecture__enrollments__id__in=enrollment_ids,
+        lecture__enrollments__exam_enrollments__exam_id=OuterRef("pk"),
+    )
     return (
         Exam.objects.filter(
+            Exists(target_sessions.filter(lecture__is_active=True)),
+            tenant=tenant,
             exam_type=Exam.ExamType.REGULAR,
-            exam_enrollments__enrollment_id__in=enrollment_ids,
-            exam_enrollments__enrollment__lecture__is_active=True,
-            sessions__lecture_id=F("exam_enrollments__enrollment__lecture_id"),
-            sessions__lecture__tenant=tenant,
             is_active=True,
         )
         .filter(
@@ -126,16 +130,10 @@ def student_exam_queryset(student, tenant, *, include_upcoming_days: int = 0, in
             student_session_id=Coalesce(
                 Subquery(eligible_session.order_by("session__date", "session__order", "session_id")
                          .values("session_id")[:1]),
-                Subquery(Session.objects.filter(
-                    exams__id=OuterRef("pk"),
-                    lecture__tenant=tenant,
-                    lecture__enrollments__id__in=enrollment_ids,
-                    lecture__enrollments__exam_enrollments__exam_id=OuterRef("pk"),
-                ).order_by("date", "order", "id").values("id")[:1]),
+                Subquery(target_sessions.order_by("date", "order", "id").values("id")[:1]),
                 output_field=BigIntegerField(),
             ),
             learning_todo_eligible=Exists(eligible_session),
-            has_historical_result=Exists(historical_result),
             recorded_result_attempt_count=Coalesce(
                 Subquery(historical_attempt.regular().filter(
                     Q(meta__status__isnull=True) | ~Q(meta__status="NOT_SUBMITTED"),
@@ -143,9 +141,12 @@ def student_exam_queryset(student, tenant, *, include_upcoming_days: int = 0, in
                 Subquery(recorded_result.annotate(recorded_attempt=Value(1)).values("recorded_attempt")[:1]),
                 Value(0),
             ),
+            has_excluded_linked_attendance=Exists(excluded_linked_attendance),
+        )
+        .alias(
+            has_historical_result=Exists(historical_result),
             has_historical_attempt=Exists(historical_attempt),
             has_historical_submission=Exists(historical_submission),
-            has_excluded_linked_attendance=Exists(excluded_linked_attendance),
         )
         .filter(
             Q(learning_todo_eligible=True)
@@ -154,7 +155,6 @@ def student_exam_queryset(student, tenant, *, include_upcoming_days: int = 0, in
             | Q(has_historical_attempt=True)
             | Q(has_historical_submission=True)
         )
-        .distinct()
         .order_by("open_at", "id")
     )
 
@@ -174,30 +174,28 @@ def submission_status_map_for_student_exams(*, tenant, student, exams, current_c
     if not enrollment_ids:
         return {}
 
-    submission_status_map: dict[int, dict[str, int | bool]] = {}
-    subs = Submission.objects.filter(
+    pending_statuses = (
+        Submission.Status.SUBMITTED, Submission.Status.DISPATCHED, Submission.Status.EXTRACTING,
+        Submission.Status.ANSWERS_READY, Submission.Status.GRADING,
+    )
+    summaries = Submission.objects.filter(
         tenant=tenant,
         enrollment_id__in=enrollment_ids,
         target_type=Submission.TargetType.EXAM,
         target_id__in=exam_ids,
-    ).values_list("target_id", "status")
-    for target_id, sub_status in subs:
-        entry = submission_status_map.setdefault(
-            int(target_id),
-            {"has_result": False, "attempt_count": 0, "submission_pending": False},
-        )
-        if sub_status == Submission.Status.DONE:
-            entry["has_result"] = True
-            # Legacy completed submissions may predate canonical attempts.
-            entry["attempt_count"] = max(int(entry["attempt_count"]), 1)
-        if sub_status in {
-            Submission.Status.SUBMITTED,
-            Submission.Status.DISPATCHED,
-            Submission.Status.EXTRACTING,
-            Submission.Status.ANSWERS_READY,
-            Submission.Status.GRADING,
-        }:
-            entry["submission_pending"] = True
+    ).values("target_id").annotate(
+        completed=Count("id", filter=Q(status=Submission.Status.DONE)),
+        pending=Count("id", filter=Q(status__in=pending_statuses)),
+    )
+    submission_status_map: dict[int, dict[str, int | bool]] = {
+        row["target_id"]: {
+            "has_result": bool(row["completed"]),
+            # Legacy completions predate canonical attempts and only establish the first attempt.
+            "attempt_count": int(row["completed"] > 0),
+            "submission_pending": bool(row["pending"]),
+        }
+        for row in summaries
+    }
     from apps.domains.results.models import ExamAttempt
 
     for row in ExamAttempt.objects.regular().filter(

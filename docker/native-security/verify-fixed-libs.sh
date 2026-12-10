@@ -13,8 +13,9 @@ test "$(dpkg-query -W -f='${Version}' libexpat1)" = '2.9.0+academy1-1'
 test "$(dpkg-query -W -f='${Source}' libexpat1)" = 'expat'
 python /usr/local/bin/verify-expat.py --library libexpat.so.1 --python --package
 
-dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge '2.41-12+deb13u4'
-dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge '2.41-12+deb13u4'
+glibc_version="$(dpkg-query -W -f='${Version}' libc6)"
+dpkg --compare-versions "$glibc_version" ge '2.41-12+deb13u6'
+test "$(dpkg-query -W -f='${Version}' libc-bin)" = "$glibc_version"
 python -c 'import ctypes; ctypes.CDLL("libc.so.6")'
 python /usr/local/bin/verify-sqlite.py --package
 

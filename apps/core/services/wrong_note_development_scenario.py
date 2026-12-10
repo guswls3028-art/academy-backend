@@ -3,6 +3,7 @@ import io
 import re
 import time
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -15,6 +16,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 from apps.core.models import OpsAuditLog
+from apps.core.models.user import user_display_username
 from apps.core.services.development_qa_queue_ack import require_acks
 from apps.domains.ai.models import AIJobModel
 from apps.domains.enrollment.models import Enrollment
@@ -86,6 +88,13 @@ def api(session, method, path, expected=200, **kwargs):
     return response.json()
 
 
+def login(http, tenant, username, password):
+    http.trust_env = False
+    http.headers["X-Tenant-Code"] = tenant.code
+    token = api(http, "POST", "token/", json={"username": username, "password": password})
+    http.headers["Authorization"] = f"Bearer {token['access']}"
+
+
 def poll(read, complete, failed, label, timeout=300):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -139,23 +148,42 @@ def segment_and_approve(http, exam, count):
     answers = AnswerKey.objects.get(exam=exam).answers
     require(len(questions) == count and answers == {str(pk): expected_answer(n) for pk, n in questions},
             "Approved canonical answers differ")
+    keys = api(http, "GET", "exams/answer-keys/", params={"exam": exam.pk})
+    require([row["answers"] for row in keys["results"]] == [answers], "Staff answer key readback differs")
     return uploaded["job_id"]
+
+
+def verify_student_exam(tenant, password, student, exam, first_session):
+    with requests.Session() as http:
+        login(http, tenant, user_display_username(student.user), password)
+        me = api(http, "GET", "core/me/")
+        require(me["id"] == student.user_id and me["tenantRole"] == "student", "Unexpected student identity")
+        items = api(http, "GET", "student/exams/")["items"]
+        matching = [row for row in items if row["id"] == exam.pk]
+        require(len(matching) == 1, "Shared exam must appear once for the enrolled student")
+        path = f"student/exams/{exam.pk}/"
+        detail = api(http, "GET", path)
+        for row in (matching[0], detail):
+            require((row["id"], row["session_id"], row["pass_score"]) == (exam.pk, first_session.pk, exam.pass_score),
+                    "Student exam session or fractional cutoff differs")
+        questions = api(http, "GET", path + "questions/")
+        total = sum(Decimal(str(row["score"])) for row in questions)
+        require([row["number"] for row in questions] == list(range(1, exam.choice_question_count + 1))
+                and total == Decimal(str(exam.max_score)), "Student question numbers or approved score total differ")
+    return {"listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
 
 
 def run(tenant, password):
     lecture = Lecture.objects.filter(tenant=tenant).order_by("pk").first()
     lessons = list(Session.objects.filter(lecture=lecture, session_type="REGULAR").order_by("regular_order"))
-    enrollments = list(Enrollment.objects.filter(tenant=tenant, lecture=lecture).select_related("student").order_by("pk"))
+    enrollments = list(Enrollment.objects.filter(tenant=tenant, lecture=lecture).select_related("student__user").order_by("pk"))
     require([s.regular_order for s in lessons] == [1, 2] and len(enrollments) == 2, "Unexpected QA roster")
     exam = Exam.objects.create(tenant=tenant, title="합성 과학", exam_type="regular", grading_mode="choice",
-                               choice_question_count=25, max_score=100)
+                               choice_question_count=25, max_score=99.99, pass_score=50.5)
     exam.sessions.add(lessons[0])
     ExamEnrollment.objects.bulk_create([ExamEnrollment(exam=exam, enrollment=e) for e in enrollments])
     with requests.Session() as http:
-        http.trust_env = False
-        http.headers["X-Tenant-Code"] = tenant.code
-        token = api(http, "POST", "token/", json={"username": "ymath-qa-teacher", "password": password})
-        http.headers["Authorization"] = f"Bearer {token['access']}"
+        login(http, tenant, "ymath-qa-teacher", password)
         exam_job = segment_and_approve(http, exam, 25)
         homework = Homework.objects.create(tenant=tenant, session=lessons[1], title="합성 실험 과제")
         api(http, "POST", f"homeworks/{homework.pk}/source-exam/")
@@ -224,5 +252,9 @@ def run(tenant, password):
         seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant, result="success")
         require_acks(seal, completed_jobs)
         require(grading_state() == before, "Printing changed the approved keys or student grades")
+    # Extend the same exam only after both students' original ZIP members have been checked.
+    exam.sessions.add(lessons[1])
+    student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0])
     return {"exam_questions": 25, "homework_questions": 5, "approved_answers": 30, "students": 2, "pdf_members": 2,
+            "student_exam": student_exam,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}

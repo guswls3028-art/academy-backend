@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from django.db import transaction
 from rest_framework.viewsets import ModelViewSet
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
 
-from apps.core.permissions import TenantResolvedAndMember
+from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.exams.models import AnswerKey, Exam
 from apps.domains.exams.serializers.answer_key import AnswerKeySerializer
 from apps.domains.exams.services.template_resolver import (
@@ -17,12 +16,12 @@ from apps.domains.exams.services.structure_copy_service import (
     remap_answer_keys,
 )
 
-from apps.support.exams.view_dependencies import IsTeacherOrAdmin
 from apps.support.submissions.dependencies import regrade_exam_submissions
 
 
 class AnswerKeyViewSet(ModelViewSet):
     serializer_class = AnswerKeySerializer
+    permission_classes = [TenantResolvedAndStaff]
 
     def _regrade_changed_answers(self, response):
         owner_id = getattr(self, "_changed_answer_owner_id", None)
@@ -59,11 +58,6 @@ class AnswerKeyViewSet(ModelViewSet):
     @transaction.atomic
     def update(self, request, *args, **kwargs):
         return self._regrade_changed_answers(super().update(request, *args, **kwargs))
-
-    def get_permissions(self):
-        if self.action in {"list", "retrieve"}:
-            return [IsAuthenticated(), TenantResolvedAndMember()]
-        return [IsAuthenticated(), TenantResolvedAndMember(), IsTeacherOrAdmin()]
 
     def get_queryset(self):
         tenant = getattr(self.request, "tenant", None)

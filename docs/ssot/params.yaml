@@ -132,6 +132,13 @@ homeworkPreviewDevelopment:
   logGroupName: /aws/batch/academy-homework-development
   maxVcpus: 4
 
+jswReviewVideoDevelopment:
+  # Read-only inventory. CloudFormation stack academy-jsw-review-video owns this pair.
+  computeEnvironmentName: academy-v1-development-jsw-review-video-ce
+  queueName: academy-v1-development-jsw-review-video
+  managedBy: academy-jsw-review
+  tenant: jeongseongwon-lab
+
 messagingWorker:
   asgName: academy-v1-messaging-worker-asg
   launchTemplateName: academy-v1-messaging-worker-lt

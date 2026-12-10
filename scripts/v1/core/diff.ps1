@@ -171,24 +171,51 @@ function Get-ExpectedApiSecurityGroupForDrift {
     return ""
 }
 
+function Get-DevelopmentBatchDriftRow {
+    param($Pair, [string]$ResourceType, [string]$Name, [object[]]$Resources)
+    $actual = "missing"
+    if ($Resources.Count -gt 1) {
+        $actual = "duplicate ($($Resources.Count))"
+    } elseif ($Resources.Count -eq 1) {
+        $resource = $Resources[0]
+        $actual = "$($resource.status)/$($resource.state)"
+        if ($Pair.Section -eq "jswReviewVideoDevelopment") {
+            $expectedTags = @{Project="academy"; Environment="development"; ManagedBy=$Pair.Spec["managedBy"]; Tenant=$Pair.Spec["tenant"]}
+            foreach ($key in $expectedTags.Keys) {
+                if ($resource.tags.PSObject.Properties.Name -cnotcontains $key -or $resource.tags.$key -cne $expectedTags[$key]) {
+                    $actual += "; ownership tags differ"
+                    break
+                }
+            }
+            if ($ResourceType -eq "Batch CE" -and $resource.computeResources.type -cne "FARGATE") {
+                $actual += "; expected FARGATE"
+            } elseif ($ResourceType -eq "Batch Queue") {
+                $bindings = @($resource.computeEnvironmentOrder)
+                $ceArn = "arn:aws:batch:$($script:Region):$($script:AccountId):compute-environment/$($Pair.ComputeEnvironmentName)"
+                if ($bindings.Count -ne 1 -or $bindings[0].computeEnvironment -cne $ceArn -or $bindings[0].order -ne 1) {
+                    $actual += "; compute environment binding differs"
+                }
+            }
+        }
+    }
+    [PSCustomObject]@{
+        ResourceType = $ResourceType; Name = $Name; Expected = "VALID/ENABLED (development owner)"
+        Actual = $actual; Action = $(if ($actual -ceq "VALID/ENABLED") { "NoOp" } else { "Review" })
+    }
+}
+
 function Get-StructuralDrift {
     $R = $script:Region
     $rows = [System.Collections.ArrayList]::new()
     # Observe the separately owned development codec runtime without enrolling
     # it in production convergence or inferring resources from a name prefix.
-    $preview = (Get-ParamsYaml)["homeworkPreviewDevelopment"]
-    $developmentCE = ""
-    $developmentQueue = ""
-    if ($preview -and
-        $preview["computeEnvironmentName"] -ceq "academy-development-homework-video-ce" -and
-        $preview["queueName"] -ceq "academy-development-homework-video-queue") {
-        $developmentCE = [string]$preview["computeEnvironmentName"]
-        $developmentQueue = [string]$preview["queueName"]
-    } else {
-        [void]$rows.Add([PSCustomObject]@{ ResourceType = "Development Batch configuration"; Name = "homeworkPreviewDevelopment"; Expected = "explicit owned CE and queue"; Actual = "missing or invalid names"; Action = "Review" })
+    $inventory = @(Get-DevelopmentBatchInventory)
+    foreach ($pair in $inventory | Where-Object { -not $_.Declared }) {
+        [void]$rows.Add([PSCustomObject]@{ ResourceType = "Development Batch configuration"; Name = $pair.Section; Expected = "explicit owned CE and queue"; Actual = "missing or invalid declaration"; Action = "Review" })
     }
-    $expectedCEs = @($script:SSOT_CE) + @($developmentCE | Where-Object { $_ })
-    $expectedQueues = @($script:SSOT_Queue) + @($developmentQueue | Where-Object { $_ })
+    $development = @($inventory | Where-Object Declared)
+    $expectedCEs = @($script:SSOT_CE) + @($development | ForEach-Object ComputeEnvironmentName)
+    $expectedQueues = @($script:SSOT_Queue) + @($development | ForEach-Object QueueName)
     Write-Host "`n  [DRIFT-DEBUG] --- ExpectedName vs ActualNames from AWS ---" -ForegroundColor DarkGray
 
     # Batch CE: full list describe-compute-environments, then filter by computeEnvironmentName
@@ -196,17 +223,13 @@ function Get-StructuralDrift {
     $ceArr = if ($ceResult -and $ceResult.PSObject.Properties['computeEnvironments']) { @($ceResult.computeEnvironments) } else { @() }
     $allCeNames = @($ceArr | ForEach-Object { $_.computeEnvironmentName } | Where-Object { $_ })
     Write-Host "  [DRIFT-DEBUG] Batch CE ActualNames from AWS: ($($allCeNames -join ', '))" -ForegroundColor DarkGray
-    foreach ($ceName in $expectedCEs) {
+    foreach ($pair in $development) {
+        $owned = @($ceArr | Where-Object { $_.computeEnvironmentName -ceq $pair.ComputeEnvironmentName })
+        [void]$rows.Add((Get-DevelopmentBatchDriftRow $pair "Batch CE" $pair.ComputeEnvironmentName $owned))
+    }
+    foreach ($ceName in $script:SSOT_CE) {
         Write-Host "  [DRIFT-DEBUG] Batch CE ExpectedName: $ceName" -ForegroundColor DarkGray
         $matched = $ceArr | Where-Object { $_.computeEnvironmentName -eq $ceName }
-        if ($ceName -ceq $developmentCE) {
-            $developmentActual = @($ceArr | Where-Object { $_.computeEnvironmentName -ceq $ceName })
-            $ce = $developmentActual | Select-Object -First 1
-            $actual = if ($ce) { "$($ce.status)/$($ce.state)" } else { "missing" }
-            $action = if ($developmentActual.Count -eq 1 -and $actual -ceq "VALID/ENABLED") { "NoOp" } else { "Review" }
-            [void]$rows.Add([PSCustomObject]@{ ResourceType = "Batch CE"; Name = $ceName; Expected = "VALID/ENABLED (development owner)"; Actual = $actual; Action = $action })
-            continue
-        }
         if (-not $matched -or @($matched).Count -eq 0) {
             [void]$rows.Add([PSCustomObject]@{ ResourceType = "Batch CE"; Name = $ceName; Expected = "exists"; Actual = "missing"; Action = "Create" })
             continue
@@ -267,17 +290,13 @@ function Get-StructuralDrift {
     $qArr = if ($qResult -and $qResult.PSObject.Properties['jobQueues']) { @($qResult.jobQueues) } else { @() }
     $allQueueNames = @($qArr | ForEach-Object { $_.jobQueueName } | Where-Object { $_ })
     Write-Host "  [DRIFT-DEBUG] Batch Queue ActualNames from AWS: ($($allQueueNames -join ', '))" -ForegroundColor DarkGray
-    foreach ($qName in $expectedQueues) {
+    foreach ($pair in $development) {
+        $owned = @($qArr | Where-Object { $_.jobQueueName -ceq $pair.QueueName })
+        [void]$rows.Add((Get-DevelopmentBatchDriftRow $pair "Batch Queue" $pair.QueueName $owned))
+    }
+    foreach ($qName in $script:SSOT_Queue) {
         Write-Host "  [DRIFT-DEBUG] Batch Queue ExpectedName: $qName" -ForegroundColor DarkGray
         $matched = $qArr | Where-Object { $_.jobQueueName -eq $qName }
-        if ($qName -ceq $developmentQueue) {
-            $developmentActual = @($qArr | Where-Object { $_.jobQueueName -ceq $qName })
-            $queue = $developmentActual | Select-Object -First 1
-            $actual = if ($queue) { "$($queue.status)/$($queue.state)" } else { "missing" }
-            $action = if ($developmentActual.Count -eq 1 -and $actual -ceq "VALID/ENABLED") { "NoOp" } else { "Review" }
-            [void]$rows.Add([PSCustomObject]@{ ResourceType = "Batch Queue"; Name = $qName; Expected = "VALID/ENABLED (development owner)"; Actual = $actual; Action = $action })
-            continue
-        }
         if (-not $matched -or @($matched).Count -eq 0) {
             [void]$rows.Add([PSCustomObject]@{ ResourceType = "Batch Queue"; Name = $qName; Expected = "exists"; Actual = "missing"; Action = "Create" })
         } else {

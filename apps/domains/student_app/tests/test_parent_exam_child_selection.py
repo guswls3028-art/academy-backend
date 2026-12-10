@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.db.models.query import QuerySet
 from django.test import TestCase
 from django.urls import resolve
 from django.utils import timezone
@@ -147,6 +149,66 @@ class ParentExamChildSelectionTests(TestCase):
         self.assertEqual([row["id"] for row in response_a.data["items"]], [self.exam_a.id])
         self.assertEqual(response_b.status_code, 200)
         self.assertEqual([row["id"] for row in response_b.data["items"]], [self.exam_b.id])
+
+    def test_staff_answer_key_permissions_exclude_student_and_parent_members(self):
+        for path in ("/api/v1/exams/answer-keys/", "/api/v1/exams/answer-keys/1/"):
+            handler = resolve(path).func
+            view = handler.cls(action=handler.actions["get"])
+            for user in (self.student_a.user, self.parent_user):
+                with self.subTest(user=user.pk, action=view.action):
+                    request = SimpleNamespace(user=user, tenant=self.tenant)
+                    self.assertFalse(all(p.has_permission(request, view) for p in view.get_permissions()))
+
+    def test_exam_list_and_detail_preserve_fractional_pass_score(self):
+        self.exam_b.pass_score = 7.5
+        self.exam_b.save(update_fields=["pass_score"])
+        listing = StudentExamListView.as_view()(
+            self._request("/student/exams/", student=self.student_b)
+        )
+        detail = StudentExamDetailView.as_view()(
+            self._request(f"/student/exams/{self.exam_b.pk}/", student=self.student_b),
+            pk=self.exam_b.pk,
+        )
+        self.assertEqual(listing.status_code, 200, listing.data)
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(listing.data["items"][0]["pass_score"], 7.5)
+        self.assertEqual(detail.data["pass_score"], 7.5)
+
+    def test_exam_summary_reads_one_submission_status_row_per_exam(self):
+        # Legacy completions without canonical attempts count once. Failed retries
+        # and superseded records must not change the receipt shown to the parent.
+        def submission(status):
+            return Submission(
+                tenant=self.tenant, user=self.student_b.user, enrollment=self.enrollment_b,
+                target_type=Submission.TargetType.EXAM, target_id=self.exam_b.id,
+                source=Submission.Source.ONLINE, status=status,
+            )
+
+        Submission.objects.bulk_create([
+            *(submission(Submission.Status.DONE) for _ in range(60)),
+            *(submission(Submission.Status.FAILED) for _ in range(60)),
+            *(submission(Submission.Status.SUPERSEDED) for _ in range(60)),
+            submission(Submission.Status.GRADING),
+        ])
+        materialized = []
+        fetch = QuerySet._fetch_all
+
+        def record_rows(qs):
+            fresh = qs._result_cache is None
+            fetch(qs)
+            if fresh and qs.model is Submission:
+                materialized.append(len(qs._result_cache))
+
+        with patch.object(QuerySet, "_fetch_all", record_rows):
+            response = StudentExamListView.as_view()(self._request("/student/exams/", student=self.student_b))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["items"]), 1)
+        row = response.data["items"][0]
+        self.assertEqual(row["id"], self.exam_b.id)
+        self.assertTrue(row["submission_pending"])
+        self.assertTrue(row["has_result"])
+        self.assertEqual(row["attempt_count"], 1)
+        self.assertEqual(materialized, [1])
 
     def test_parent_request_without_selected_child_fails_closed(self):
         request = self.factory.get("/student/exams/")
@@ -406,6 +468,18 @@ class ParentExamChildSelectionTests(TestCase):
                 )
                 row = next(row for row in response.data["items"] if row["id"] == self.exam_b.id)
                 self.assertEqual(row["session_id"], own_session.id)
+
+    def test_multiple_sessions_in_the_same_course_list_the_exam_once(self):
+        first = self.exam_b.sessions.get()
+        second = Session.objects.create(lecture=first.lecture, order=2, date=first.date, title="2회")
+        self.exam_b.sessions.add(second)
+
+        response = StudentExamListView.as_view()(
+            self._request("/student/exams/", student=self.student_b)
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([(row["id"], row["session_id"]) for row in response.data["items"]],
+                         [(self.exam_b.pk, first.pk)])
 
     def test_planned_exam_does_not_expose_questions_before_opening(self):
         self.exam_b.open_at = timezone.now() + timedelta(days=1)

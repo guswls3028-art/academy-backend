@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 from .review_evidence import EvidenceMismatch, load_plan
@@ -43,12 +44,14 @@ def compare(storage, original_rows, observed_rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("plan", "original-list", "observed-list"):
+    for name in ("plan", "original-list"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--observed-list", required=True, help="JSON file, or - for UTF-8 JSON on stdin")
     args = parser.parse_args()
     try:
         storage = load_plan(args.plan.read_bytes())["r2"]
-        result = compare(storage, json.loads(args.original_list.read_bytes()), json.loads(args.observed_list.read_bytes()))
+        observed = sys.stdin.buffer.read() if args.observed_list == "-" else Path(args.observed_list).read_bytes()
+        result = compare(storage, json.loads(args.original_list.read_bytes()), json.loads(observed))
     except EvidenceMismatch as exc:
         parser.exit(1, f"{exc}\n")
     except (KeyError, OSError, ValueError, RecursionError):

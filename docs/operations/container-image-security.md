@@ -5,6 +5,16 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+### glibc 보안 업데이트 DSA-6693-1
+
+2026-12-10에 기존 AI 워커 이미지를 다시 검사한 결과 `glibc 2.41-12+deb13u5`에서
+High 두 건이 검출됐다. Debian trixie의 두 취약점 수정 버전은
+`2.41-12+deb13u6`이다. [CVE-2026-84243](https://security-tracker.debian.org/tracker/CVE-2026-84243) · [CVE-2026-136270](https://security-tracker.debian.org/tracker/CVE-2026-136270)
+
+공통 이미지 빌드에서 서명된 패키지 목록을 갱신하고 `libc6`와 `libc-bin`을 함께 설치한다.
+빌드와 ARM64 실행 검사 모두 두 패키지의 버전 일치와 수정 버전 이상을 요구한다.
+새 후보는 여섯 이미지 각각의 ECR 검사에서 High와 Critical 0건을 확인한 뒤 승격한다.
+
 ### util-linux 2.41.6 호환 빌드
 
 12월 2일 검증 이미지 5개에서 Debian `util-linux 2.41.5-0+deb13u1`의

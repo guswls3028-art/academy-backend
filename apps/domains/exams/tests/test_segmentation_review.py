@@ -208,6 +208,67 @@ class ExamSegmentationReviewTests(TestCase):
             {str(question.id): "2|4"},
         )
 
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_review_without_answer_file_saves_teacher_answer_on_renumbered_question(self, _dispatch):
+        self.p1.region_meta = {}
+        self.p1.save(update_fields=["region_meta"])
+        response = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": [
+                {"id": self.p1.pk, "number": 9, "included": True, "answer": 0},
+                {"id": self.p2.pk, "number": 1, "included": True, "answer": ""},
+            ]}),
+            exam_id=self.exam.pk,
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        answered = ExamQuestion.objects.get(sheet__exam=self.exam, number=9)
+        self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers, {str(answered.pk): "0"})
+
+    @patch("apps.domains.exams.views.segmentation_review_view.generate_presigned_get_url_storage")
+    def test_shared_answer_page_is_signed_once_per_review(self, sign):
+        key = self.p1.region_meta["answer_source_image_key"]
+        self.p2.region_meta = {"answer_source_image_key": key}
+        self.p2.save(update_fields=["region_meta"])
+        sign.side_effect = lambda *, key, **_: f"https://files.test/{key}"
+        for visit in range(1, 3):
+            response = ExamSegmentationReviewView.as_view()(
+                self._request("get", "/review"), exam_id=self.exam.pk,
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([item["answer_source_image_url"] for item in response.data["items"]],
+                             [f"https://files.test/{key}"] * 2)
+            self.assertEqual(sum(call.kwargs["key"] == key for call in sign.call_args_list), visit)
+
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_approval_distributes_ten_points_across_sixty_questions(self, _dispatch):
+        self.exam.max_score = 10
+        self.exam.save(update_fields=["max_score"])
+        ExamQuestionProposal.objects.bulk_create([
+            ExamQuestionProposal(exam=self.exam, position=n, number=n) for n in range(3, 61)
+        ])
+        items = [{"id": p.pk, "number": p.number} for p in self.exam.question_proposals.all()]
+        response = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": items}), exam_id=self.exam.pk,
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        scores = list(ExamQuestion.objects.filter(sheet__exam=self.exam)
+                      .order_by("number").values_list("score", flat=True))
+        self.assertGreaterEqual(min(scores), 0)
+        self.assertEqual(scores, [0.17] * 40 + [0.16] * 20)
+
+    def test_invalid_legacy_maximum_leaves_proposals_available_to_review(self):
+        self.exam.max_score = -1
+        self.exam.pass_score = -1
+        self.exam.save(update_fields=["max_score", "pass_score"])
+        items = [{"id": p.pk, "number": p.number} for p in self.exam.question_proposals.all()]
+        response = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": items}), exam_id=self.exam.pk,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.exam.refresh_from_db()
+        self.assertEqual(self.exam.segmentation_status, Exam.SegmentationStatus.REVIEW_REQUIRED)
+        self.assertEqual(self.exam.question_proposals.count(), 2)
+        self.assertFalse(ExamQuestion.objects.filter(sheet__exam=self.exam).exists())
+
     def test_choice_approval_fails_closed_when_requested_answer_is_missing(self):
         self.exam.grading_mode = Exam.GradingMode.CHOICE
         self.exam.save(update_fields=["grading_mode", "updated_at"])

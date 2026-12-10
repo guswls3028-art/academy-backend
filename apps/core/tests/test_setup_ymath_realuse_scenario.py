@@ -8,6 +8,7 @@ from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from botocore.exceptions import ClientError
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -42,6 +43,98 @@ from apps.domains.video.models import (
     VideoPlaybackSession,
     VideoProgress,
 )
+
+
+class QaR2CleanupRetryTests(SimpleTestCase):
+    def setUp(self):
+        self.client = self.enterContext(patch.object(Command, "_r2_storage_client")).return_value
+        self.sleep = self.enterContext(patch("time.sleep"))
+        self.prefixes = Command._qa_r2_prefixes(712)
+        self.first = self.prefixes[0] + "first"
+        self.second = self.prefixes[0] + "second"
+
+    def list_pages(self, *pages):
+        self.client.list_objects_v2.side_effect = [
+            {"Contents": [{"Key": key} for key in keys]} for keys in pages
+        ] + [{} for _ in self.prefixes]
+
+    @staticmethod
+    def client_error(status, operation="DeleteObjects"):
+        return ClientError({"Error": {"Code": "test"}, "ResponseMetadata": {"HTTPStatusCode": status}}, operation)
+
+    def check_recovery(self, remaining):
+        self.list_pages([self.first, self.second], remaining)
+        self.client.delete_objects.side_effect = [self.client_error(500), {}]
+        result = Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.assertEqual(result, {"deleted": len(remaining), "remaining": 0})
+        self.sleep.assert_called_once_with(2)
+        sent = [entry.kwargs["Delete"]["Objects"] for entry in self.client.delete_objects.call_args_list]
+        expected = [[{"Key": self.first}, {"Key": self.second}]]
+        if remaining:
+            expected.append([{"Key": key} for key in remaining])
+        self.assertEqual(sent, expected)
+        prefixes = [entry.kwargs["Prefix"] for entry in self.client.list_objects_v2.call_args_list]
+        self.assertEqual(prefixes, [self.prefixes[0]] * (2 if remaining else 1) + list(self.prefixes))
+
+    def test_retries_only_keys_still_listed(self):
+        self.check_recovery([self.second])
+
+    def test_lost_acknowledgment_with_empty_prefix_needs_no_second_delete(self):
+        self.check_recovery([])
+
+    def test_entire_failed_batch_can_be_retried_once(self):
+        self.check_recovery([self.first, self.second])
+
+    def test_repeat_500_on_the_same_batch_fails(self):
+        self.list_pages([self.first], [self.first])
+        self.client.delete_objects.side_effect = self.client_error(500)
+        with self.assertRaises(ClientError):
+            Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.assertEqual(self.client.delete_objects.call_count, 2)
+        self.sleep.assert_called_once_with(2)
+
+    def test_relist_rejects_an_out_of_scope_key_before_retry(self):
+        self.list_pages([self.first], ["tenants/999/foreign"])
+        self.client.delete_objects.side_effect = self.client_error(500)
+        with self.assertRaisesMessage(CommandError, "outside the exact QA prefix"):
+            Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.client.delete_objects.assert_called_once()
+
+    def test_next_prefix_does_not_receive_a_second_retry(self):
+        self.list_pages([self.first], [self.first], [], [self.prefixes[1] + "third"])
+        self.client.delete_objects.side_effect = [self.client_error(500), {}, self.client_error(500)]
+        with self.assertRaises(ClientError):
+            Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.assertEqual(self.client.delete_objects.call_count, 3)
+        self.sleep.assert_called_once()
+
+    def test_declines_other_delete_statuses_and_disabled_retry(self):
+        for status, retry in [(403, True), (503, True), (500, False)]:
+            with self.subTest(status=status, retry=retry):
+                self.list_pages([self.first])
+                self.client.delete_objects.side_effect = self.client_error(status)
+                with self.assertRaises(ClientError):
+                    Command._cleanup_qa_r2_objects(tenant_id=712, retry_delete_500=retry)
+                self.sleep.assert_not_called()
+
+    def test_list_errors_and_per_key_rejections_fail_closed(self):
+        self.client.list_objects_v2.side_effect = self.client_error(500, "ListObjectsV2")
+        with self.assertRaises(ClientError):
+            Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.client.delete_objects.assert_not_called()
+        self.list_pages([self.first])
+        self.client.delete_objects.return_value = {"Errors": [{"Key": self.first, "Code": "AccessDenied"}]}
+        with self.assertRaisesMessage(CommandError, "failed for 1 object"):
+            Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.sleep.assert_not_called()
+
+    def test_acknowledged_deletion_still_listed_stops_before_resubmission(self):
+        self.list_pages([self.first], [self.first])
+        self.client.delete_objects.return_value = {}
+        with self.assertRaises(CommandError):
+            Command._cleanup_qa_r2_objects(tenant_id=712)
+        self.client.delete_objects.assert_called_once()
+        self.sleep.assert_not_called()
 
 
 class QAVideoMultipartCleanupTests(SimpleTestCase):

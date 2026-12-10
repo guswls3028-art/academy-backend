@@ -509,6 +509,21 @@ cleanup 명령 회귀는 scenario command 테스트에서 소유 user token과 s
 삭제하고, 타 tenant token·다른 actor·seal 이전 activity·setup seal을 보존하는지
 검증한다. 외부 QA tenant나 실제 DB 행을 삭제하는 회귀가 아니다.
 
+프런트엔드 원 실행의 고정 `Cleanup`은 R2 SDK 재시도 후 `DeleteObjects`가 HTTP 500으로
+끝나면 2초 기다린 뒤 같은 학원의 같은 접두사를 다시 조회한다. 이 추가 기회는 정리 호출 전체에
+한 번만 주어진다. 새 목록이 비면 다음 접두사로 진행하고, 남아 있으면 현재 목록만 삭제한다.
+`r2_cleanup.deleted`는 오류 없는 삭제 응답을 받은 고유 키 수다. 500 응답 후 이미 사라진
+키는 제외한다. 목록 조회 오류, 다른 HTTP 상태, 개별 키 거부, 반복 500, 삭제 성공 응답 후
+같은 키가 남는 경우에는 정리를 실패 처리한다. 오답노트 개발 검사의 별도 정리는 SDK 오류를
+즉시 반환한다. 두 호출 모두 기존 소유권 확인과 잔여 검사를 거친다. 프런트엔드 승격에는 원래
+capability로 별도 `Inspect`를 실행해 모든 잔여가 0임을 확인해야 한다.
+
+2026-12-08 18:20:00~18:22:10 UTC, 실행 `48111009694/1` 정리 시간대의 개발 버킷
+`academy-development-artifacts`에서 목록 조회 57건은 HTTP 200이었고, 일괄 삭제는
+18:20:49와 18:20:50에 각각 한 건씩 HTTP 500(`internalError`)이었다. 이 집계는
+버킷·시간·작업 단위이며 개별 요청의 학원과 세부 S3 오류 코드는 확인할 수 없다.
+[Cloudflare R2 지표](https://developers.cloudflare.com/r2/platform/metrics-analytics/)
+
 고정 QA의 AI 정리는 `apps/core/services/development_qa_ai_cleanup.py`가 소유한다.
 Redis는 개발 host-local `127.0.0.1:6379`만 허용하며 외부 endpoint나 미설정은 거부한다.
 정확한 `qa-ymath-realuse-fe-*` tenant code/ID와 생성 capability seal을 검증하고,
@@ -710,7 +725,12 @@ $scope = @{
 실제 AI 소비 → 문항·정답 승인 및 재조회 → 정규 1~2차시 학생 두 명 묶음 요청을 실행한다.
 같은 요청의 배치 재사용, 학생별 Tools 작업 완료, 실제 서명 주소로 받은 ZIP의 학생명·개별
 문제 이미지/번호·정답을 대조한다. `WRONG_NOTE_REAL_USE_PASS`에는 문항·출력 건수와
-정리 건수가 들어간다. 개발 AI·Tools 소비자는 SQS DeleteMessage 성공 뒤 소유한 작업의
+정리 건수가 들어간다. 승인한 시험과 과제의 정답은 교직원 API로도 재조회한다. ZIP 검증 후
+같은 시험을 두 번째 차시에도 연결한다. 기존 수강 학생이 로그인해 목록에 시험이 한 번만
+나오고 목록·상세 모두 첫 차시와 합격점 50.5점을 반환하는지 확인한다. 학생이 읽은 25문항의
+배점 합계는 교직원이 정한 만점 99.99점과 일치해야 한다. 이 결과는 `student_exam`에 기록하며
+로그인 토큰과 학생 활동 내역은 기존 합성 학원 정리 대상에 포함된다.
+개발 AI·Tools 소비자는 SQS DeleteMessage 성공 뒤 소유한 작업의
 setup 감사 ID, release, job ID·종류, 큐, 워커 종류, SQS MessageId를 기록한다.
 정규 검사와 프런트엔드 고정 Cleanup 모두 문항 분리·오답 PDF 시나리오의 작업 및 후속
 매치업 색인 작업에 대해 이 기록과 DB 종료·lease 해제를 대조한다. 정확한 소비 증거가

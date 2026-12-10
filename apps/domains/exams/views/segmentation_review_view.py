@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
+from functools import cache
 from io import BytesIO
 import logging
 import uuid
@@ -34,13 +36,6 @@ _MAX_PROBLEM_CROP_RATIO = 0.98
 _MAX_EXPLANATION_IMAGE_BYTES = 10 * 1024 * 1024
 
 
-def _proposal_url(*, tenant_id: int, key: str) -> str:
-    expected = f"tenants/{tenant_id}/exams/"
-    if not key or not key.startswith(expected):
-        return ""
-    return generate_presigned_get_url_storage(key=key, expires_in=3600)
-
-
 class ExamSegmentationReviewView(APIView):
     permission_classes = [TenantResolvedAndStaff]
 
@@ -52,6 +47,14 @@ class ExamSegmentationReviewView(APIView):
         ).first()
         if not exam:
             return Response({"detail": "시험을 찾을 수 없습니다."}, status=404)
+        expected_prefix = f"tenants/{int(request.tenant.id)}/exams/"
+
+        @cache
+        def proposal_url(key: str) -> str:
+            if not key or not key.startswith(expected_prefix):
+                return ""
+            return generate_presigned_get_url_storage(key=key, expires_in=3600)
+
         proposals = list(exam.question_proposals.all())
         proposal_meta = [
             item.region_meta
@@ -103,24 +106,17 @@ class ExamSegmentationReviewView(APIView):
                             item.engine in {"hwp_endnote", "hwpx_endnote"}
                             and item.explanation_image_key
                         ),
-                        "problem_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=item.problem_image_key,
-                        ),
+                        "problem_image_url": proposal_url(item.problem_image_key),
                         "explanation_text": item.explanation_text,
                         "explanation_text_requires_review": bool(
                             item.explanation_text and not item.explanation_image_key
                         ),
-                        "explanation_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=item.explanation_image_key,
-                        ),
+                        "explanation_image_url": proposal_url(item.explanation_image_key),
                         "source_render_mode": str(
                             (item.region_meta or {}).get("source_render_mode") or ""
                         ),
-                        "source_attachment_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=str(
+                        "source_attachment_image_url": proposal_url(
+                            str(
                                 (item.region_meta or {}).get(
                                     "source_attachment_image_key"
                                 )
@@ -138,9 +134,8 @@ class ExamSegmentationReviewView(APIView):
                         "answer": str(
                             (item.region_meta or {}).get("answer_candidate") or ""
                         ),
-                        "answer_source_image_url": _proposal_url(
-                            tenant_id=int(request.tenant.id),
-                            key=str(
+                        "answer_source_image_url": proposal_url(
+                            str(
                                 (item.region_meta or {}).get(
                                     "answer_source_image_key"
                                 )
@@ -188,7 +183,7 @@ class ExamSegmentationApproveView(APIView):
                     raw_answer = raw.get("answer")
                     if isinstance(raw_answer, (dict, list, tuple)):
                         raise ValueError
-                    answer = str(raw_answer or "").strip()
+                    answer = "" if raw_answer is None else str(raw_answer).strip()
             except (AttributeError, TypeError, ValueError):
                 raise ValidationError({"items": "문항 번호를 다시 확인해 주세요."})
             if not isinstance(included, bool):
@@ -391,7 +386,11 @@ class ExamSegmentationApproveView(APIView):
                     ]
                 )
 
-                base_score = round(float(exam.max_score or 0.0) / total, 2)
+                maximum = Decimal(str(exam.max_score or 0))
+                if not maximum.is_finite() or maximum < 0:
+                    raise ValidationError({"items": "시험 만점을 0 이상의 수로 설정한 뒤 다시 확정해 주세요."})
+                total_cents = int((maximum * 100).to_integral_value(rounding=ROUND_HALF_UP))
+                base_cents, extra_cents = divmod(total_cents, total)
                 answers: dict[str, str] = {}
                 for index, (
                     proposal,
@@ -435,15 +434,7 @@ class ExamSegmentationApproveView(APIView):
                             if index <= choice_count
                             else ExamQuestion.QuestionKind.ESSAY
                         ),
-                        score=(
-                            round(
-                                float(exam.max_score or 0.0)
-                                - base_score * (total - 1),
-                                2,
-                            )
-                            if index == total
-                            else base_score
-                        ),
+                        score=(base_cents + int(index <= extra_cents)) / 100,
                     )
                     explanation_text = (
                         proposal.explanation_text if include_explanation_text else ""
@@ -463,7 +454,7 @@ class ExamSegmentationApproveView(APIView):
                     if answer:
                         answers[str(question.id)] = answer
 
-                if answer_source_requested and answers:
+                if answers:
                     AnswerKey.objects.update_or_create(
                         exam=exam,
                         defaults={"answers": answers},
