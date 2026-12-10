@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -110,6 +111,22 @@ def test_failed_review_never_interrupts_services_and_failed_apply_always_restore
         host.run(images, SOURCE, "")
     assert [call.args[-1] for call in host.docker.call_args_list] == list(original.values())
     host.restore.assert_called_once_with(images, original)
+    host.docker.reset_mock()
+    monkeypatch.setattr(host, "execute", Mock(side_effect=[{"deleted": 805}, {"stage": "Inspect", "deleted": 805}]))
+    assert host.run(images, SOURCE, "") == {"stage": "Apply", "deleted": 805, "reused": True}
+    host.docker.assert_not_called()
+
+
+def test_timed_out_client_cannot_leave_maintenance_writer_running(monkeypatch):
+    identity = "c" * 64
+    monkeypatch.setattr(host, "docker", Mock(side_effect=[identity, identity, ""]))
+    monkeypatch.setattr(host.subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("docker", 210)))
+    with pytest.raises(subprocess.TimeoutExpired):
+        host.maintenance({"academy-api": "fixture"}, [], "")
+    assert host.docker.call_args_list[1].args == ("rm", "--force", identity)
+    assert host.docker.call_args_list[2].args[-1] == "id=" + identity
+    with pytest.raises(admission.RecoveryError, match="live_api_read_only"):
+        host.execute("Apply", {}, "", "37", DOCUMENT)
 
 
 def test_partial_storage_recovery_and_foreign_key_rejection(monkeypatch):

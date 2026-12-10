@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -10,6 +11,7 @@ from .admission import HOST, PLAN, RecoveryError, authorize, require
 
 
 WRITERS = ("academy-api", "academy-ai-development", "academy-tools-development")
+MAINTENANCE = "academy-1662-48111009694-1"
 
 
 def docker(*args, timeout=15):
@@ -54,6 +56,8 @@ def idle():
 def restore(images, original):
     for _ in range(12):
         try:
+            require(not docker("ps", "-q", "--filter", "name=^/" + MAINTENANCE + "$"),
+                    "maintenance_still_running")
             for name in WRITERS:
                 identity, image, state, _ = container(name)
                 require(identity == original[name] and image == images[name], "container_replaced")
@@ -67,13 +71,29 @@ def restore(images, original):
     raise RecoveryError("development_restore_failed")
 
 
-def execute(stage, images, program, review, document):
-    # The isolated maintenance container has the same image, host network and development
-    # environment file as the migration step of this verified release.
-    args = ["docker", "run", "--rm", "-i", "--pull=never", "--network", "host", "--env-file", "/opt/api.env",
-            "-e", "OP_STAGE=" + stage, "-e", "OP_REVIEW=" + review, "-e", "OP_DOCUMENT=" + document,
-            images["academy-api"], "python", "-"]
-    result = subprocess.run(args, input=program, capture_output=True, text=True, timeout=210)
+def maintenance(images, env, program):
+    # A client timeout alone does not terminate a container. Own its immutable ID
+    # before starting it and confirm removal before writers can be restored.
+    cid = docker("create", "-i", "--name", MAINTENANCE, "--pull=never", "--network", "host", "--env-file", "/opt/api.env",
+                 *env, images["academy-api"], "python", "-")
+    require(re.fullmatch("[0-9a-f]{64}", cid), "missing_maintenance_id")
+    try:
+        return subprocess.run(["docker", "start", "-ai", cid], input=program,
+                              capture_output=True, text=True, timeout=210)
+    finally:
+        docker("rm", "--force", cid, timeout=30)
+        require(not docker("ps", "-aq", "--no-trunc", "--filter", "id=" + cid), "maintenance_still_running")
+
+
+def execute(stage, images, program, review, document, *, stopped=False):
+    env = ["-e", "OP_STAGE=" + stage, "-e", "OP_REVIEW=" + review, "-e", "OP_DOCUMENT=" + document]
+    if stopped:
+        result = maintenance(images, env, program)
+    else:
+        # The QA process marker lives in the original API PID namespace.
+        require(stage in ("Plan", "Inspect"), "live_api_read_only")
+        result = subprocess.run(["docker", "exec", "-i", *env, "academy-api", "python", "-"],
+                                input=program, capture_output=True, text=True, timeout=210)
     lines = result.stdout.splitlines()
     if result.returncode:
         errors = [line.split(" ", 1)[1] for line in lines if line.startswith("RECOVERY_1662_ERROR ")]
@@ -99,7 +119,7 @@ def run(images, source, program):
     authorize(review, source, document)
     preflight = execute("Plan", images, program, review, document)
     if preflight.get("deleted") == 805:
-        return execute("Inspect", images, program, review, document)
+        return {**execute("Inspect", images, program, review, document), "stage": "Apply", "reused": True}
     require(preflight.get("delete_rows") == 805, "plan_incomplete")
     idle()
     try:
@@ -109,8 +129,8 @@ def run(images, source, program):
             require(identity == original[name] and image == images[name] and state == "exited"
                     and code in ("0", "143"), "writer_not_drained")
         idle()
-        result = execute("Apply", images, program, review, document)
-        independent = execute("Inspect", images, program, review, document)
+        result = execute("Apply", images, program, review, document, stopped=True)
+        independent = execute("Inspect", images, program, review, document, stopped=True)
         require(independent["primary"] == independent["cross"] == 0 and independent["retained"] == 58,
                 "independent_readback_failed")
     finally:
