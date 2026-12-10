@@ -24,6 +24,14 @@ python -B manage.py test tests.test_development_1662_retention --settings=apps.a
 
 ## 등록 및 실행 심사
 
+현재 저장소를 확인할 때는 다음 명령을 사용한다. 기존 운영자 인증으로 개발 버킷의 1662·1663 경로 14개를 끝까지 조회한다. 원 목록과 이름·ETag·크기가 같아도 원 실행이 끝난 뒤 다시 작성한 파일은 비교에서 거부한다. 출력에는 건수만 남긴다.
+
+```powershell
+pwsh -File infra/operations/development_1662/observe-storage.ps1 -Plan <plan.json> -OriginalList <original.json>
+```
+
+조회 결과는 확인 당시 완성된 객체의 상태다. 미완료 업로드와 진행 중인 작업은 기존 복구 절차에서 별도로 확인한다. [원 실행 48111009694/1](https://github.com/guswls3028-art/academy-frontend/actions/runs/48111009694/attempts/1) · [Cloudflare 객체 목록 API](https://developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/objects/methods/list/)
+
 [정리 변경안](change-request.md)에 대상별 변경·보존 결과, 중단 후 재개 조건, 등록·실행에 필요한 근거를 기록했다. 변경안의 로컬 소스와 격리 DB 테스트는 이 문서에서 확인할 수 있다.
 
 소스 검토 접수는 [백엔드 이슈 919](https://github.com/guswls3028-art/academy-backend/issues/919)에서 추적한다. 이 소스 단계에는 권한 부여, 등록, 데이터 변경 또는 호스트 반환 절차가 없다. 이 조회용 Automation 소스의 Git 지문은 [보호 환경 워크플로](../../../.github/workflows/review-development-1662-recovery.yml)의 `document_sha256`에 사용할 수 없다.
