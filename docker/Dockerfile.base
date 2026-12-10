@@ -169,8 +169,9 @@ RUN --mount=type=bind,from=util-linux-build,source=/out,target=/tmp/academy-util
     && test "$(find /tmp/academy-native-security/python-xml -maxdepth 1 -type f -name '*.so' | wc -l)" -eq 2 \
     && cp /tmp/academy-native-security/python-xml/*.so /usr/local/lib/python3.11/lib-dynload/ \
     && install -D -m 0644 /tmp/academy-native-security/python-xml-build.json /usr/local/share/academy/native-security/python-xml-build.json \
-    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "2.41-12+deb13u4" \
-    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "2.41-12+deb13u4" \
+    && glibc_version="$(dpkg-query -W -f='${Version}' libc6)" \
+    && dpkg --compare-versions "$glibc_version" ge "2.41-12+deb13u6" \
+    && test "$(dpkg-query -W -f='${Version}' libc-bin)" = "$glibc_version" \
     && test "$(dpkg-query -W -f='${Version}' libsqlite3-0)" = '3.54.1-1+academy1' \
     && test "$(dpkg-query -W -f='${Source}' libsqlite3-0)" = 'sqlite3' \
     && rm -rf /tmp/academy-native-security \
