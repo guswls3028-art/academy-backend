@@ -60,11 +60,11 @@ class ClassAlertTests(TestCase):
                 )
             )
 
-    def request(self, method, data=None, *, action=None, schedule=None):
+    def request(self, method, data=None, *, action=None, schedule=None, user=None):
         path = "/" if schedule is None else f"/?schedule={schedule}"
         req = getattr(APIRequestFactory(), method)(path, data, format="json")
         req.tenant = self.tenant
-        force_authenticate(req, user=self.staff)
+        force_authenticate(req, user=user or self.staff)
         handler = (
             ClassAlertView.as_view() if action is None else ClassAlertActionView.as_view(confirm=action == "confirm")
         )
@@ -121,6 +121,34 @@ class ClassAlertTests(TestCase):
         dispatch.assert_not_called()
         self.assertEqual(ClassAttendanceAlertDelivery.objects.count(), 2)
         self.assertEqual(self.request("get").data["state"], "completed")
+
+    def test_same_time_save_recovers_revoked_scheduler_without_taking_over_an_active_rule(self):
+        admin = User.objects.create(username="qa-alert-admin", tenant=self.tenant)
+        TenantMembership.objects.create(tenant=self.tenant, user=admin, role="admin")
+        values = {"enabled": True, "version": 0, "default_time": "13:15"}
+        with patch("django.utils.timezone.now", return_value=self.now - timedelta(hours=2)):
+            self.assertEqual(self.request("put", values).data["version"], 1)
+        rule = ClassAttendanceAlertRule.objects.get(lecture=self.lecture)
+        values["version"] = 1
+        self.assertEqual(self.request("put", values, user=admin).data["version"], 1)
+        rule.refresh_from_db()
+        self.assertEqual(rule.actor_id, self.staff.pk)
+
+        WeeklyGuideGrant.objects.filter(membership=self.member).delete()
+        self.assertEqual(self.request("put", values).status_code, 403)
+        self.assertEqual(self.request("put", {**values, "version": 0}, user=admin).status_code, 409)
+        takeover = self.now - timedelta(minutes=5)
+        with patch("django.utils.timezone.now", return_value=takeover):
+            self.assertEqual(self.request("put", values, user=admin).data["version"], 2)
+        self.assertEqual(self.request("get", user=admin).data["version"], 2)
+        self.assertEqual(self.request("put", values, user=admin).data["version"], 2)
+        rule.refresh_from_db()
+        self.assertEqual(rule.actor_id, admin.pk)
+        self.assertEqual(rule.activated_at, takeover)
+        with patch("django.utils.timezone.now", return_value=self.now):
+            self.assertEqual(run_due_class_alerts(), 0)
+            self.assertEqual(run_due_class_alerts(), 0)
+        self.assertEqual(ClassAttendanceAlertDelivery.objects.filter(automatic=True, actor_id=admin.pk).count(), 2)
 
     def test_only_proven_contact_rejection_allows_manual_replacement(self):
         from apps.shared.utils.pii import mask_phone

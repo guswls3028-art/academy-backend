@@ -5,6 +5,7 @@ import json
 from uuid import uuid4
 
 from django.core import signing
+from django.db.models import Max
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -39,6 +40,13 @@ def _prepare(tenant, session, schedule, ids):
     students = [r for r in state["students"] if r["enrollment_id"] in selected]
     if len(students) != len(ids):
         raise GuideConflict("수신 대상이 현재 명단과 다릅니다. 최신 명단을 확인해 주세요.")
+    # Confirmations lock this session. A new receipt for any selected enrollment
+    # advances this marker, even when the reports and publication times are identical.
+    last_publication = None
+    if any(student["published_at"] for student in students):
+        last_publication = WeeklyGuidePublication.objects.filter(
+            dispatch__session=session, enrollment_id__in=ids
+        ).aggregate(latest=Max("pk"))["latest"]
     template_id, url, route_key, reason = guide_envelope(tenant, "grades", TYPE_SCORE, TRIGGER)
     reports, disclosures = render_reports(tenant, session, state, selected)
     contacts = {
@@ -107,11 +115,11 @@ def _prepare(tenant, session, schedule, ids):
     digest = hashlib.sha256(
         json.dumps([template_id, route_key, rows], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    return rows, digest, template_id
+    return rows, digest, template_id, last_publication
 
 
 def preview_guide(tenant, session, schedule, ids, actor_id):
-    rows, digest, _ = _prepare(tenant, session, schedule, ids)
+    rows, digest, _, last_publication = _prepare(tenant, session, schedule, ids)
     accepted = sum(row["eligible"] for row in rows)
     token = (
         signing.dumps(
@@ -123,6 +131,7 @@ def preview_guide(tenant, session, schedule, ids, actor_id):
                 "schedule": schedule,
                 "ids": ids,
                 "digest": digest,
+                "last_publication": last_publication,
             },
             salt=TOKEN_SALT,
         )
@@ -158,7 +167,9 @@ def confirm_guide(tenant, session, schedule, token, actor_id):
         signing.loads(token, salt=TOKEN_SALT, max_age=PREVIEW_TTL)
     except signing.SignatureExpired:
         raise GuideConflict("미리보기가 만료되었습니다. 내용을 다시 확인해 주세요.")
-    rows, digest, template_id = _prepare(tenant, session, schedule, claim["ids"])
+    rows, digest, template_id, last_publication = _prepare(tenant, session, schedule, claim["ids"])
+    if last_publication != claim.get("last_publication"):
+        raise GuideConflict("미리보기 후 이미 발송이 접수된 학생이 있습니다. 최근 명단을 확인하고 다시 미리봐 주세요.")
     if digest != claim["digest"]:
         raise GuideConflict()
     receipt = WeeklyGuideDispatch.objects.create(

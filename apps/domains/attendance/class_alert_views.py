@@ -50,7 +50,11 @@ class ClassAlertView(APIView):
         start = values.get("default_time") or rule.default_time
         if values["enabled"] and start is None:
             raise ValidationError({"default_time": "기본 수업 시작 시각을 선택해 주세요."})
-        if (rule.enabled, rule.default_time) != (values["enabled"], start):
+        changed = (rule.enabled, rule.default_time) != (values["enabled"], start)
+        # Re-saving an unchanged rule must not invalidate an authorized colleague's queued alerts.
+        if not changed and rule.enabled and rule.actor_id != request.user.pk:
+            changed = not class_alerts.can_schedule_alerts(session, rule.actor_id)
+        if changed:
             if rule.version != values["version"]:
                 raise AlertChanged()
             rule.enabled, rule.default_time = values["enabled"], start
