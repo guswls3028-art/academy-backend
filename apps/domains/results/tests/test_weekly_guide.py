@@ -152,6 +152,29 @@ class WeeklyGuideTests(TestCase):
         )
         self.assertFalse(weekly_guide_delivery_is_current(row.payload, self.tenant.pk, row.business_idempotency_key))
 
+    def test_overlapping_previews_require_review_again_but_retries_and_fresh_resends_work(self):
+        teacher = self.member("teacher")
+        other = self.roster[1].enrollment_id
+        first = self.preview().data["token"]
+        overlap = self.preview(ids=[self.eid, other], member=teacher, schedule=self.groups[0].pk).data["token"]
+        separate = self.preview(ids=[other]).data["token"]
+        self.assertEqual(self.confirm(first).data, {"accepted_count": 1})
+        conflict = self.confirm(overlap, member=teacher, schedule=self.groups[0].pk)
+        self.assertEqual(conflict.status_code, 409, conflict.data)
+        self.assertIn("이미 발송이 접수", str(conflict.data))
+        self.assertEqual(self.confirm(first).data, {"accepted_count": 1})
+        self.assertEqual(self.confirm(separate).data, {"accepted_count": 1})
+
+        # Two new previews of the same previously published report still compete.
+        resend = self.preview(member=teacher).data["token"]
+        stale_resend = self.preview().data["token"]
+        self.assertEqual(self.confirm(resend, member=teacher).data, {"accepted_count": 1})
+        self.assertEqual(self.confirm(stale_resend).status_code, 409)
+        self.assertEqual(self.confirm(first).data, {"accepted_count": 1})
+        self.assertEqual(apps.get_model("results", "WeeklyGuideDispatch").objects.count(), 3)
+        self.assertEqual(apps.get_model("results", "WeeklyGuidePublication").objects.count(), 3)
+        self.assertEqual(apps.get_model("messaging", "ScheduledNotification").objects.count(), 3)
+
     def test_rolled_back_confirmation_never_dispatches(self):
         preview = self.preview().data
         with (
