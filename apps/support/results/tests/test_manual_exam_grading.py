@@ -17,7 +17,7 @@ from apps.domains.exams.models import (
     Sheet,
 )
 from apps.domains.lectures.models import Lecture, Session
-from apps.domains.results.models import ExamAttempt, Result, ResultItem
+from apps.domains.results.models import ExamAttempt, Result, ResultFact, ResultItem
 from apps.domains.results.services.manual_exam_grading import (
     ManualExamGradingError,
     apply_manual_grading,
@@ -439,6 +439,45 @@ class ManualExamGradingTests(TestCase):
         self.assertEqual(result.total_score, 60)
         reloaded = request("get")
         self.assertEqual(reloaded.data["rows"][0]["cells"][str(first.id)]["score"], 0)
+
+    def test_publish_batches_questions_and_only_appends_changed_facts(self):
+        exam, first, _ = self._exam(
+            grading_mode=Exam.GradingMode.WRITTEN,
+            manual_method=Exam.ManualGradingMethod.SCORE,
+        )
+        sheet = first.sheet
+        sheet.total_questions = sheet.essay_count = 25
+        sheet.save()
+        sheet.questions.all().update(score=4)
+        ExamQuestion.objects.bulk_create([
+            ExamQuestion(sheet=sheet, number=n, score=4, question_kind=ExamQuestion.QuestionKind.ESSAY)
+            for n in range(3, 26)
+        ])
+        cells = {str(q.pk): {"score": 4} for q in sheet.questions.all()}
+        row = {"enrollment_id": self.enrollment.pk, "expected_version": None, "cells": cells}
+        counts = []
+        for stage in ("initial", "correction", "repeat"):
+            plan = plan_manual_grading(exam=exam, tenant=self.tenant, payload={"rows": [row]})
+            self.assertTrue(plan.can_apply, plan.errors)
+            with CaptureQueriesContext(connection) as queries:
+                apply_manual_grading(plan=plan, user_id=self.admin.pk)
+            counts.append(len(queries))
+            result = Result.objects.get(target_type="exam", target_id=exam.pk)
+            self.assertEqual(result.items.count(), 25)
+            self.assertEqual(result.total_score, 100 if stage == "initial" else 98)
+            facts = ResultFact.objects.filter(attempt_id=result.attempt_id, source="manual_grid")
+            self.assertEqual(facts.count(), 25 if stage == "initial" else 26)
+            row["expected_version"] = result.updated_at.isoformat()
+            if stage == "initial":
+                result.items.filter(question_id=first.pk).update(answer="original")
+                cells[str(first.pk)] = {"score": 2}
+                original = result.items.get(question_id=first.pk)
+            else:
+                saved = result.items.get(question_id=first.pk)
+                self.assertEqual((saved.pk, saved.answer, saved.score), (original.pk, "original", 2))
+                self.assertGreater(saved.updated_at, original.updated_at)
+                self.assertEqual(facts.latest("pk").answer, "original")
+        self.assertLess(max(counts), 60, counts)
 
     def test_score_publish_preserves_repeating_decimal_question_maximum(self):
         exam, first, second = self._exam(
