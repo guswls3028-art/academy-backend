@@ -64,12 +64,18 @@ class ExamSerializer(serializers.ModelSerializer):
         ]
 
     def get_structure_owner_id(self, obj: Exam) -> int:
+        if hasattr(obj, "_has_sheet"):
+            if obj.template_exam_id and not obj._has_sheet:
+                return int(obj.template_exam_id)
+            return int(obj.pk)
         return int(resolve_structure_exam(obj).id)
 
     def get_can_edit_structure(self, obj: Exam) -> bool:
         if obj.exam_type == Exam.ExamType.REGULAR:
             return True
         if obj.exam_type == Exam.ExamType.TEMPLATE:
+            if hasattr(obj, "_has_linked_exams"):
+                return not obj._has_linked_exams
             return not obj.derived_exams.filter(sheet__isnull=True).exists()
         return False
 

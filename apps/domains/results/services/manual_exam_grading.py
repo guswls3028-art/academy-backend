@@ -724,6 +724,8 @@ def apply_manual_grading(
     }
     question_ids = set(questions_by_id)
     now = timezone.now()
+    adjustments = None
+    essay_ids = {q.question_id for q in plan.questions if q.kind == "essay"}
 
     for planned_row in plan.rows:
         enrollment_id = planned_row.candidate.enrollment_id
@@ -843,24 +845,27 @@ def apply_manual_grading(
 
         latest_subjective = latest_subjective_grading_facts(
             [result],
-            essay_question_ids={
-                question.question_id
-                for question in plan.questions
-                if question.kind == "essay"
-            },
+            essay_question_ids=essay_ids,
             include_total=True,
         ).get(int(attempt.id))
         replaces_aggregate = (
             latest_subjective is None
             or latest_subjective.source in {"manual_subjective", "manual_total"}
         )
+        # Enrollment, Result and Attempt are locked. Read the editable cells
+        # after any scan restoration and leave locked OMR answers untouched.
+        existing = {
+            item.question_id: item
+            for item in ResultItem.objects.select_for_update().filter(
+                result=result, question_id__in=planned_row.marks,
+            )
+        }
+        created_items = []
+        updated_items = []
+        changed_facts = []
         for question_id, mark in planned_row.marks.items():
             question = questions_by_id[question_id]
-            existing_item = (
-                ResultItem.objects.select_for_update()
-                .filter(result=result, question_id=question_id)
-                .first()
-            )
+            existing_item = existing.get(question_id)
             earned = float(mark.earned_score or 0.0)
             changed = (
                 existing_item is None
@@ -876,7 +881,7 @@ def apply_manual_grading(
                 > 0.0001
             )
             if changed:
-                ResultFact.objects.create(
+                changed_facts.append(ResultFact(
                     target_type="exam",
                     target_id=int(exam.id),
                     enrollment_id=enrollment_id,
@@ -899,23 +904,25 @@ def apply_manual_grading(
                         ),
                         "published_at": now.isoformat(),
                     },
-                )
-            ResultItem.objects.update_or_create(
-                result=result,
-                question_id=question_id,
-                defaults={
-                    "answer": (
-                        str(existing_item.answer or "")
-                        if existing_item is not None
-                        else ""
-                    ),
-                    "is_correct": mark.is_correct,
-                    "include_in_wrong_note": mark.include_in_wrong_note,
-                    "score": earned,
-                    "max_score": float(question.max_score),
-                    "source": "manual_grid",
-                },
-            )
+                ))
+            item = existing_item or ResultItem(result=result, question_id=question_id, answer="")
+            item.is_correct = mark.is_correct
+            item.include_in_wrong_note = mark.include_in_wrong_note
+            item.score = earned
+            item.max_score = float(question.max_score)
+            item.source = "manual_grid"
+            if existing_item is None:
+                created_items.append(item)
+            else:
+                # bulk_update skips auto_now, including on an unchanged re-publish.
+                item.updated_at = timezone.now()
+                updated_items.append(item)
+
+        ResultFact.objects.bulk_create(changed_facts)
+        ResultItem.objects.bulk_create(created_items)
+        ResultItem.objects.bulk_update(updated_items, [
+            "is_correct", "include_in_wrong_note", "score", "max_score", "source", "updated_at",
+        ])
 
         items = list(
             ResultItem.objects.select_for_update().filter(
@@ -961,10 +968,9 @@ def apply_manual_grading(
                     "완전하지 않습니다."
                 )
             )
-        objective_adjustment, total_adjustment = _score_adjustments(
-            exam=exam,
-            questions=plan.questions,
-        )
+        if adjustments is None:
+            adjustments = _score_adjustments(exam=exam, questions=plan.questions)
+        objective_adjustment, total_adjustment = adjustments
         item_total = sum(float(item.score or 0.0) for item in items)
         objective_total = sum(
             float(item.score or 0.0)

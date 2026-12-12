@@ -19,7 +19,11 @@
 순서가 바뀌거나 문항 업로드 대상을 놓치지 않는다. 강의 필터는 한 시험이 같은
 강의의 여러 차시에 연결돼도 `Exam` 한 행만 반환한다. M:N 조인 행을 그대로
 페이지 수와 목록으로 노출하지 않고 요청 tenant 범위의 연결 존재 여부로 판정한다.
-잘못된 cross-tenant 차시 연결은 강의 필터 일치로 인정하지 않는다.
+다른 학원의 차시가 잘못 연결된 경우 강의·차시 필터와 목록·상세의 `session_ids`에서
+제외한다. 다른 학원이나 양식이 아닌 시험을 양식으로 참조하는 행도 목록·상세에서
+제외한다. 기존 연결은 수정하지 않는다. 연결이 유효한 시험은 자기 문항지를 우선하며,
+문항지 없는 기존 운영 시험만 연결된 양식의 구조를 읽는다. 차시와 구조 편집 가능 여부는
+페이지 단위로 조회한다. `test_exam_list_pagination.py`에서 학원 격리와 조회 수를 검증한다.
 
 출제 소유 관계는 URL과 요청 tenant에서 정본을 찾는다. `Question.sheet`와
 `Sheet.exam`은 조회 응답에 포함되고 create payload에서는 필수 writable ID이지만,
@@ -928,8 +932,12 @@ python manage.py reconcile_mixed_omr_projections --tenant <tenant-id> --apply --
    전부 확정한다.
 
 확정 시 `Result`, `ResultItem`, `ExamAttempt`를 갱신하고 실제 변경 문항은
-append-only `ResultFact(source=manual_grid)`로 남긴다. transaction
-commit 후 진행도 파이프라인을 요청한다.
+append-only `ResultFact(source=manual_grid)`로 남긴다. 학생별로 수정 대상 문항을
+한 번에 잠그고 변경 이력과 문항별 결과를 일괄 저장한다. 기존 답안과 혼합형 OMR
+점수는 유지하며, 합산 입력 후 처음 문항 점수를 확정할 때는 위의 이력 규칙을 따른다.
+시험 가감점은 같은 확정 요청에서 한 번 계산한다. transaction commit 후 진행도
+파이프라인을 요청한다. `test_manual_exam_grading.py`에서 25문항의 저장·정정·재확정
+쿼리 수와 이력, 학생별 합계를 검증한다.
 
 각 학생의 `expected_version`이 현재 `Result.updated_at`과 다르면 다른
 화면에서 결과가 바뀐 것으로 보고 전체 확정을 중단한다. 성적 편집 lease가

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from django.db import transaction
-from django.db.models import Exists, Max, OuterRef
+from django.db.models import Exists, Max, OuterRef, Prefetch, Q
 from django.shortcuts import get_object_or_404
 
 from rest_framework.viewsets import ModelViewSet
@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from apps.core.permissions import TenantResolvedAndMember
 from apps.api.common.query_params import parse_query_bool, parse_query_int
 from apps.core.optimistic_concurrency import assert_expected_updated_at
-from apps.domains.exams.models import Exam, ExamEnrollment
+from apps.domains.exams.models import Exam, ExamEnrollment, Sheet
 from apps.domains.exams.serializers.exam import ExamSerializer
 from apps.domains.exams.serializers.exam_create import ExamCreateSerializer
 from apps.domains.exams.serializers.exam_update import ExamUpdateSerializer
@@ -466,7 +466,7 @@ class ExamViewSet(ModelViewSet):
             self.request.query_params, "session_id", min_value=1
         )
         if session_id is not None:
-            qs = qs.filter(sessions__id=session_id)
+            qs = qs.filter(sessions__id=session_id, sessions__lecture__tenant=tenant)
 
         lecture_id = parse_query_int(
             self.request.query_params, "lecture_id", min_value=1
@@ -499,6 +499,21 @@ class ExamViewSet(ModelViewSet):
             qs = qs.exclude(
                 exam_type=Exam.ExamType.REGULAR,
                 is_active=False,
+            )
+
+        if getattr(self, "action", None) in {"list", "retrieve"}:
+            # Only the read serializer needs these relations. Keep the policy
+            # update's SELECT FOR UPDATE free of joins to optional rows.
+            valid_template = Exam.objects.filter(
+                pk=OuterRef("template_exam_id"), tenant=tenant, exam_type=Exam.ExamType.TEMPLATE,
+            )
+            qs = qs.filter(Q(template_exam_id=None) | Exists(valid_template)).prefetch_related(Prefetch(
+                "sessions", queryset=get_session_model().objects.filter(lecture__tenant=tenant).only("pk"),
+            )).annotate(
+                _has_sheet=Exists(Sheet.objects.filter(exam_id=OuterRef("pk"))),
+                _has_linked_exams=Exists(Exam.objects.filter(
+                    template_exam_id=OuterRef("pk"), sheet__isnull=True,
+                )),
             )
 
         if session_id:

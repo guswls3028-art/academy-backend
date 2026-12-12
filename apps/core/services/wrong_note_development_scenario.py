@@ -20,7 +20,7 @@ from apps.core.models.user import user_display_username
 from apps.core.services.development_qa_queue_ack import require_acks
 from apps.domains.ai.models import AIJobModel
 from apps.domains.enrollment.models import Enrollment
-from apps.domains.exams.models import AnswerKey, Exam, ExamEnrollment, ExamQuestion
+from apps.domains.exams.models import AnswerKey, Exam, ExamEnrollment, ExamQuestion, Sheet
 from apps.domains.homework.models import HomeworkAssignment
 from apps.domains.homework_results.models import Homework, HomeworkScore
 from apps.domains.lectures.models import Lecture, Session
@@ -153,7 +153,40 @@ def segment_and_approve(http, exam, count):
     return uploaded["job_id"]
 
 
-def verify_student_exam(tenant, password, student, exam, first_session):
+def verify_manual_grades(http, tenant, enrollment, lesson):
+    exam = Exam.objects.create(tenant=tenant, title="합성 직접 채점", exam_type="regular", grading_mode="written",
+                               manual_grading_method="score", choice_question_count=0, max_score=100, pass_score=50)
+    exam.sessions.add(lesson)
+    ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
+    sheet = Sheet.objects.create(exam=exam, total_questions=2, essay_count=2)
+    first, second = [ExamQuestion.objects.create(sheet=sheet, number=n, score=50, question_kind="essay")
+                     for n in (1, 2)]
+    listed = api(http, "GET", "exams/", params={"session_id": lesson.pk})["results"]
+    matches = [item for item in listed if item["id"] == exam.pk]
+    require(len(matches) == 1 and matches[0]["session_ids"] == [lesson.pk]
+            and matches[0]["structure_owner_id"] == exam.pk, "Teacher session exam readback differs")
+    path = f"results/admin/exams/{exam.pk}/manual-grading/"
+    row = {"enrollment_id": enrollment.pk, "expected_version": None,
+           "cells": {str(first.pk): {"score": 50}, str(second.pk): {"score": 40}}}
+    preview = api(http, "POST", path, json={"rows": [row]})
+    require(preview["ok"] and not preview["applied"] and preview["rows"][0]["total_score"] == 90
+            and not Result.objects.filter(target_type="exam", target_id=exam.pk).exists(),
+            "Grade preview differs or wrote a result")
+    payload = {"rows": [row], "apply": True}
+    require(api(http, "POST", path, json=payload)["applied"], "Initial grades not applied")
+    saved = api(http, "GET", path)["rows"][0]
+    require(saved["enrollment_id"] == enrollment.pk and saved["cells"][str(second.pk)]["score"] == 40,
+            "Initial grade reload differs")
+    row["cells"][str(second.pk)]["score"] = 45
+    api(http, "POST", path, 400, json=payload)
+    row["expected_version"] = saved["expected_version"]
+    require(api(http, "POST", path, json=payload)["applied"], "Grade correction not applied")
+    corrected = api(http, "GET", path)["rows"][0]
+    require(corrected["cells"][str(second.pk)]["score"] == 45, "Corrected grade reload differs")
+    return exam.pk
+
+
+def verify_student_exam(tenant, password, student, exam, first_session, graded_exam_id):
     with requests.Session() as http:
         login(http, tenant, user_display_username(student.user), password)
         me = api(http, "GET", "core/me/")
@@ -170,7 +203,9 @@ def verify_student_exam(tenant, password, student, exam, first_session):
         total = sum(Decimal(str(row["score"])) for row in questions)
         require([row["number"] for row in questions] == list(range(1, exam.choice_question_count + 1))
                 and total == Decimal(str(exam.max_score)), "Student question numbers or approved score total differ")
-    return {"listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
+        grade = api(http, "GET", f"results/me/exams/{graded_exam_id}/")
+        require(grade["total_score"] == 95, "Student did not receive the corrected grade")
+    return {"manual_score": grade["total_score"], "listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
 
 
 def run(tenant, password):
@@ -252,9 +287,10 @@ def run(tenant, password):
         seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant, result="success")
         require_acks(seal, completed_jobs)
         require(grading_state() == before, "Printing changed the approved keys or student grades")
+        graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
-    student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0])
+    student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id)
     return {"exam_questions": 25, "homework_questions": 5, "approved_answers": 30, "students": 2, "pdf_members": 2,
             "student_exam": student_exam,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}
