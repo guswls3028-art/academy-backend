@@ -202,6 +202,9 @@ def verify_manual_grades(http, tenant, enrollment, lesson):
     exam = Exam.objects.create(tenant=tenant, title="합성 직접 채점", exam_type="regular", grading_mode="written",
                                manual_grading_method="score", choice_question_count=0, max_score=100, pass_score=50)
     exam.sessions.add(lesson)
+    draft = api(http, "GET", f"results/admin/exams/{exam.pk}/enrollments/{enrollment.pk}/manual-answers/")
+    require(not draft["answers"] and not ExamEnrollment.objects.filter(exam=exam).exists(),
+            "Draft read changed the unassigned exam roster")
     ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
     sheet = Sheet.objects.create(exam=exam, total_questions=2, essay_count=2)
     first, second = [ExamQuestion.objects.create(sheet=sheet, number=n, score=50, question_kind="essay")

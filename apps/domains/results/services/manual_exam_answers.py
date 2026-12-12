@@ -27,10 +27,10 @@ from apps.domains.results.services.answer_matching import (
 )
 from apps.domains.results.services.exam_result_excel_import import (
     ExamResultWorkbookError,
-    _exam_candidates,
     _locked_result_and_attempt,
     _question_specs,
 )
+from apps.support.exams.enrollment_candidates import is_active_manual_answer_target
 from apps.support.exams.numeric_short_answer import (
     math_numeric_short_answer_question_ids,
     normalize_numeric_short_answer,
@@ -70,11 +70,7 @@ def _answer_fingerprint(result: Result) -> str:
 
 
 def _current_manual_result(*, exam: Any, tenant: Any, enrollment_id: int) -> Result | None:
-    validate_exam_enrollment_assigned(exam, enrollment_id)
-    if not any(
-        candidate.enrollment_id == enrollment_id
-        for candidate in _exam_candidates(exam=exam, tenant=tenant)
-    ):
+    if not is_active_manual_answer_target(exam=exam, tenant=tenant, enrollment_id=enrollment_id):
         raise ValidationError({"enrollment_id": "이 시험의 활성 응시 대상이 아닙니다."})
 
     if has_active_exam_submission(exam_id=exam.id, enrollment_id=enrollment_id, tenant=tenant):
@@ -247,6 +243,7 @@ def apply_manual_answers(
     )
     if not isinstance(payload, dict) or payload.get("preview_token") != preview["preview_token"]:
         raise ValidationError({"preview_token": "미리보기 이후 시험 또는 답안이 변경됐습니다. 다시 확인해 주세요."})
+    validate_exam_enrollment_assigned(exam, enrollment_id)
     prior_version = preview["expected_version"]
     result, attempt = _locked_result_and_attempt(
         exam=exam, enrollment=enrollment,

@@ -4,7 +4,9 @@ from django.db import transaction
 from django.db.models import F
 
 
-def linked_exam_roster_ids(*, tenant, exam_id: int, include_attendance: bool = False) -> set[int]:
+def linked_exam_roster_ids(
+    *, tenant, exam_id: int, include_attendance: bool = False, enrollment_id: int | None = None,
+) -> set[int]:
     from academy.adapters.db.django.repositories_enrollment import session_memberships_for_access
 
     if tenant is None:
@@ -14,6 +16,8 @@ def linked_exam_roster_ids(*, tenant, exam_id: int, include_attendance: bool = F
         "session__exams__tenant": tenant,
         "enrollment__status": "ACTIVE",
     }
+    if enrollment_id is not None:
+        exam_scope["enrollment_id"] = int(enrollment_id)
     memberships = session_memberships_for_access(tenant_id=tenant.pk).filter(**exam_scope)
     ids = set(memberships.values_list("enrollment_id", flat=True))
     if include_attendance:
@@ -26,6 +30,26 @@ def linked_exam_roster_ids(*, tenant, exam_id: int, include_attendance: bool = F
         ).exclude(status="SECESSION")
         ids.update(eligible_attendance.values_list("enrollment_id", flat=True))
     return ids
+
+
+def is_active_manual_answer_target(*, exam, tenant, enrollment_id: int) -> bool:
+    """Check one student without fixing a legacy roster during a read or preview."""
+    from apps.domains.exams.models import ExamEnrollment
+
+    if tenant is None or exam.tenant_id != tenant.pk or exam.exam_type != exam.ExamType.REGULAR:
+        return False
+    targets = ExamEnrollment.objects.filter(exam_id=exam.pk)
+    if targets.filter(
+        enrollment_id=enrollment_id, enrollment__tenant=tenant, enrollment__status="ACTIVE",
+        enrollment__student__tenant=tenant, enrollment__student__deleted_at__isnull=True,
+        exam__sessions__lecture_id=F("enrollment__lecture_id"), exam__sessions__lecture__tenant=tenant,
+    ).exists():
+        return True
+    if targets.exists():
+        return False  # Never expand a teacher-selected subset.
+    return enrollment_id in linked_exam_roster_ids(
+        tenant=tenant, exam_id=exam.pk, include_attendance=True, enrollment_id=enrollment_id,
+    )
 
 
 @transaction.atomic

@@ -207,6 +207,40 @@ class ManualExamAnswersTests(TestCase):
         self.assertTrue(progress.filter(enrollment=self.enrollment).exists())
         self.assertFalse(progress.filter(enrollment=peer).exists())
 
+    def test_legacy_roster_is_only_materialized_on_valid_confirmation(self):
+        ExamEnrollment.objects.filter(exam=self.exam).delete()
+        targets = ExamEnrollment.objects.filter(exam=self.exam)
+        request = self.factory.get("/manual-answers/")
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        response = AdminExamManualAnswersView.as_view()(
+            request, exam_id=self.exam.pk, enrollment_id=self.enrollment.pk,
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(targets.exists())
+        preview = self._post()
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertFalse(targets.exists())
+        invalid = self._post(apply=True, preview_token="stale")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertFalse(targets.exists())
+        saved = self._post(apply=True, preview_token=preview.data["preview_token"])
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(list(targets.values_list("enrollment_id", flat=True)), [self.enrollment.pk])
+
+    def test_legacy_attendance_only_candidate_can_preview_without_writes(self):
+        ExamEnrollment.objects.filter(exam=self.exam).delete()
+        SessionEnrollment.objects.filter(session=self.session, enrollment=self.enrollment).delete()
+        attendance = apps.get_model("attendance", "Attendance").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=self.enrollment, status="PRESENT",
+        )
+        self.assertEqual(self._post().status_code, 200)
+        self.assertFalse(ExamEnrollment.objects.filter(exam=self.exam).exists())
+        attendance.status = "SECESSION"
+        attendance.save(update_fields=["status"])
+        self.assertEqual(self._post().status_code, 400)
+        self.assertFalse(ExamEnrollment.objects.filter(exam=self.exam).exists())
+
     def test_existing_omr_must_use_review_flow(self):
         Submission.objects.create(
             tenant=self.tenant, user=self.admin, enrollment=self.enrollment,
@@ -270,17 +304,20 @@ class ManualExamAnswersTests(TestCase):
         other_enrollment = Enrollment.objects.create(
             tenant=self.tenant, lecture=self.lecture, student=other_student, status="ACTIVE",
         )
+        SessionEnrollment.objects.create(tenant=self.tenant, session=self.session, enrollment=other_enrollment)
         response = self._post(enrollment_id=other_enrollment.id, apply=True)
         self.assertEqual(response.status_code, 400)
 
     @patch("apps.domains.results.services.manual_exam_answers.dispatch_progress_pipeline")
     def test_projection_failure_rolls_back_all_manual_rows(self, dispatch):
+        ExamEnrollment.objects.filter(exam=self.exam).delete()
         dispatch.side_effect = RuntimeError("projection failed")
         with self.assertRaises(RuntimeError):
             self._post(apply=True)
         self.assertFalse(Result.objects.filter(target_id=self.exam.id).exists())
         self.assertFalse(ResultFact.objects.filter(target_id=self.exam.id).exists())
         self.assertFalse(ExamAttempt.objects.filter(exam=self.exam).exists())
+        self.assertFalse(ExamEnrollment.objects.filter(exam=self.exam).exists())
 
     @patch("apps.domains.results.services.manual_exam_answers.dispatch_progress_pipeline")
     def test_answer_key_correction_regrades_offline_entry_without_losing_answers(self, _dispatch):
