@@ -258,67 +258,63 @@ def reconcile_learning_todo_targets(attendance: Any) -> None:
     assignments, submissions, results, manual grades, or ClinicLink history;
     read projections use this module to suppress only the current todo.
     """
-    if (
-        str(attendance.status).upper() in {"INACTIVE", "SECESSION"}
-        or not attendance_status_is_learning_todo_eligible(attendance.status)
-    ):
-        return
+    reconcile_roster_learning_todo_targets([attendance])
+
+
+def reconcile_roster_learning_todo_targets(attendances: Iterable[Any]) -> None:
+    """Use one set of active materials per session under the caller's roster locks."""
+    groups: dict[tuple[int, int], dict[int, Any]] = {}
+    for row in attendances:
+        if str(row.status).upper() == "INACTIVE" or not attendance_status_is_learning_todo_eligible(row.status):
+            continue
+        enrollment = row.enrollment
+        if (
+            enrollment.tenant_id != row.tenant_id
+            or row.session.lecture.tenant_id != row.tenant_id
+            or enrollment.lecture_id != row.session.lecture_id
+            or enrollment.status != "ACTIVE"
+        ):
+            continue
+        groups.setdefault((row.tenant_id, row.session_id), {})[row.enrollment_id] = row
+
+    for (tenant_id, session_id), rows in groups.items():
+        _ensure_session_targets(tenant_id, session_id, rows)
+        for row in rows.values():
+            _reconcile_progress(row)
+
+
+def _ensure_session_targets(tenant_id: int, session_id: int, rows: dict[int, Any]) -> None:
+    from itertools import islice
 
     from apps.domains.exams.models import Exam, ExamEnrollment
     from apps.domains.homework.models import HomeworkAssignment
     from apps.domains.homework_results.models import Homework
-    from apps.domains.progress.services.clinic_trigger_service import (
-        ClinicTriggerService,
-    )
-    from apps.domains.progress.services.session_calculator import (
-        SessionProgressCalculator,
-    )
+
+    exam_ids = list(Exam.objects.filter(
+        tenant_id=tenant_id, sessions=session_id, exam_type=Exam.ExamType.REGULAR, is_active=True,
+    ).values_list("id", flat=True))
+    homework_ids = list(Homework.objects.filter(
+        tenant_id=tenant_id, session_id=session_id, homework_type=Homework.HomeworkType.REGULAR,
+    ).exclude(meta__removed_from_session_at__isnull=False).values_list("id", flat=True))
+
+    # Bound the product of materials and students, even for a large lecture.
+    exams = (ExamEnrollment(exam_id=eid, enrollment_id=enrollment_id)
+             for enrollment_id in rows for eid in exam_ids)
+    assignments = (HomeworkAssignment(
+        tenant_id=tenant_id, session_id=session_id, homework_id=hid, enrollment_id=enrollment_id,
+    ) for enrollment_id in rows for hid in homework_ids)
+    for model, targets in ((ExamEnrollment, exams), (HomeworkAssignment, assignments)):
+        while batch := list(islice(targets, 500)):
+            model.objects.bulk_create(batch, ignore_conflicts=True)
+
+
+def _reconcile_progress(attendance: Any) -> None:
     from apps.domains.progress.models import SessionProgress
+    from apps.domains.progress.services.clinic_trigger_service import ClinicTriggerService
+    from apps.domains.progress.services.session_calculator import SessionProgressCalculator
 
     enrollment = attendance.enrollment
     session = attendance.session
-    tenant = attendance.tenant
-    if (
-        int(enrollment.tenant_id) != int(tenant.id)
-        or int(enrollment.lecture_id) != int(session.lecture_id)
-        or enrollment.status != "ACTIVE"
-    ):
-        return
-
-    exam_ids = list(
-        Exam.objects.filter(
-            tenant=tenant,
-            sessions=session,
-            exam_type=Exam.ExamType.REGULAR,
-            is_active=True,
-        ).values_list("id", flat=True)
-    )
-    ExamEnrollment.objects.bulk_create(
-        [
-            ExamEnrollment(exam_id=int(exam_id), enrollment=enrollment)
-            for exam_id in exam_ids
-        ],
-        ignore_conflicts=True,
-    )
-
-    homeworks = Homework.objects.filter(
-        tenant=tenant,
-        session=session,
-        homework_type=Homework.HomeworkType.REGULAR,
-    ).exclude(meta__removed_from_session_at__isnull=False)
-    HomeworkAssignment.objects.bulk_create(
-        [
-            HomeworkAssignment(
-                tenant=tenant,
-                homework_id=int(homework_id),
-                session=session,
-                enrollment=enrollment,
-            )
-            for homework_id in homeworks.values_list("id", flat=True)
-        ],
-        ignore_conflicts=True,
-    )
-
     existing_progress = SessionProgress.objects.filter(
         enrollment=enrollment,
         session=session,

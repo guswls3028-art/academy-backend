@@ -18,6 +18,7 @@ from apps.domains.results.guards.score_edit_lease_guard import (
 from apps.domains.results.services.attempt_placeholders import (
     AWAITING_OMR_OBJECTIVE_META_KEY,
 )
+from apps.domains.results.services.initial_attempt_snapshot import sync_confirmed_initial_snapshot_meta
 from apps.domains.results.models import ExamAttempt, Result, ResultFact, ResultItem
 from apps.domains.results.services.answer_matching import (
     answer_matches,
@@ -272,6 +273,10 @@ def apply_manual_answers(
         }
     elif prior_version is None and isinstance(meta.get("initial_snapshot"), dict):
         meta["initial_snapshot"]["source"] = "manual_entry"
+    meta = sync_confirmed_initial_snapshot_meta(
+        attempt=attempt, meta=meta, total_score=preview["total_score"],
+        max_score=preview["max_score"], confirmed_at=now, fallback_source="manual_entry",
+    )
     meta["total_score"] = preview["total_score"]
     meta["max_score"] = preview["max_score"]
     meta["last_manual_answer_entry"] = {"user_id": user_id, "at": now.isoformat()}
@@ -282,21 +287,37 @@ def apply_manual_answers(
     previous = {
         item.question_id: item for item in ResultItem.objects.select_for_update().filter(result=result)
     }
+    facts = []
+    created = []
+    updated = []
     for answer in scored:
         old = previous.get(answer.question_id)
-        ResultFact.objects.create(
+        facts.append(ResultFact(
             target_type="exam", target_id=exam.id, enrollment=enrollment,
             submission_id=0, attempt=attempt, question_id=answer.question_id,
             answer=answer.answer, is_correct=answer.is_correct,
             score=answer.score, max_score=answer.max_score, source="manual",
             meta={"note": payload["note"].strip(), "user_id": user_id,
                   "previous_answer": old.answer if old else None, "edited_at": now.isoformat()},
-        )
-        ResultItem.objects.update_or_create(
-            result=result, question_id=answer.question_id,
-            defaults={"answer": answer.answer, "is_correct": answer.is_correct,
-                      "score": answer.score, "max_score": answer.max_score, "source": "manual"},
-        )
+        ))
+        item = old or ResultItem(result=result, question_id=answer.question_id)
+        item.answer = answer.answer
+        item.is_correct = answer.is_correct
+        item.score = answer.score
+        item.max_score = answer.max_score
+        item.source = "manual"
+        if old is None:
+            created.append(item)
+        else:
+            item.updated_at = now
+            updated.append(item)
+    # The enrollment and existing items are locked. Keep every audit event
+    # without replacing item IDs or changing teachers' wrong-note flags.
+    ResultFact.objects.bulk_create(facts)
+    ResultItem.objects.bulk_create(created)
+    ResultItem.objects.bulk_update(updated, [
+        "answer", "is_correct", "score", "max_score", "source", "updated_at",
+    ])
     result.attempt = attempt
     result.objective_score = preview["objective_score"]
     result.total_score = preview["total_score"]
@@ -307,7 +328,7 @@ def apply_manual_answers(
     meta["manual_answer_fingerprint"] = _answer_fingerprint(result)
     attempt.meta = meta
     attempt.save(update_fields=["meta", "updated_at"])
-    dispatch_progress_pipeline(exam_id=int(exam.id))
+    dispatch_progress_pipeline(exam_id=int(exam.id), enrollment_id=int(enrollment.id))
     return {**preview, "applied": True, "expected_version": _version(result)}
 
 

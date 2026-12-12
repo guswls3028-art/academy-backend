@@ -4,6 +4,8 @@ from datetime import timedelta
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -754,6 +756,34 @@ class HomeworkPolicyApiTests(APITestCase):
         homework.refresh_from_db()
         self.assertIsNone(homework.cutline_mode)
         self.assertIsNone(homework.cutline_value)
+
+    def test_unchanged_assignment_keeps_identity_and_creation_time(self):
+        SessionEnrollment.objects.create(tenant=self.tenant, session=self.session, enrollment=self.enrollment)
+        homework = Homework.objects.create(tenant=self.tenant, session=self.session, title="Same")
+        assignment = HomeworkAssignment.objects.create(
+            tenant=self.tenant, session=self.session, homework=homework, enrollment=self.enrollment,
+        )
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.put(
+                f"/api/v1/homework/assignments/?homework_id={homework.pk}",
+                {"enrollment_ids": [self.enrollment.pk]}, format="json", **self.req_headers,
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        writes = [q["sql"] for q in queries if '"homework_assignment"' in q["sql"]
+                  and q["sql"].startswith(("INSERT", "DELETE", "UPDATE"))]
+        current = homework.assignments.get()
+        self.assertEqual((current.pk, current.created_at), (assignment.pk, assignment.created_at))
+        self.assertEqual(writes, [])
+
+    def test_homework_owner_must_match_even_when_the_session_is_local(self):
+        other = Tenant.objects.create(code="other-owner", name="Other")
+        homework = Homework.objects.create(tenant=other, session=self.session, title="Mismatch")
+        path = f"/api/v1/homework/assignments/?homework_id={homework.pk}"
+        SessionEnrollment.objects.create(tenant=self.tenant, session=self.session, enrollment=self.enrollment)
+        read = self.client.get(path, **self.req_headers)
+        write = self.client.put(path, {"enrollment_ids": [self.enrollment.pk]}, format="json", **self.req_headers)
+        self.assertEqual((read.status_code, write.status_code), (400, 400))
+        self.assertFalse(homework.assignments.exists())
 
     def test_assignment_removal_resolves_homework_clinic_link(self):
         SessionEnrollment.objects.create(

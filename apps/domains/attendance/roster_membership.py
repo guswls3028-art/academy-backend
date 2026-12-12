@@ -72,6 +72,10 @@ def write_session_roster_membership(
         defaults={"status": "UNSET"},
         for_update=True,
     )
+    # get_or_create does not populate relation caches on a repeat registration.
+    # Reuse the validated session and the locked enrollment for serialization.
+    attendance.enrollment = enrollment
+    attendance.session = session
     if attendance.status == "SECESSION" and not allow_session_reregistration:
         raise RosterMembershipError("퇴원한 차시는 수강생 등록 화면에서 명시적으로 재등록해 주세요.")
 

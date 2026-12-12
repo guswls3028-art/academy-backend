@@ -6,7 +6,10 @@ attendance bulk_create 테넌트 검증 증명 테스트
 - 같은 테넌트 student_id → 201 (정상 생성)
 - 다른 테넌트 session_id → 404 (거부)
 """
+from django.apps import apps
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -73,6 +76,49 @@ class TestBulkCreateTenantIsolation(TestCase):
         request.tenant = tenant
         view = AttendanceViewSet.as_view({"post": "bulk_create"})
         return view(request)
+
+    def test_lossy_ids_cannot_register_a_different_student_or_session(self):
+        for session_id, student_id in (
+            (self.session_a.pk + 0.5, self.student_a.pk),
+            (self.session_a.pk, self.student_a.pk + 0.5),
+            (True, self.student_a.pk), (self.session_a.pk, False),
+            (self.session_a.pk, "1_0"), (self.session_a.pk, 2**63),
+        ):
+            with self.subTest(session=session_id, student=student_id):
+                response = self._call(self.tenant_a, self.admin_a, {
+                    "session": session_id, "students": [self.student_a.pk, student_id],
+                })
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(Enrollment.objects.filter(tenant=self.tenant_a).exists())
+
+    def test_roster_targets_are_batched_and_repeat_ids_preserve_response_order(self):
+        exam = apps.get_model("exams", "Exam").objects.create(tenant=self.tenant_a, title="Exam")
+        exam.sessions.add(self.session_a)
+        homework = apps.get_model("homework_results", "Homework").objects.create(
+            tenant=self.tenant_a, session=self.session_a, title="Assignment",
+        )
+        students = [self.student_a.pk]
+        for n in range(2, 6):
+            user = User.objects.create_user(username=f"additional-{n}", tenant=self.tenant_a)
+            students.append(Student.objects.create(
+                tenant=self.tenant_a, user=user, name=f"Student {n}",
+                ps_number=f"A00{n}", omr_code=f"{n:08d}",
+            ).pk)
+        payload = {"session": str(self.session_a.pk), "students": [*students, str(students[0])]}
+        inserts = []
+        for _ in range(2):
+            with CaptureQueriesContext(connection) as queries:
+                response = self._call(self.tenant_a, self.admin_a, payload)
+            self.assertEqual(response.status_code, 201, response.data)
+            self.assertEqual(len(response.data), 6)
+            self.assertEqual(response.data[0]["id"], response.data[-1]["id"])
+            inserts.append(sum(
+                "INSERT" in query["sql"] and '"homework_assignment"' in query["sql"]
+                for query in queries
+            ))
+        self.assertEqual(exam.exam_enrollments.count(), 5)
+        self.assertEqual(homework.assignments.count(), 5)
+        self.assertEqual(inserts, [1, 1])
 
     def test_same_tenant_student_accepted(self):
         """같은 테넌트 학생 → 201 정상 생성."""

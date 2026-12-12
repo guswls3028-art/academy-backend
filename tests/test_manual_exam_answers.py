@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import Tenant, TenantMembership
@@ -13,6 +16,7 @@ from apps.domains.exams.views.answer_key_view import AnswerKeyViewSet
 from apps.domains.exams.views.exam_view import ExamViewSet
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.results.models import ExamAttempt, Result, ResultFact, ResultItem
+from apps.domains.results.utils.initial_exam_score import load_initial_exam_scores
 from apps.domains.results.views.admin_exam_manual_answers_view import AdminExamManualAnswersView
 from apps.domains.students.models import Student
 from apps.domains.submissions.models import Submission
@@ -107,7 +111,7 @@ class ManualExamAnswersTests(TestCase):
         self.assertEqual(ResultFact.objects.filter(target_id=self.exam.id, source="manual").count(), 2)
         self.assertEqual(ExamAttempt.objects.get(exam=self.exam).meta["source"], "manual_entry")
         self.assertFalse(Submission.objects.filter(target_id=self.exam.id).exists())
-        dispatch.assert_called_once_with(exam_id=self.exam.id)
+        dispatch.assert_called_once_with(exam_id=self.exam.id, enrollment_id=self.enrollment.pk)
 
         read_request = self.factory.get("/manual-answers/")
         read_request.tenant = self.tenant
@@ -131,6 +135,77 @@ class ManualExamAnswersTests(TestCase):
         self.assertEqual(stale.status_code, 400)
         result.refresh_from_db()
         self.assertEqual(result.total_score, 10)
+
+    @patch("apps.domains.results.services.manual_exam_answers.dispatch_progress_pipeline")
+    def test_offline_snapshot_after_answer_correction_survives_retake(self, dispatch):
+        saved = self._post(apply=True)
+        self.assertEqual(saved.status_code, 200)
+        first = ExamAttempt.objects.get(exam=self.exam)
+        original = first.meta["initial_snapshot"]
+        corrected = self._post(apply=True, expected_version=saved.data["expected_version"],
+                               answers={str(self.first.pk): "4", str(self.second.pk): "2"})
+        self.assertEqual(corrected.status_code, 200, corrected.data)
+        first.refresh_from_db()
+        self.assertEqual(first.meta["initial_snapshot"]["submitted_at"], original["submitted_at"])
+        self.assertEqual(first.meta["initial_snapshot"]["source"], "manual_entry")
+        first.is_representative = False
+        first.save(update_fields=["is_representative"])
+        retake = ExamAttempt.objects.create(
+            exam=self.exam, enrollment=self.enrollment, attempt_index=2,
+            is_retake=True, is_representative=True, status="done",
+            meta={"total_score": 0, "max_score": 10},
+        )
+        Result.objects.filter(target_type="exam", target_id=self.exam.id).update(attempt=retake, total_score=0)
+        scores = load_initial_exam_scores(exam_ids=[self.exam.pk], enrollment_ids=[self.enrollment.pk])
+        self.assertEqual(scores[(self.exam.pk, self.enrollment.pk)].total_score, 10)
+        dispatch.assert_called_with(exam_id=self.exam.pk, enrollment_id=self.enrollment.pk)
+
+    @patch("apps.domains.results.services.manual_exam_answers.dispatch_progress_pipeline")
+    def test_offline_answer_queries_are_batched_and_history_keeps_each_answer(self, dispatch):
+        sheet = self.first.sheet
+        sheet.total_questions = sheet.choice_count = 25
+        sheet.save()
+        self.exam.max_score = 125
+        self.exam.save(update_fields=["max_score"])
+        ExamQuestion.objects.bulk_create([ExamQuestion(sheet=sheet, number=n, score=5) for n in range(3, 26)])
+        answers = {str(q.pk): "2" for q in sheet.questions.all()}
+        AnswerKey.objects.filter(exam=self.exam).update(answers=answers)
+        version = None
+        counts = []
+        for answer in ("2", "1"):
+            answers[str(self.first.pk)] = answer
+            preview = self._post(answers=answers, expected_version=version)
+            self.assertEqual(preview.status_code, 200, preview.data)
+            with CaptureQueriesContext(connection) as queries:
+                saved = self._post(answers=answers, expected_version=version, apply=True,
+                                   preview_token=preview.data["preview_token"])
+            self.assertEqual(saved.status_code, 200, saved.data)
+            counts.append(len(queries))
+            version = saved.data["expected_version"]
+        result = Result.objects.get(target_id=self.exam.pk, target_type="exam")
+        self.assertEqual((result.total_score, result.items.count()), (120, 25))
+        facts = ResultFact.objects.filter(attempt=result.attempt)
+        self.assertEqual(facts.count(), 50)
+        self.assertEqual(facts.filter(question_id=self.first.pk).latest("pk").meta["previous_answer"], "2")
+        self.assertLess(max(counts), 80)
+
+    def test_offline_save_does_not_recalculate_a_peers_progress(self):
+        peer_user = User.objects.create_user(username="offline-peer", tenant=self.tenant)
+        peer_student = Student.objects.create(
+            tenant=self.tenant, user=peer_user, name="Peer", ps_number="OFF-002", omr_code="00000002",
+        )
+        peer = Enrollment.objects.create(
+            tenant=self.tenant, lecture=self.lecture, student=peer_student, status="ACTIVE",
+        )
+        SessionEnrollment.objects.create(tenant=self.tenant, session=self.session, enrollment=peer)
+        ExamEnrollment.objects.create(exam=self.exam, enrollment=peer)
+        with patch("apps.domains.results.services.manual_exam_answers.dispatch_progress_pipeline"):
+            self.assertEqual(self._post(enrollment_id=peer.pk, apply=True).status_code, 200)
+        saved = self._post(apply=True)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        progress = apps.get_model("progress", "SessionProgress").objects.filter(session=self.session)
+        self.assertTrue(progress.filter(enrollment=self.enrollment).exists())
+        self.assertFalse(progress.filter(enrollment=peer).exists())
 
     def test_existing_omr_must_use_review_flow(self):
         Submission.objects.create(
@@ -226,6 +301,7 @@ class ManualExamAnswersTests(TestCase):
         self.assertEqual(response.data["regrade"][0]["manual_graded"], 1)
         result = Result.objects.get(target_type="exam", target_id=self.exam.id)
         self.assertEqual(result.total_score, 10)
+        self.assertEqual(result.attempt.meta["initial_snapshot"]["total_score"], 10)
         self.assertEqual(
             list(ResultItem.objects.filter(result=result).order_by("question_id").values_list("answer", flat=True)),
             ["4", "3"],
@@ -338,6 +414,7 @@ class ManualExamAnswersTests(TestCase):
         result = Result.objects.get(target_type="exam", target_id=self.exam.id)
         self.assertEqual(result.total_score, 5)
         self.assertEqual(result.max_score, 12)
+        self.assertEqual(result.attempt.meta["initial_snapshot"]["max_score"], 12)
         _exam_dispatch.assert_called_once_with(exam_id=self.exam.id)
 
     @patch("apps.domains.exams.views.exam_view.dispatch_progress_for_exam")
