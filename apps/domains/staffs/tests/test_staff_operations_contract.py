@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory
@@ -1234,6 +1236,42 @@ class StaffOperationsContractTests(TestCase):
         self.assertEqual(response.data["totals"]["closed_count"], 0)
         snapshot.refresh_from_db()
         self.assertEqual(snapshot.total_amount, 15_000)
+
+    def test_payroll_roster_checks_month_history_without_multiplying_joins(self):
+        active = self._staff("재직")
+        departed = self._staff("기록 있는 퇴사자")
+        previous = self._staff("전월 퇴사자")
+        work_only = self._staff("근무만 있는 퇴사자")
+        snapshot_only = self._staff("마감 자료만 있는 퇴사자")
+        Staff.objects.filter(pk__in=[departed.pk, previous.pk, work_only.pk, snapshot_only.pk]).update(
+            is_active=False,
+        )
+        WorkRecord.objects.create(
+            tenant=self.tenant, staff=work_only, work_type=self.work_type,
+            date=date(2026, 8, 31), start_time=time(10), end_time=time(11),
+        )
+        PayrollSnapshot.objects.create(tenant=self.tenant, staff=snapshot_only, year=2026, month=8)
+        for staff, month in [(departed, 8), (previous, 7)]:
+            ExpenseRecord.objects.create(
+                tenant=self.tenant, staff=staff, date=date(2026, month, 1),
+                title="교재", amount=500, status="APPROVED",
+            )
+        other = Tenant.objects.create(name="별도 학원", code="staff-payroll-history-other")
+        WorkMonthLock.objects.create(tenant=other, staff=previous, year=2026, month=8)
+        with CaptureQueriesContext(connection) as queries:
+            response = StaffViewSet.as_view({"get": "payroll_overview"})(
+                self._request("get", "/staffs/payroll-overview/?year=2026&month=8")
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        history_tables = (WorkRecord, ExpenseRecord, PayrollSnapshot, WorkMonthLock)
+        roster_sql = next(q["sql"] for q in queries if f'FROM "{Staff._meta.db_table}"' in q["sql"])
+        joins = [m._meta.db_table for m in history_tables if f'JOIN "{m._meta.db_table}"' in roster_sql]
+        self.assertEqual(joins, [])
+        self.assertEqual(
+            {row["staff_id"] for row in response.data["rows"]},
+            {active.id, departed.id, work_only.id, snapshot_only.id},
+        )
+        self.assertEqual(response.data["totals"]["approved_expense_amount"], 500)
 
     def test_payroll_overview_includes_departed_staff_with_only_an_orphan_lock(self):
         staff = self._staff("퇴사 마감 확인")

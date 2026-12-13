@@ -1327,6 +1327,56 @@ class TestCommunityAdminListLimits(CommunityHardeningFixture):
 
 
 class TestCommunityListQueryShape(CommunityHardeningFixture):
+    def _admin_list(self, user, params=""):
+        request = self._request("get", user, "/api/v1/community/admin/posts/?page_size=100" + params)
+        return AdminPostViewSet.as_view({"get": "list"})(request)
+
+    def test_admin_page_scopes_likes_without_queries_per_post(self):
+        rows = PostEntity.objects.bulk_create([
+            PostEntity(tenant=self.tenant, post_type="board", title=f"Query shape {i}", content="body",
+                       author_role="staff", status="published")
+            for i in range(100)
+        ])
+        PostLike.objects.bulk_create([
+            PostLike(tenant=self.tenant, post=rows[0], user=self.owner),
+            PostLike(tenant=self.tenant, post=rows[0], user=self.teacher),
+            PostLike(tenant=self.tenant, post=rows[1], user=self.teacher),
+        ])
+        with CaptureQueriesContext(connection) as captured:
+            response = self._admin_list(self.owner, "&q=Query")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 100)
+        posts = {row["id"]: row for row in response.data["results"]}
+        self.assertEqual(len(posts), 100)
+        self.assertTrue(posts[rows[0].id]["is_liked"])
+        self.assertFalse(posts[rows[1].id]["is_liked"])
+        self.assertEqual(posts[rows[0].id]["like_count"], 2)
+        self.assertLessEqual(len(captured), 9)
+        teacher = self._admin_list(self.teacher, "&q=Query")
+        self.assertEqual(sum(post["is_liked"] for post in teacher.data["results"]), 2)
+        self.assertEqual(self._admin_list(self.student_user).status_code, 403)
+
+    def test_admin_page_filters_mismatched_related_data(self):
+        post = self.visible_post
+        PostEntity.objects.create(tenant=self.tenant, post_type="board", title="Bad author", content="body",
+                                  author_role="student", created_by=self.student, status="published")
+        PostMapping.objects.create(post=post, node=self.foreign_node)
+        PostAttachment.objects.create(tenant=self.other_tenant, post=post, r2_key="",
+                                      original_name="other.pdf", size_bytes=5)
+        PostLike.objects.bulk_create([PostLike(tenant=self.other_tenant, post=post, user=self.owner)])
+        PostReply.objects.bulk_create([PostReply(tenant=self.other_tenant, post=post, author_role="staff", content="other")])
+        Student.objects.filter(pk=self.student.pk).update(tenant=self.other_tenant)
+        response = self._admin_list(self.owner)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 2)
+        item = next(row for row in response.data["results"] if row["id"] == post.id)
+        self.assertEqual([row["node"] for row in item["mappings"]], [self.visible_node.id])
+        self.assertEqual(item["attachments"], [])
+        self.assertFalse(item["is_liked"])
+        self.assertEqual((item["like_count"], item["replies_count"]), (0, 0))
+        filtered = self._admin_list(self.owner, f"&lecture_id={self.visible_lecture.id}")
+        self.assertEqual([row["id"] for row in filtered.data["results"]], [post.pk])
+
     def test_board_list_annotates_is_liked_without_per_row_like_queries(self):
         extra_posts = [
             PostEntity.objects.create(

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.domains.clinic.models import SessionParticipant
@@ -67,7 +67,10 @@ def participant_tenant_scope(*, tenant) -> Q:
     return (
         Q(student__tenant=tenant)
         & (Q(session__isnull=True) | Q(session__tenant=tenant))
-        & (Q(enrollment__isnull=True) | Q(enrollment__tenant=tenant))
+        & (
+            Q(enrollment__isnull=True)
+            | Q(enrollment__tenant=tenant, enrollment__student_id=F("student_id"), enrollment__lecture__tenant=tenant)
+        )
     )
 
 

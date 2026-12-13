@@ -36,6 +36,27 @@ except ImportError:
     delete_object_r2_storage = None
 
 
+def file_metadata_length_error(
+    *, r2_key: str, display_name: str = "", icon: str = "", content_type: str = "",
+    original_name: str = "", student_ps: str = "",
+) -> str | None:
+    """Check the final DB values before uploading or copying an object."""
+    # R2 limits the UTF-8 key to 1024 bytes. The DB limits characters.
+    if len(r2_key) > InventoryFile._meta.get_field("r2_key").max_length or len(r2_key.encode("utf-8")) > 1024:
+        return "파일 저장 경로가 너무 깁니다. 상위 폴더를 선택하거나 파일명과 폴더명을 줄여 주세요."
+    for field, value, label in (
+        ("display_name", display_name, "표시 이름"),
+        ("original_name", original_name, "원본 파일명"),
+        ("icon", icon, "아이콘"),
+        ("content_type", content_type, "파일 형식"),
+        ("student_ps", student_ps, "학생 번호"),
+    ):
+        limit = InventoryFile._meta.get_field(field).max_length
+        if len(value) > limit:
+            return f"{label} 항목은 {limit}자 이하로 입력해 주세요."
+    return None
+
+
 def _folder_path_parts(folder: InventoryFolder | None, tenant: Tenant, scope: str, student_ps: str) -> list[str]:
     """폴더부터 루트까지 이름 리스트 (루트가 마지막)."""
     parts = []
@@ -269,6 +290,10 @@ def move_file(
         file_name=safe_filename(display_name),
     )
 
+    error = file_metadata_length_error(r2_key=new_key, display_name=display_name)
+    if error:
+        return {"ok": False, "status": 400, "code": "inventory_metadata_too_long", "detail": error}
+
     old_key = source.r2_key
     namespace_snapshot = _inventory_namespace_snapshot(
         tenant=tenant,
@@ -417,11 +442,6 @@ def _collect_folder_tree(folder: InventoryFolder, tenant: Tenant, scope: str, st
     return folders, files
 
 
-def _file_folder_path(inv_file: InventoryFile, tenant: Tenant, scope: str, student_ps: str) -> str:
-    """파일이 속한 폴더의 경로 문자열 (prefix 제외)."""
-    return _get_folder_path_str(inv_file.folder, tenant, scope, student_ps)
-
-
 def _delete_folder_tree_r2_and_db(folder: InventoryFolder, tenant: Tenant, scope: str, student_ps: str) -> None:
     """폴더와 하위 모든 파일·폴더를 R2 및 DB에서 삭제 (이동 시 덮어쓰기용)."""
     for child in inv_repo.inventory_folder_filter_parent(tenant, folder):
@@ -513,6 +533,9 @@ def move_folder(
             overwrite_folder = existing_sibling
         elif on_duplicate == "rename":
             source_folder.name = f"{source_folder.name}_복사본"
+            if len(source_folder.name) > InventoryFolder._meta.get_field("name").max_length:
+                return {"ok": False, "status": 400, "code": "inventory_metadata_too_long",
+                        "detail": "복사본 폴더 이름이 너무 깁니다. 원래 폴더 이름을 줄여 주세요."}
             source_folder_renamed = True
         else:
             return {"ok": False, "status": 409, "code": "duplicate", "existing_name": source_folder.name, "detail": "Folder with same name exists"}
@@ -538,21 +561,21 @@ def move_folder(
                 "status": 409,
             }
 
-    source_folder_path = _get_folder_path_str(source_folder, tenant, scope, student_ps)
-    target_path_str = _get_folder_path_str(target_folder, tenant, scope, student_ps)
+    # The tree is parent-first. Build each destination once by ID, including a
+    # renamed root, instead of matching the new name against old file paths.
+    target_path = _get_folder_path_str(target_folder, tenant, scope, student_ps)
+    destination_paths = {}
+    for folder in folders:
+        if folder.scope != scope:
+            return {"ok": False, "status": 400, "detail": "폴더의 저장소 범위를 확인해 주세요."}
+        parent_path = target_path if folder.pk == source_folder_id else destination_paths[folder.parent_id]
+        segment = folder_path_string([folder.name])
+        destination_paths[folder.pk] = f"{parent_path}/{segment}" if parent_path else segment
 
     copy_plans = []
     for inv_file in files:
         old_key = inv_file.r2_key
-        current_folder_path = _file_folder_path(inv_file, tenant, scope, student_ps)
-        if current_folder_path.startswith(source_folder_path):
-            rel = current_folder_path[len(source_folder_path):].lstrip("/")
-        else:
-            rel = ""
-        if rel:
-            new_folder_path = f"{target_path_str}/{source_folder.name}/{rel}" if target_path_str else f"{source_folder.name}/{rel}"
-        else:
-            new_folder_path = f"{target_path_str}/{source_folder.name}" if target_path_str else source_folder.name
+        new_folder_path = destination_paths[inv_file.folder_id]
         new_key = build_r2_key(
             tenant_id=tenant.id,
             scope=scope,
@@ -562,6 +585,9 @@ def move_folder(
             # objects. The DB commit is the sole ownership hand-off.
             file_name=safe_filename(inv_file.display_name),
         )
+        error = file_metadata_length_error(r2_key=new_key)
+        if error:
+            return {"ok": False, "status": 400, "code": "inventory_metadata_too_long", "detail": error}
         copy_plans.append((inv_file, old_key, new_key))
 
     namespace_snapshot = _inventory_namespace_snapshot(
