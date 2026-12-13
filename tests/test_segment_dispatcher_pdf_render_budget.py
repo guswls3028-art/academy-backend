@@ -62,6 +62,37 @@ def test_pdf_rotation_uses_rendered_coordinates_for_question_crops(tmp_path, rot
         dispatcher.cleanup_registered_pdf_seg_tmp_dirs()
 
 
+def test_word_coordinates_are_extracted_only_for_scanned_overlays(tmp_path, monkeypatch):
+    import fitz
+
+    path = tmp_path / "mixed.pdf"
+    with fitz.open() as pdf:
+        text = pdf.new_page()
+        for n, y in enumerate((120, 360), 1):
+            text.insert_text((40, y), f"{n}. Find the correct answer to this equation.")
+            text.insert_text((60, y + 40), "A. 1    B. 2    C. 3    D. 4")
+        scan = pdf.new_page()
+        scan.insert_text((40, 120), "14.")
+        scan.insert_text((340, 120), "15.")
+        pdf.save(path)
+    calls = []
+    extract = pymupdf_renderer.PdfDocument.extract_text_words
+
+    def track(self, index):
+        calls.append(index)
+        return extract(self, index)
+
+    monkeypatch.setattr(pymupdf_renderer.PdfDocument, "extract_text_words", track)
+    dispatcher.begin_pdf_seg_scope()
+    try:
+        pages, _ = dispatcher._pdf_to_images(str(path), source_type="school_exam_pdf")
+        assert calls == [1]
+        assert pages[0]["has_embedded_text"]
+        assert [a["number"] for a in pages[1]["sparse_problem_anchors"]] == [14, 15]
+    finally:
+        dispatcher.cleanup_registered_pdf_seg_tmp_dirs()
+
+
 def test_school_exam_with_marginal_labels_keeps_bottom_answer_choices(tmp_path):
     import fitz
 

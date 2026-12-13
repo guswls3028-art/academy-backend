@@ -813,3 +813,17 @@ def test_fragmented_scan_merge_requires_document_pattern():
         workbook_like,
         source_type="school_exam_pdf",
     )
+
+
+def test_sparse_scan_unusable_number_does_not_erase_question_in_otherwise_valid_column():
+    boxes = [(0, 150, 400, 450), (400, 865, 400, 55)]
+    info = {
+        "page_width": 800, "page_height": 1000, "image_size": (800, 1000),
+        "sparse_problem_anchors": [
+            {"number": 14, "x0": 45, "y0": 150, "x1": 65, "y1": 166},
+            {"number": 15, "x0": 450, "y0": 885, "x1": 470, "y1": 901},
+        ],
+    }
+    merged, numbers = segment_dispatcher._scan_boxes_with_sparse_problem_anchors(info, boxes)
+    assert merged == [(0, 142, 400, 458), boxes[1]]
+    assert numbers == [14, None]

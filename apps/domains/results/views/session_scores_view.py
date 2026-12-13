@@ -241,7 +241,8 @@ def _build_exam_attempt_summary(
         "pass_score": pass_score,
         "passed": passed,
         "at": attempt.created_at,
-        "source": "clinic" if attempt.clinic_link_id else "grade",
+        "is_initial_grade": attempt.is_initial_grade,
+        "source": "clinic" if attempt.clinic_link_id or meta.get("source") == "clinic_remediation" else "grade",
     }
     if meta_status:
         entry["meta_status"] = meta_status

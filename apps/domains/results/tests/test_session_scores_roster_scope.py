@@ -1876,6 +1876,33 @@ class SessionScoresRosterScopeTests(TestCase):
         self.assertEqual(percent_target["homework_cutline_value"], 70.0)
         self.assertEqual(percent_target["homework_round_unit_percent"], 5)
 
+    def test_after_reassignment_initial_grade_is_independent_of_ordinal(self):
+        ExamAttempt.objects.create(
+            exam=self.exam, enrollment=self.active_enrollment, attempt_index=1,
+            is_retake=True, is_representative=False, status="done",
+            meta={"source": "clinic_remediation", "total_score": 90},
+        )
+        teacher = ExamAttempt.objects.create(
+            exam=self.exam, enrollment=self.active_enrollment, attempt_index=3,
+            is_retake=True, is_representative=True, status="done",
+            meta={"source": "manual_entry", "total_score": 65},
+        )
+        Result.objects.create(
+            target_type="exam", target_id=self.exam.id, enrollment=self.active_enrollment,
+            attempt=teacher, total_score=65, max_score=100,
+        )
+        request = self.factory.get(f"/api/v1/results/admin/sessions/{self.session.id}/scores/")
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        response = SessionScoresView.as_view()(request, session_id=self.session.id)
+        self.assertEqual(response.status_code, 200, response.data)
+        exam = response.data["rows"][0]["exams"][0]
+        self.assertEqual(exam["block"]["score"], 65)
+        self.assertEqual(
+            [(a["attempt_index"], a["source"], a["is_initial_grade"]) for a in exam["attempts"]],
+            [(1, "clinic", False), (3, "grade", True)],
+        )
+
     def test_session_scores_include_retake_history_and_final_pass(self):
         self.exam.pass_score = 70
         self.exam.max_score = 100

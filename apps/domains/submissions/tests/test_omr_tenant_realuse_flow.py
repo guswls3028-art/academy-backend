@@ -1668,9 +1668,9 @@ class AcceptFromDuplicatesTests(TestCase):
             file_key=f"tenants/{self.tenant.id}/omr/other.jpg",
         )
 
-    def _post_accept(self, sub_id: int, *, tenant=None, user=None):
+    def _post_accept(self, sub_id: int, *, tenant=None, user=None, payload=None):
         path = f"/submissions/submissions/{sub_id}/accept-from-duplicates/"
-        request = self.factory.post(path)
+        request = self.factory.post(path, payload or {}, format="json")
         request.tenant = tenant or self.tenant
         force_authenticate(request, user=user or self.staff)
         view = SubmissionViewSet.as_view({"post": "accept_from_duplicates"})
@@ -1684,8 +1684,9 @@ class AcceptFromDuplicatesTests(TestCase):
         view = SubmissionViewSet.as_view({"get": "manual_edit"})
         return view(request, pk=sub_id)
 
-    def _post_manual_edit(self, sub_id, payload):
-        request = self.factory.post("/submissions/manual-edit/", payload, format="json")
+    def _post_manual_edit(self, sub_id, payload, *, overwrite=False):
+        path = "/submissions/manual-edit/" + ("?allow_duplicate=1" if overwrite else "")
+        request = self.factory.post(path, payload, format="json")
         request.tenant = self.tenant
         force_authenticate(request, user=self.staff)
         return SubmissionViewSet.as_view({"post": "manual_edit"})(request, pk=sub_id)
@@ -1818,6 +1819,90 @@ class AcceptFromDuplicatesTests(TestCase):
         self.assertEqual(mismatch.status_code, 409, mismatch.data)
         self.assertEqual(mismatch.data["code"], "IDEMPOTENCY_PAYLOAD_MISMATCH")
         dispatch_submission.assert_called_once()
+
+    def test_duplicate_adoption_requires_current_editor_revision_when_supplied(self):
+        response = self._post_accept(self.kept.id, payload={"expected_edit_revision": "stale"})
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(response.data["code"], "OMR_EDIT_CHANGED")
+        self.other.refresh_from_db()
+        self.assertEqual(self.other.status, Submission.Status.DONE)
+        retry = self._post_accept(self.kept.id, payload={"expected_edit_revision": self.kept.updated_at.isoformat()})
+        self.assertEqual(retry.status_code, 200, retry.data)
+        self.assertTrue(retry.data["graded"])
+
+    def test_manual_edit_reads_sheet_once_to_compare_unchanged_answers(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        payload = {
+            "identifier": {"enrollment_id": self.enrollment.id},
+            "answers": [
+                {"exam_question_id": self.q1.id, "answer": "1"},
+                {"exam_question_id": self.q2.id, "answer": "3"},
+            ],
+        }
+        with CaptureQueriesContext(connection) as queries:
+            response = self._post_manual_edit(self.kept.id, payload, overwrite=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        comparisons = [
+            q["sql"] for q in queries
+            if 'FROM "submissions_submissionanswer"' in q["sql"]
+            and '"exam_question_id" IN' in q["sql"]
+        ]
+        self.assertEqual(len(comparisons), 1)
+        self.assertEqual(Result.objects.get(enrollment=self.enrollment).total_score, 50)
+
+    def test_ungraded_sibling_survives_incomplete_selection_and_overwrite_until_retry(self):
+        SubmissionAnswer.objects.filter(submission=self.kept).delete()
+        self.other.status = Submission.Status.ANSWERS_READY
+        self.other.save(update_fields=["status"])
+        SubmissionAnswer.objects.create(
+            submission=self.other, tenant=self.tenant, exam_question_id=self.q1.id, answer="1",
+        )
+        payload = {"identifier": {"enrollment_id": self.enrollment.id}, "answers": []}
+        before = self.kept.updated_at
+        for adopt in (
+            lambda: self._post_accept(self.kept.id),
+            lambda: self._post_manual_edit(self.kept.id, payload, overwrite=True),
+        ):
+            response = adopt()
+            self.assertEqual(response.status_code, 409, response.data)
+            self.assertEqual(response.data["code"], "OMR_REPLACEMENT_NOT_READY")
+            self.assertIn("answers", response.data["missing"])
+            self.kept.refresh_from_db()
+            self.other.refresh_from_db()
+            self.assertEqual(self.kept.updated_at, before)
+            self.assertTrue(self.kept.meta["manual_review"]["required"])
+            self.assertEqual(self.other.status, Submission.Status.ANSWERS_READY)
+            self.assertNotIn("discarded", self.other.meta or {})
+            self.assertFalse(OMRStudentMatch.objects.filter(submission=self.kept).exists())
+            self.assertFalse(ExamAttempt.objects.filter(exam=self.exam).exists())
+
+        payload["answers"] = [
+            {"exam_question_id": self.q1.id, "answer": "1"},
+            {"exam_question_id": self.q2.id, "answer": "2"},
+        ]
+        retry = self._post_manual_edit(self.kept.id, payload, overwrite=True)
+        self.assertEqual(retry.status_code, 200, retry.data)
+        self.other.refresh_from_db()
+        self.assertEqual(self.other.status, Submission.Status.FAILED)
+        self.assertEqual(self.other.meta["discarded"]["kept_sibling_id"], self.kept.id)
+        self.assertEqual(Result.objects.get(enrollment=self.enrollment).total_score, 100)
+
+    def test_rejects_online_and_retired_selections_without_touching_current_scan(self):
+        for source, state, error, expected in (
+            (Submission.Source.ONLINE, Submission.Status.DONE, "", 400),
+            (Submission.Source.OMR_SCAN, Submission.Status.SUPERSEDED, "", 409),
+            (Submission.Source.OMR_SCAN, Submission.Status.FAILED, "discarded:duplicate", 409),
+        ):
+            Submission.objects.filter(pk=self.kept.id).update(source=source, status=state, error_message=error)
+            response = self._post_accept(self.kept.id)
+            self.assertEqual(response.status_code, expected, response.data)
+            if expected == 409:
+                self.assertEqual(response.data["code"], "OMR_EDIT_RETIRED")
+            self.other.refresh_from_db()
+            self.assertEqual(self.other.status, Submission.Status.DONE)
+            self.assertNotIn("discarded", self.other.meta or {})
 
     def test_accept_from_duplicates_promotes_kept_and_supersedes_other(self):
         response = self._post_accept(self.kept.id)

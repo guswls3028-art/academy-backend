@@ -185,6 +185,15 @@ def _sparse_problem_number_anchors_from_words(
     return deduped
 
 
+def _scan_page_anchors(doc, page_index: int, width: float, height: float) -> List[Dict[str, float | int]]:
+    # Only scan overlays consume word coordinates. Text PDFs use blocks.
+    try:
+        words = doc.extract_text_words(page_index)
+    except Exception:
+        return []
+    return _sparse_problem_number_anchors_from_words(words, page_width=width, page_height=height)
+
+
 def _looks_like_partial_text_overlay_scan_page(
     raw_blocks: List[object],
     *,
@@ -282,7 +291,7 @@ def _scan_boxes_with_sparse_problem_anchors(
         anchors_by_col.setdefault(col, []).append(anchor)
 
     output: List[tuple[BBox, Optional[int]]] = []
-    anchored_columns = set(anchors_by_col)
+    anchored_columns: set[int] = set()
 
     for col, col_anchors in anchors_by_col.items():
         col_boxes = [box for box in boxes if box_col(box) == col]
@@ -309,11 +318,14 @@ def _scan_boxes_with_sparse_problem_anchors(
                     int(lead_x1 - lead_x0),
                     int(lead_y1 - lead_y0),
                 )]
+        # Only replace a column when every anchor yields a usable crop.
+        # A short final item or noisy number must not erase detected ink.
+        column_output: List[tuple[BBox, Optional[int]]] = []
         first_number = int(col_anchors[0]["number"])
         leading_start = first_number - len(leading_boxes)
         for offset, box in enumerate(sorted(leading_boxes, key=lambda item: item[1])):
             inferred = leading_start + offset if leading_start >= 1 else None
-            output.append((box, inferred))
+            column_output.append((box, inferred))
         for index, anchor in enumerate(col_anchors):
             anchor_y = float(anchor["y0"]) * scale_y
             pad = max(8, int(image_height * 0.008))
@@ -324,11 +336,14 @@ def _scan_boxes_with_sparse_problem_anchors(
             else:
                 y1 = col_bottom
             if y1 - y0 < image_height * 0.05:
-                continue
-            output.append((
+                break
+            column_output.append((
                 (int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
                 int(anchor["number"]),
             ))
+        else:
+            output.extend(column_output)
+            anchored_columns.add(col)
 
     # Written-response final pages sometimes expose only the right-column "2"
     # anchor. In that case the left column is the matching first written item.
@@ -1328,10 +1343,6 @@ def _pdf_to_images(
                 has_text = len(raw_blocks) > 0
             except Exception:
                 raw_blocks = []
-            try:
-                raw_words = doc.extract_text_words(i) if has_text else []
-            except Exception:
-                raw_words = []
 
             tbs: List[SplitterTextBlock] = []
             pw, ph = 0.0, 0.0
@@ -1358,11 +1369,7 @@ def _pdf_to_images(
                             "blocks=%d",
                             i, len(page_text), len(raw_blocks),
                         )
-                        sparse_problem_anchors = _sparse_problem_number_anchors_from_words(
-                            raw_words,
-                            page_width=pw,
-                            page_height=ph,
-                        )
+                        sparse_problem_anchors = _scan_page_anchors(doc, i, pw, ph)
                         has_text = False
                         tbs = []
                         paper_type_debug = {
@@ -1398,11 +1405,7 @@ def _pdf_to_images(
                                 "blocks=%d | paper_type=%s",
                                 i, len(page_text), len(raw_blocks), page_paper_type,
                             )
-                            sparse_problem_anchors = _sparse_problem_number_anchors_from_words(
-                                raw_words,
-                                page_width=pw,
-                                page_height=ph,
-                            )
+                            sparse_problem_anchors = _scan_page_anchors(doc, i, pw, ph)
                             has_text = False
                             tbs = []
                             page_paper_type = PaperType.UNKNOWN.value

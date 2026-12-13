@@ -739,6 +739,21 @@ event로 다시 연결하고 `omr_scan_replacements`에 이전/신규 submission
 저장해도 채점 이력을 추가하지 않는다. 실제 재시험 횟수를 소비하지 않으며 기존 기록의
 일괄 재채점은 수행하지 않는다.
 
+아직 대표 응시가 없는 중복 스캔도 같은 보호를 받는다. 채택과 명시적 덮어쓰기에서
+교체가 실패하면 기존 활성 스캔, 학생 연결과 편집 내용을 함께 되돌린다. 중복이 없는
+학생 연결은 답안 인식 전에 저장할 수 있다. 채택 대상은 현재 학원의 시험 OMR로
+한정하고, 폐기·대체된 답안은 `OMR_EDIT_RETIRED`, 화면에서 보낸
+`expected_edit_revision`이 바뀌었으면 `OMR_EDIT_CHANGED`로 다시 확인하게 한다.
+기존 호출은 버전을 생략해도 된다. 교사가 보낸 답안은 한 번 조회해 대조하고
+달라진 문항만 저장한다. 채점 전 중복 선택, 충돌, 재시도와 조회 횟수는
+`test_omr_tenant_realuse_flow.py`에서 검증한다.
+
+학생 정정으로 응시 번호에 빈자리가 생겨도 차시 성적 API의
+`attempts[].is_initial_grade`는 최초 정규 성적을 가리킨다. 기존 번호는 보존하고
+클리닉 연결이 사라져도 보충 기록의 출처는 유지한다. 성적 알림톡 미리보기에서
+같은 성적을 가상의 1차로 중복 표시하지 않도록 한다.
+`test_session_scores_roster_scope.py`에서 재조회한 점수, 출처와 순번을 검증한다.
+
 시험 제출 목록의 각 행은 읽기 전용 `archived` boolean을 제공한다. `SUPERSEDED` 또는
 `FAILED`이면서 기존 공식 폐기 표식인 `error_message`의 `discarded:` 접두사가 있는 행만
 true다. 일반 인식 실패와 식별 대기, 다시 처리 중인 접수는 false이며, 과거 review flag나

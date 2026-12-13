@@ -721,6 +721,9 @@
           "attempt_index": {
             "type": "integer"
           },
+          "is_initial_grade": {
+            "type": "boolean"
+          },
           "max_score": {
             "format": "double",
             "nullable": true,
