@@ -1,6 +1,7 @@
 # PATH: apps/domains/matchup/serializers.py
 from rest_framework import serializers
 from .models import MatchupDocument, MatchupProblem, MatchupHitReport, MatchupHitReportEntry
+from .numbering import matches_printed_workbook_number
 
 
 class MatchupDocumentSerializer(serializers.ModelSerializer):
@@ -46,6 +47,22 @@ class MatchupDocumentUpdateSerializer(serializers.Serializer):
 
 class MatchupProblemSerializer(serializers.ModelSerializer):
     public_image_key = serializers.SerializerMethodField()
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        meta = data.get("meta")
+        warning = meta.get("number_mismatch") if isinstance(meta, dict) else None
+        # Old workers compared OCR with the document counter. Leave stored reviews intact.
+        if (
+            isinstance(warning, dict)
+            and warning.keys() == {"db", "ocr"}
+            and type(warning["db"]) is int
+            and warning["db"] == data.get("number")
+            and matches_printed_workbook_number(meta, warning["ocr"])
+        ):
+            data["meta"] = meta.copy()
+            del data["meta"]["number_mismatch"]
+        return data
 
     def get_public_image_key(self, obj):
         from .services import get_problem_public_image_key
