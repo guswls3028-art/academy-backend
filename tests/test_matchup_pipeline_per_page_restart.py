@@ -181,3 +181,51 @@ def test_ambiguous_partial_anchor_cannot_displace_a_complete_numbered_page():
     assert [q["number"] for q in questions] == [3, 4, 1, 2]
     assert questions[0]["meta_extra"]["segment_number_raw"] == 1
     assert questions[2]["meta_extra"]["number_source"] == "segment"
+
+
+def test_page_restart_verifies_printed_number_not_document_counter():
+    from academy.application.use_cases.ai.pipelines.matchup_pipeline import (
+        _compute_quality_score, _verify_problem_numbers,
+    )
+
+    pages = [_make_page(i, "clean_pdf_single", [1, 2, 3]) for i in range(5)]
+    questions = _boxes_to_questions(pages)
+    expected, suspicious = questions[3:5]
+    expected["text"] = "1. Find x."
+    suspicious["text"] = "9. Find y."
+    _verify_problem_numbers([expected, suspicious])
+    _compute_quality_score([expected, suspicious])
+    assert expected["number"] == 4
+    assert "number_mismatch" not in expected["meta_extra"]
+    assert not expected["meta_extra"].get("low_quality")
+    assert suspicious["meta_extra"]["number_mismatch"] == {"db": 5, "ocr": 9}
+
+
+def test_saved_workbook_warning_projection_keeps_data_and_unrelated_review_flags():
+    from copy import deepcopy
+
+    from apps.domains.matchup.models import MatchupProblem
+    from apps.domains.matchup.serializers import MatchupProblemSerializer
+
+    base = {
+        "number_source": "counter_fallback", "number_source_reason": "per_page_restart",
+        "segment_number_raw": 1, "number_mismatch": {"db": 4, "ocr": 1},
+        "merge_suspect": True, "low_quality": True,
+    }
+    for changes in (
+        {}, {"manual": True}, {"confirmation_status": "confirmed"},
+        {"manual_owner_pinned": True}, {"public_cleanup": {"status": "approved"}},
+        {"number_mismatch": {"db": 4, "ocr": True}},
+        {"number_mismatch": {"db": 4, "ocr": 1, "review": "custom"}},
+        {"number_source_reason": "missing_or_partial_segment_numbers"},
+        {"number_source": "vlm_replacement"}, {"segment_number_raw": True},
+        {"segment_number_raw": None}, {"segment_number_raw": 2},
+        {"number_mismatch": {"db": 8, "ocr": 1}},
+        {"number_mismatch": {"expected": 4, "actual": 1}},
+    ):
+        original = {**base, **changes}
+        problem = MatchupProblem(id=3, number=4, meta=deepcopy(original))
+        meta = MatchupProblemSerializer(problem).data["meta"]
+        assert ("number_mismatch" in meta) == bool(changes), changes
+        assert meta["merge_suspect"] and meta["low_quality"]
+        assert problem.meta == original

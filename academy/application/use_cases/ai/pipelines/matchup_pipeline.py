@@ -22,6 +22,7 @@ from academy.adapters.ai.openai_credentials import resolve_openai_api_key
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
 from apps.domains.matchup.analysis_artifacts import analysis_artifact_prefix
+from apps.domains.matchup.numbering import matches_printed_workbook_number
 
 logger = logging.getLogger(__name__)
 
@@ -2432,7 +2433,9 @@ def _verify_problem_numbers(questions: List[Dict]) -> None:
         if db_num is None:
             continue
         checked += 1
-        if int(ocr_num) != int(db_num):
+        if int(ocr_num) != int(db_num) and not matches_printed_workbook_number(
+            q.get("meta_extra"), ocr_num
+        ):
             q.setdefault("meta_extra", {})["number_mismatch"] = {
                 "db": int(db_num),
                 "ocr": int(ocr_num),
