@@ -62,7 +62,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         from apps.core.management.commands.verify_development_wrong_notes import setup
         from apps.core.services.wrong_note_development_scenario import (
             api, expected_answer, login, verify_manual_grades, verify_student_exam,
-            verify_roster_and_homework, verify_offline_answers,
+            verify_roster_and_homework, verify_offline_answers, verify_domain_lists,
         )
         from apps.domains.enrollment.models import Enrollment
         from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestionProposal
@@ -90,10 +90,20 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             keys = api(staff, "GET", "exams/answer-keys/", params={"exam": exam.pk})["results"]
             self.assertEqual(len(keys), 1)
             self.assertEqual(len(keys[0]["answers"]), 25)
+            with (
+                patch("apps.domains.inventory.views.upload_fileobj_to_r2_storage") as upload,
+                patch("apps.domains.inventory.services.copy_object_r2_storage") as copy,
+                patch("apps.domains.inventory.services.delete_object_r2_storage"),
+                patch("apps.domains.inventory.services.compensate_unattached_storage_object") as cleanup,
+            ):
+                checks = verify_domain_lists(staff, tenant, enrollment)
+                upload.assert_called_once()
+                copy.assert_called_once()
+                cleanup.assert_called_once()
             verify_roster_and_homework(staff, tenant, first, enrollment)
             verify_offline_answers(staff, exam, enrollment)
             graded_exam_id = verify_manual_grades(staff, tenant, enrollment, first)
-            receipt = verify_student_exam(tenant, password, enrollment.student, exam, first, graded_exam_id)
+            receipt = verify_student_exam(tenant, password, enrollment.student, exam, first, graded_exam_id, checks)
             self.assertEqual(receipt, {"manual_score": 95, "offline_score": 99.99, "listed": 1,
                                        "pass_score": 50.5, "question_points": "99.99"})
 

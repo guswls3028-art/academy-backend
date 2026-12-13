@@ -358,6 +358,65 @@ class TestSessionSchedules(LectureTestBase):
         self.assertEqual(Attendance.objects.get(session=target, enrollment=self.enrollments[0]).status, "UNSET")
         self.assertEqual(Attendance.objects.get(session=target, enrollment=self.enrollments[1]).status, "SECESSION")
 
+    def test_copy_omits_retained_withdrawn_source_after_another_session_reopens(self):
+        self.configure()
+        withdrawn, active, unassigned = self.enrollments
+        reopened = Session.objects.create(lecture=self.lecture, order=2, title="복구할 차시", date=date(2026, 4, 15))
+        SessionEnrollment.objects.create(tenant=self.tenant, session=reopened, enrollment=withdrawn)
+        restored = Attendance.objects.create(tenant=self.tenant, session=reopened, enrollment=withdrawn)
+        source = Attendance.objects.get(session=self.session, enrollment=withdrawn)
+        edit = AttendanceViewSet.as_view({"patch": "partial_update"})
+        response = self.request("patch", edit, {
+            "status": "SECESSION", "confirm_secession": True, "secession_scope": "lecture",
+        }, pk=source.pk)
+        self.assertEqual(response.status_code, 200, response.data)
+        response = self.request("patch", edit, {"status": "ONLINE", "restore_scope": "lecture"}, pk=restored.pk)
+        self.assertEqual(response.status_code, 200, response.data)
+        withdrawn.refresh_from_db()
+        self.assertEqual(withdrawn.status, "ACTIVE")
+        self.assertTrue(SessionEnrollment.objects.filter(session=self.session, enrollment=withdrawn).exists())
+        before = self.schedules().data
+        self.assertEqual(before["schedules"][0]["enrollment_ids"], [withdrawn.pk])
+
+        target = Session.objects.create(lecture=self.lecture, order=3, title="다음 차시", date=date(2026, 4, 22))
+        payload = {"version": schedule_state(target)["version"], "source_session": self.session.pk}
+        with patch("apps.domains.lectures.services.schedules.lock_attendance_parent_rows",
+                   wraps=lock_attendance_parent_rows) as lock:
+            response = self.schedules("post", payload, target)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(SessionEnrollment.objects.filter(session=target, enrollment=withdrawn).exists())
+        self.assertFalse(Attendance.objects.filter(session=target, enrollment=withdrawn).exists())
+        self.assertNotIn(withdrawn.pk, lock.call_args.kwargs["enrollment_ids"])
+        self.assertNotIn(withdrawn.student_id, lock.call_args.kwargs["student_ids"])
+        copied = self.schedules(session=target).data
+        self.assertEqual([s["enrollment_ids"] for s in copied["schedules"]], [[], [active.pk]])
+        self.assertEqual(copied["unassigned_enrollment_ids"], [unassigned.pk])
+        self.assertEqual(Attendance.objects.get(session=target, enrollment=active).status, "UNSET")
+        self.assertEqual(self.schedules().data, before)
+        source.refresh_from_db()
+        restored.refresh_from_db()
+        self.assertEqual((source.status, restored.status), ("SECESSION", "ONLINE"))
+
+    def test_copy_rechecks_source_withdrawal_after_waiting_for_parent_locks(self):
+        self.configure()
+        withdrawn = self.enrollments[0]
+        target = Session.objects.create(lecture=self.lecture, order=2, title="다음 차시", date=date(2026, 4, 15))
+        payload = {"version": schedule_state(target)["version"], "source_session": self.session.pk}
+
+        def withdraw_before_lock(**kwargs):
+            self.assertIn(withdrawn.pk, kwargs["enrollment_ids"])
+            Attendance.objects.filter(session=self.session, enrollment=withdrawn).update(status="SECESSION")
+            return lock_attendance_parent_rows(**kwargs)
+
+        with patch("apps.domains.lectures.services.schedules.lock_attendance_parent_rows",
+                   side_effect=withdraw_before_lock):
+            response = self.schedules("post", payload, target)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["schedules"][0]["enrollment_ids"], [])
+        self.assertEqual(response.data["schedules"][1]["enrollment_ids"], [self.enrollments[1].pk])
+        self.assertFalse(SessionEnrollment.objects.filter(session=target, enrollment=withdrawn).exists())
+        self.assertFalse(Attendance.objects.filter(session=target, enrollment=withdrawn).exists())
+
     def test_cross_tenant_denied_and_legacy_date_unchanged(self):
         foreign_tenant = Tenant.objects.create(code="other-schedule", name="다른 학원")
         foreign_lecture = Lecture.objects.create(tenant=foreign_tenant, title="외부", name="외부")

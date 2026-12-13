@@ -718,6 +718,14 @@ paired UI 성공/partial/reload는 승인된 isolated QA에서 별도 확인해�
 
 ## 23. 현재 역할과 게시 대상 변경 경계 (2026-10-09)
 
+교직원의 `GET /community/admin/posts/`는 요청 학원의 게시글과 작성자, 첨부,
+강의·차시 연결을 확인한다. 다른 학원의 작성자와 연결된 게시글은 목록과 건수에서
+제외한다. 다른 학원의 첨부·게시 대상·좋아요·댓글은 응답이나 집계에 포함하지
+않으며 원본은 유지한다. 연결을 바로잡으면 다시 조회할 수 있다. 게시글별 좋아요
+여부는 현재 사용자 기준으로 한 페이지를 함께 조회한다. 같은 시각에 작성된 글은
+ID 내림차순으로 정렬한다. `TestCommunityListQueryShape`에서 100개 글의
+쿼리 수, 권한, 강의 필터와 학원 경계를 검증한다.
+
 인증된 커뮤니티 글·댓글 열람과 운영 필드 변경은 요청 학원의 활성
 `TenantMembership` 역할을 사용한다. 공통 권한 소유자는
 `apps/core/services/tenant_access.py`이며, Django `is_staff`/`is_superuser`나

@@ -4,7 +4,7 @@ from calendar import monthrange
 from datetime import date, datetime
 
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.utils import timezone
 
 from django_filters.rest_framework import DjangoFilterBackend
@@ -180,17 +180,18 @@ class StaffViewSet(viewsets.ModelViewSet):
         date_to = date(year, month, monthrange(year, month)[1])
         tenant = request.tenant
 
+        # Separate existence checks avoid multiplying each staff member's full history.
+        scope = {"tenant": tenant, "staff_id": OuterRef("pk")}
         staffs = list(
             Staff.objects.filter(tenant=tenant)
             .filter(
                 Q(is_active=True)
-                | Q(work_records__date__range=(date_from, date_to))
-                | Q(expense_records__date__range=(date_from, date_to))
-                | Q(payroll_snapshots__year=year, payroll_snapshots__month=month)
-                | Q(work_month_locks__year=year, work_month_locks__month=month, work_month_locks__is_locked=True)
+                | Exists(WorkRecord.objects.filter(**scope, date__range=(date_from, date_to)))
+                | Exists(ExpenseRecord.objects.filter(**scope, date__range=(date_from, date_to)))
+                | Exists(PayrollSnapshot.objects.filter(**scope, year=year, month=month))
+                | Exists(WorkMonthLock.objects.filter(**scope, year=year, month=month, is_locked=True))
             )
             .select_related("user")
-            .distinct()
         )
         staff_ids = [staff.id for staff in staffs]
         user_ids = [staff.user_id for staff in staffs if staff.user_id]
@@ -214,6 +215,10 @@ class StaffViewSet(viewsets.ModelViewSet):
                 .annotate(
                     work_hours_total=Sum("work_hours"),
                     work_amount_total=Sum("amount"),
+                    abnormal_long_work_record_count=Count(
+                        "id", filter=Q(end_time__isnull=False, work_hours__gte=12),
+                    ),
+                    manually_edited_work_record_count=Count("id", filter=Q(is_manually_edited=True)),
                     open_work_record_count=Count(
                         "id",
                         filter=Q(end_time__isnull=True),
@@ -288,29 +293,6 @@ class StaffViewSet(viewsets.ModelViewSet):
                 duplicate_by_staff.get(item["staff_id"], 0)
                 + int(item["row_count"])
             )
-        abnormal_long_by_staff = dict(
-            WorkRecord.objects.filter(
-                tenant=tenant,
-                staff_id__in=staff_ids,
-                date__range=(date_from, date_to),
-                end_time__isnull=False,
-                work_hours__gte=12,
-            )
-            .values("staff_id")
-            .annotate(row_count=Count("id"))
-            .values_list("staff_id", "row_count")
-        )
-        manually_edited_by_staff = dict(
-            WorkRecord.objects.filter(
-                tenant=tenant,
-                staff_id__in=staff_ids,
-                date__range=(date_from, date_to),
-                is_manually_edited=True,
-            )
-            .values("staff_id")
-            .annotate(row_count=Count("id"))
-            .values_list("staff_id", "row_count")
-        )
         expense_by_staff = {
             row["staff_id"]: row
             for row in (
@@ -459,10 +441,10 @@ class StaffViewSet(viewsets.ModelViewSet):
                 duplicate_by_staff.get(staff.id, 0)
             )
             abnormal_long_work_record_count = int(
-                abnormal_long_by_staff.get(staff.id, 0)
+                work.get("abnormal_long_work_record_count") or 0
             )
             manually_edited_work_record_count = int(
-                manually_edited_by_staff.get(staff.id, 0)
+                work.get("manually_edited_work_record_count") or 0
             )
             advisory_issue_count = (
                 duplicate_work_record_count
