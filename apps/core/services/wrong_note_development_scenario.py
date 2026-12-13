@@ -153,10 +153,58 @@ def segment_and_approve(http, exam, count):
     return uploaded["job_id"]
 
 
+def verify_roster_and_homework(http, tenant, lesson, enrollment):
+    homework = Homework.objects.create(tenant=tenant, session=lesson, title="합성 배정")
+    path = "lectures/attendance/"
+    payload = {"session": lesson.pk, "students": [enrollment.student_id, enrollment.student_id]}
+    api(http, "POST", path + "bulk_create/", 400, json={**payload, "session": lesson.pk + 0.5})
+    created = api(http, "POST", path + "bulk_create/", 201, json=payload)
+    require(len(created) == 2 and created[0]["id"] == created[1]["id"] and created[0]["status"] == "UNSET",
+            "Repeated student did not yield one attendance row")
+    marked = api(http, "POST", path + "bulk_set_present/", json={"session": lesson.pk})
+    restored = api(http, "POST", path + "bulk_undo_present/", json={"undo_token": marked["undo_token"]})
+    require(marked["updated"] == restored["restored"] == 1, "Unexpected attendance undo")
+    reread = api(http, "GET", path + f"{created[0]['id']}/")
+    require(reread["status"] == "UNSET", "Original attendance not restored")
+    assignments = f"homework/assignments/?homework_id={homework.pk}"
+    original = homework.assignments.get(enrollment=enrollment)
+    for step, ids in enumerate(([enrollment.pk], [], [enrollment.pk])):
+        api(http, "PUT", assignments, json={"enrollment_ids": ids})
+        rows = api(http, "GET", assignments)["items"]
+        require([r["enrollment_id"] for r in rows if r["is_selected"]] == ids, "Homework roster differs")
+        if not ids:
+            require(not homework.assignments.exists(), "Homework removal not persisted")
+        elif step == 0:
+            require(homework.assignments.get().pk == original.pk, "Unchanged homework assignment replaced")
+
+
+def verify_offline_answers(http, exam, enrollment):
+    path = f"results/admin/exams/{exam.pk}/enrollments/{enrollment.pk}/manual-answers/"
+    questions = list(ExamQuestion.objects.filter(sheet__exam=exam).order_by("number"))
+    answers = {str(q.pk): expected_answer(q.number) for q in questions}
+    version = None
+    for first_answer in ("2", "1"):
+        answers[str(questions[0].pk)] = first_answer
+        payload = {"answers": answers, "expected_version": version, "note": "합성 답안 정정 확인"}
+        preview = api(http, "POST", path, json=payload)
+        saved = api(http, "POST", path, json={**payload, "preview_token": preview["preview_token"], "apply": True})
+        require(saved["applied"] and saved["total_score"] == preview["total_score"], "Offline grade differs")
+        version = saved["expected_version"]
+    summary = api(http, "POST", f"exams/{exam.pk}/recalculate/", json={})
+    require(summary["manual_graded"] == 1 and not summary["failed"], "Offline regrade failed")
+    require(api(http, "GET", path)["answers"] == answers, "Regrade changed student answers")
+    result = Result.objects.get(target_type="exam", target_id=exam.pk, enrollment=enrollment)
+    require(result.attempt.meta["initial_snapshot"]["total_score"] == exam.max_score,
+            "Corrected first grade not retained")
+
+
 def verify_manual_grades(http, tenant, enrollment, lesson):
     exam = Exam.objects.create(tenant=tenant, title="합성 직접 채점", exam_type="regular", grading_mode="written",
                                manual_grading_method="score", choice_question_count=0, max_score=100, pass_score=50)
     exam.sessions.add(lesson)
+    draft = api(http, "GET", f"results/admin/exams/{exam.pk}/enrollments/{enrollment.pk}/manual-answers/")
+    require(not draft["answers"] and not ExamEnrollment.objects.filter(exam=exam).exists(),
+            "Draft read changed the unassigned exam roster")
     ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
     sheet = Sheet.objects.create(exam=exam, total_questions=2, essay_count=2)
     first, second = [ExamQuestion.objects.create(sheet=sheet, number=n, score=50, question_kind="essay")
@@ -203,9 +251,12 @@ def verify_student_exam(tenant, password, student, exam, first_session, graded_e
         total = sum(Decimal(str(row["score"])) for row in questions)
         require([row["number"] for row in questions] == list(range(1, exam.choice_question_count + 1))
                 and total == Decimal(str(exam.max_score)), "Student question numbers or approved score total differ")
+        offline = api(http, "GET", f"results/me/exams/{exam.pk}/")
+        require(offline["total_score"] == exam.max_score, "Student objective grade differs after regrade")
         grade = api(http, "GET", f"results/me/exams/{graded_exam_id}/")
         require(grade["total_score"] == 95, "Student did not receive the corrected grade")
-    return {"manual_score": grade["total_score"], "listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
+    return {"manual_score": grade["total_score"], "offline_score": offline["total_score"],
+            "listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
 
 
 def run(tenant, password):
@@ -287,6 +338,8 @@ def run(tenant, password):
         seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant, result="success")
         require_acks(seal, completed_jobs)
         require(grading_state() == before, "Printing changed the approved keys or student grades")
+        verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
+        verify_offline_answers(http, exam, enrollments[0])
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])

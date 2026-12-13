@@ -17,22 +17,26 @@ from apps.domains.attendance.roster_membership import (
 from apps.support.attendance.roster_dependencies import require_attendance_tenant
 
 
+def roster_object_id(value, label: str) -> int:
+    if isinstance(value, str):
+        value = value.strip()
+        if value.isascii() and value.isdecimal() and len(value) <= 19:
+            value = int(value)
+    if type(value) is not int or not 1 <= value <= 2**63 - 1:
+        raise ValidationError({"detail": f"{label} 값이 잘못되었습니다."})
+    return value
+
+
 def _normalize_student_ids(value) -> list[int]:
     if not isinstance(value, list):
         raise ValidationError({"detail": "session, students(list)는 필수입니다"})
-    try:
-        return [int(sid) for sid in value]
-    except (TypeError, ValueError) as exc:
-        raise ValidationError({"detail": "학생 ID 값이 잘못되었습니다."}) from exc
+    return [roster_object_id(sid, "학생 ID") for sid in value]
 
 
 def _normalize_session_id(value) -> int:
     if not value:
         raise ValidationError({"detail": "session, students(list)는 필수입니다"})
-    try:
-        return int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValidationError({"detail": "session 값이 잘못되었습니다."}) from exc
+    return roster_object_id(value, "session")
 
 
 def ensure_session_roster_membership(
@@ -53,7 +57,7 @@ def create_attendance_roster(*, tenant, session_id, student_ids) -> list[Attenda
     normalized_session_id = _normalize_session_id(session_id)
     normalized_student_ids = _normalize_student_ids(student_ids)
 
-    session = enroll_repo.get_session_by_id_with_lecture(normalized_session_id)
+    session = enroll_repo.get_session_with_lecture_by_id_for_tenant(normalized_session_id, tenant)
     if not session or session.lecture.tenant_id != tenant.id:
         raise NotFound("세션을 찾을 수 없습니다.")
 
@@ -71,8 +75,8 @@ def create_attendance_roster(*, tenant, session_id, student_ids) -> list[Attenda
             {"detail": f"이 학원에 속하지 않는 학생 ID: {invalid_student_ids}"}
         )
 
-    attendances: list[Attendance] = []
-    for student_id in normalized_student_ids:
+    by_student: dict[int, Attendance] = {}
+    for student_id in dict.fromkeys(normalized_student_ids):
         enrollment, _ = enroll_repo.enrollment_get_or_create(
             tenant=tenant,
             lecture=session.lecture,
@@ -85,6 +89,7 @@ def create_attendance_roster(*, tenant, session_id, student_ids) -> list[Attenda
             enrollment=enrollment,
             allow_session_reregistration=True,
         )
-        attendances.append(membership.attendance)
+        by_student[student_id] = membership.attendance
 
-    return attendances
+    # Preserve the positional response contract even for a repeated input ID.
+    return [by_student[sid] for sid in normalized_student_ids]

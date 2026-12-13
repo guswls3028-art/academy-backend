@@ -23,6 +23,7 @@ def get_homework_for_assignment(
         )
         .filter(
             id=homework_id,
+            tenant=tenant,
             session__lecture__tenant=tenant,
         )
     )

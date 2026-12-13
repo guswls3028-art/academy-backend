@@ -62,6 +62,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         from apps.core.management.commands.verify_development_wrong_notes import setup
         from apps.core.services.wrong_note_development_scenario import (
             api, expected_answer, login, verify_manual_grades, verify_student_exam,
+            verify_roster_and_homework, verify_offline_answers,
         )
         from apps.domains.enrollment.models import Enrollment
         from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestionProposal
@@ -89,9 +90,12 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             keys = api(staff, "GET", "exams/answer-keys/", params={"exam": exam.pk})["results"]
             self.assertEqual(len(keys), 1)
             self.assertEqual(len(keys[0]["answers"]), 25)
+            verify_roster_and_homework(staff, tenant, first, enrollment)
+            verify_offline_answers(staff, exam, enrollment)
             graded_exam_id = verify_manual_grades(staff, tenant, enrollment, first)
             receipt = verify_student_exam(tenant, password, enrollment.student, exam, first, graded_exam_id)
-            self.assertEqual(receipt, {"manual_score": 95, "listed": 1, "pass_score": 50.5, "question_points": "99.99"})
+            self.assertEqual(receipt, {"manual_score": 95, "offline_score": 99.99, "listed": 1,
+                                       "pass_score": 50.5, "question_points": "99.99"})
 
         out = StringIO()
         call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=out)

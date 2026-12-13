@@ -106,6 +106,13 @@ class AttendanceBulkPresentUndoTests(TestCase):
     def _set_present(self):
         return self._post("bulk_set_present", {"session": self.session.id})
 
+    def test_lossy_session_cannot_mark_a_different_session_present(self):
+        for value in (self.session.pk + 0.5, True, 2**63):
+            response = self._post("bulk_set_present", {"session": value})
+            self.assertEqual(response.status_code, 400)
+        self.absent.refresh_from_db()
+        self.assertEqual(self.absent.status, "ABSENT")
+
     def test_bulk_present_returns_signed_undo_and_restores_exact_previous_statuses(self):
         response = self._set_present()
 

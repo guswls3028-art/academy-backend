@@ -173,27 +173,21 @@ class HomeworkAssignmentManageView(APIView):
         removed_ids = sorted(existing_ids - incoming_ids)
         added_ids = sorted(incoming_ids - existing_ids)
 
-        # Replace only the currently editable (active session roster) rows.
-        # Inactive students are hidden from this editor, but their historical
-        # assignment and score relationship must remain intact.
-        HomeworkAssignment.objects.filter(
-            tenant=tenant,
-            homework=homework,
-            session=homework.session,
-            enrollment_id__in=valid_ids,
-        ).delete()
-
-        HomeworkAssignment.objects.bulk_create(
-            [
+        # Preserve assignment identity, including rows locked by score editors.
+        # The parent homework is locked across this read/modify/write.
+        if removed_ids:
+            HomeworkAssignment.objects.filter(
+                tenant=tenant, homework=homework, session=homework.session,
+                enrollment_id__in=removed_ids,
+            ).delete()
+        if added_ids:
+            HomeworkAssignment.objects.bulk_create([
                 HomeworkAssignment(
-                    tenant=tenant,
-                    homework=homework,
-                    session=homework.session,
+                    tenant=tenant, homework=homework, session=homework.session,
                     enrollment_id=eid,
                 )
-                for eid in sorted(incoming_ids)
-            ]
-        )
+                for eid in added_ids
+            ])
 
         removed_clinic_link_count = 0
         if removed_ids:

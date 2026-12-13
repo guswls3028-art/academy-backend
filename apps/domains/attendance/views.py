@@ -24,7 +24,7 @@ from .serializers import (
 )
 from .filters import AttendanceFilter
 from .services import create_attendance_roster
-from .services.roster import ensure_session_roster_membership
+from .services.roster import ensure_session_roster_membership, roster_object_id
 from .services.arrival_overview import build_arrival_overview
 from apps.support.lectures.schedule_queries import schedule_enrollment_ids
 
@@ -42,7 +42,10 @@ from apps.support.attendance.view_dependencies import (
     dispatch_job,
     get_exams_for_session,
 )
-from apps.support.attendance.learning_todo_eligibility import reconcile_learning_todo_targets
+from apps.support.attendance.learning_todo_eligibility import (
+    reconcile_learning_todo_targets,
+    reconcile_roster_learning_todo_targets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -446,7 +449,8 @@ class AttendanceViewSet(ModelViewSet):
                 {"detail": "session은 필수입니다"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        session = Session.objects.select_related("lecture").filter(id=session_id).first()
+        session_id = roster_object_id(session_id, "session")
+        session = enroll_repo.get_session_with_lecture_by_id_for_tenant(session_id, tenant)
         if not session:
             raise NotFound("세션을 찾을 수 없습니다.")
         if session.lecture.tenant_id != tenant.id:
@@ -466,14 +470,14 @@ class AttendanceViewSet(ModelViewSet):
         schedule_ids = schedule_enrollment_ids(tenant=tenant, session_id=session.id, value=request.data.get("schedule"))
         if schedule_ids is not None:
             target_qs = target_qs.filter(enrollment_id__in=schedule_ids)
-        target_rows = [(row.id, row.status) for row in self._lock_attendance_rows(target_qs)]
+        locked = self._lock_attendance_rows(target_qs)
+        target_rows = [(row.id, row.status) for row in locked]
         target_ids = [attendance_id for attendance_id, _ in target_rows]
 
         updated = Attendance.objects.filter(id__in=target_ids).update(status="PRESENT")
-        for attendance in Attendance.objects.select_related(
-            "tenant", "session", "session__lecture", "enrollment"
-        ).filter(id__in=target_ids):
-            reconcile_learning_todo_targets(attendance)
+        for attendance in locked:
+            attendance.status = "PRESENT"
+        reconcile_roster_learning_todo_targets(locked)
 
         undo_token = None
         if target_rows:
@@ -598,8 +602,7 @@ class AttendanceViewSet(ModelViewSet):
         for row in rows:
             row.status = previous_status_by_id[row.id]
         Attendance.objects.bulk_update(rows, ["status"])
-        for row in rows:
-            reconcile_learning_todo_targets(row)
+        reconcile_roster_learning_todo_targets(rows)
 
         return Response(
             {"restored": len(rows), "session": session.id},
@@ -622,8 +625,7 @@ class AttendanceViewSet(ModelViewSet):
             session_id=session_id,
             student_ids=student_ids,
         )
-        for attendance in created:
-            reconcile_learning_todo_targets(attendance)
+        reconcile_roster_learning_todo_targets(created)
 
         # 차시 학생 등록(bulk_create)은 행정 작업 — 입실 알림톡을 발송하지 않음.
         # 일반 강의 입실/결석 안내는 별도 수동 preview → confirm 경로만 사용한다.
