@@ -143,6 +143,27 @@ def _omr_edit_retired(submission: Submission) -> bool:
     )
 
 
+def _omr_edit_conflict(submission: Submission, request):
+    if _omr_edit_retired(submission):
+        meta = submission.meta if isinstance(submission.meta, dict) else {}
+        discarded = meta.get("discarded")
+        kept_id = discarded.get("kept_sibling_id") if isinstance(discarded, dict) else None
+        return Response({
+            "code": "OMR_EDIT_RETIRED",
+            "detail": "이 답안지는 대체되었거나 폐기되었습니다. 답안지 목록에서 현재 답안지를 확인해 주세요.",
+            "recovery": {"submission_id": kept_id} if kept_id else None,
+        }, status=status.HTTP_409_CONFLICT)
+    if (
+        "expected_edit_revision" in request.data
+        and request.data["expected_edit_revision"] != submission.updated_at.isoformat()
+    ):
+        return Response({
+            "code": "OMR_EDIT_CHANGED",
+            "detail": "다른 변경 사항이 저장되었습니다. 최신 답안과 학생 연결을 확인한 뒤 다시 저장해 주세요.",
+        }, status=status.HTTP_409_CONFLICT)
+    return None
+
+
 def _reject_unready_replacement(submission_id, readiness):
     # Adoption and regrading must commit together in the caller's transaction.
     transaction.set_rollback(True)
@@ -764,23 +785,9 @@ class SubmissionViewSet(ModelViewSet):
         )
 
         if submission.source == Submission.Source.OMR_SCAN:
-            if _omr_edit_retired(submission):
-                meta = submission.meta if isinstance(submission.meta, dict) else {}
-                discarded = meta.get("discarded")
-                kept_id = discarded.get("kept_sibling_id") if isinstance(discarded, dict) else None
-                return Response({
-                    "code": "OMR_EDIT_RETIRED",
-                    "detail": "이 답안지는 대체되었거나 폐기되었습니다. 답안지 목록에서 현재 답안지를 확인해 주세요.",
-                    "recovery": {"submission_id": kept_id} if kept_id else None,
-                }, status=status.HTTP_409_CONFLICT)
-            if (
-                "expected_edit_revision" in request.data
-                and request.data["expected_edit_revision"] != submission.updated_at.isoformat()
-            ):
-                return Response({
-                    "code": "OMR_EDIT_CHANGED",
-                    "detail": "다른 변경 사항이 저장되었습니다. 최신 답안과 학생 연결을 확인한 뒤 다시 저장해 주세요.",
-                }, status=status.HTTP_409_CONFLICT)
+            conflict = _omr_edit_conflict(submission, request)
+            if conflict is not None:
+                return conflict
 
         identifier = request.data.get("identifier")
         session_id = _review_session_id(request.data)
@@ -855,6 +862,8 @@ class SubmissionViewSet(ModelViewSet):
             # ✅ 중복 매칭 차단 (기본): 같은 시험의 다른 submission이 이미 같은 enrollment로 active면 409.
             #    allow_duplicate=1은 운영자가 중복 덮어쓰기를 확인한 경우다.
             allow_duplicate = allow_duplicate_requested(request)
+            if allow_duplicate and submission.source != Submission.Source.OMR_SCAN:
+                return Response({"detail": "시험 OMR 답안지만 채택할 수 있습니다."}, status=400)
             if session_id is not None and (
                 _scan_is_from_another_review_session(submission, session_id)
                 or omr_replacement_crosses_sessions(
@@ -942,16 +951,19 @@ class SubmissionViewSet(ModelViewSet):
         updated = 0
         answers_changed = 0
 
+        # The submission is locked. Compare the draft in one read even when
+        # the editor posts the entire sheet, then write only changed cells.
+        existing_answers = dict(SubmissionAnswer.objects.filter(
+            submission=submission, exam_question_id__in=[eqid for eqid, _ in validated_answers],
+        ).values_list("exam_question_id", "answer"))
         for eqid, ans in validated_answers:
-            existing_answer = SubmissionAnswer.objects.filter(
-                submission=submission, exam_question_id=eqid,
-            ).first()
-            if existing_answer is None or existing_answer.answer != ans:
+            if existing_answers.get(eqid) != ans:
                 SubmissionAnswer.objects.update_or_create(
                     submission=submission,
                     exam_question_id=eqid,
                     defaults={"answer": ans, "tenant": submission.tenant},
                 )
+                existing_answers[eqid] = ans
                 answers_changed += 1
             updated += 1
 
@@ -1017,6 +1029,7 @@ class SubmissionViewSet(ModelViewSet):
             )
 
         representative_scan_replaced = False
+        active_scan_replaced = False
         if allow_duplicate and resolved_enrollment_id is not None:
             actor = f"admin.manual_edit.user_{getattr(request.user, 'id', '?')}"
             all_siblings = list(
@@ -1041,6 +1054,7 @@ class SubmissionViewSet(ModelViewSet):
             for sibling in all_siblings:
                 if sibling.status not in OMR_CONFLICT_STATUSES:
                     continue
+                active_scan_replaced = True
                 if sibling.status == Submission.Status.DONE:
                     supersede_submission(sibling, actor=actor)
                     reason = "superseded_by_manual_override"
@@ -1136,7 +1150,7 @@ class SubmissionViewSet(ModelViewSet):
                 status=500,
             )
 
-        if representative_scan_replaced and not decision.graded:
+        if (representative_scan_replaced or active_scan_replaced) and not decision.graded:
             return _reject_unready_replacement(submission.id, decision.readiness)
         submission.refresh_from_db(fields=["status", "enrollment_id", "updated_at"])
         if not decision.graded:
@@ -1237,21 +1251,19 @@ class SubmissionViewSet(ModelViewSet):
 
         with transaction.atomic():
             submission_scope = Submission.objects.only(
-                "id",
-                "tenant_id",
-                "target_type",
-                "target_id",
-            ).get(pk=pk)
-            if submission_scope.tenant_id != getattr(tenant, "id", None):
-                return Response({"detail": "tenant mismatch"}, status=403)
-            lock_submission_score_edit_scope_before_write(
-                submission=submission_scope
-            )
-            submission: Submission = Submission.objects.select_for_update().get(pk=pk)
-            if submission.tenant_id != getattr(tenant, "id", None):
-                return Response({"detail": "tenant mismatch"}, status=403)
-            if submission.target_type != Submission.TargetType.EXAM:
-                return Response({"detail": "시험 답안지만 채택할 수 있습니다."}, status=400)
+                "id", "tenant_id", "target_type", "target_id",
+            ).filter(pk=pk, tenant=tenant).first()
+            if submission_scope is None:
+                return Response({"detail": "답안지를 찾을 수 없습니다."}, status=404)
+            lock_submission_score_edit_scope_before_write(submission=submission_scope)
+            submission = Submission.objects.select_for_update().filter(pk=submission_scope.pk, tenant=tenant).first()
+            if submission is None:
+                return Response({"detail": "답안지를 찾을 수 없습니다."}, status=404)
+            if submission.target_type != Submission.TargetType.EXAM or submission.source != Submission.Source.OMR_SCAN:
+                return Response({"detail": "시험 OMR 답안지만 채택할 수 있습니다."}, status=400)
+            conflict = _omr_edit_conflict(submission, request)
+            if conflict is not None:
+                return conflict
             if not submission.enrollment_id:
                 return Response(
                     {"detail": "학생 식별이 완료된 답안만 채택할 수 있습니다."},
@@ -1385,7 +1397,7 @@ class SubmissionViewSet(ModelViewSet):
                     allow_done_regrade=True,
                     preserve_current_omr_grade=not representative_scan_replaced,
                 )
-                if representative_scan_replaced and not decision.graded:
+                if not decision.graded:
                     return _reject_unready_replacement(submission.id, decision.readiness)
             except Exception:
                 logger.exception(

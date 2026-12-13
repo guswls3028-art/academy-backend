@@ -89,6 +89,7 @@ class ScoreBlockSerializer(serializers.Serializer):
 
 
 class AttemptSummarySerializer(serializers.Serializer):
+    is_initial_grade = serializers.BooleanField(required=False)
     attempt_index = serializers.IntegerField()
     score = serializers.FloatField(allow_null=True)
     max_score = serializers.FloatField(allow_null=True, required=False, default=None)
