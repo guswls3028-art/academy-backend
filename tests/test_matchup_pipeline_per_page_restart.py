@@ -151,3 +151,33 @@ def test_workbook_skip_non_problem_pages_still_works():
     assert len(questions) == 15
     page_indices = {q["page_index"] for q in questions}
     assert page_indices == {1, 3, 4, 5, 6}, f"non-problem 페이지 포함됨: {page_indices}"
+
+
+def test_partial_scan_keeps_trusted_number_and_never_consumes_later_anchor():
+    pages = [
+        _make_page(0, "scan_dual", [14, None]),
+        _make_page(1, "clean_pdf_dual", [16, 17]),
+    ]
+    questions = _boxes_to_questions(pages)
+    assert [q["number"] for q in questions] == [14, 15, 16, 17]
+    assert questions[0]["meta_extra"]["number_source"] == "segment"
+    assert questions[1]["meta_extra"]["number_source"] == "counter_fallback"
+
+    pages = [
+        _make_page(0, "scan_dual", [None, None]),
+        _make_page(1, "clean_pdf_dual", [2, 3]),
+    ]
+    questions = _boxes_to_questions(pages)
+    assert [q["number"] for q in questions] == [1, 4, 2, 3]
+    assert [q["page_index"] for q in questions] == [0, 0, 1, 1]
+
+
+def test_ambiguous_partial_anchor_cannot_displace_a_complete_numbered_page():
+    pages = [
+        _make_page(0, "scan_dual", [1, None]),
+        _make_page(1, "clean_pdf_dual", [1, 2]),
+    ]
+    questions = _boxes_to_questions(pages)
+    assert [q["number"] for q in questions] == [3, 4, 1, 2]
+    assert questions[0]["meta_extra"]["segment_number_raw"] == 1
+    assert questions[2]["meta_extra"]["number_source"] == "segment"

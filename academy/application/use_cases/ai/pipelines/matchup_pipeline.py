@@ -1215,7 +1215,7 @@ def _boxes_to_questions(pages: List[Dict]) -> List[Dict]:
       2. **워크북/메인자료 (per-page-restart)**: `_detect_per_page_restart_from_pages`
          감지 시 segment number 무시하고 counter fallback. 각 box 가 unique
          number 를 얻어 DB unique(doc, number) 제약 위반 없이 모든 박스 보존.
-      3. ``numbers`` 비거나 None 섞여 있으면 (OpenCV fallback) counter fallback.
+      3. 부분 인식은 유일한 번호만 유지하고 나머지는 실제 번호를 피해서 배정.
 
     Why per-page-restart 분기:
       - 워크북은 페이지마다 anchor 1, 2, 3... 리셋 → segment number 그대로 쓰면
@@ -1245,6 +1245,19 @@ def _boxes_to_questions(pages: List[Dict]) -> List[Dict]:
             len(pages),
         )
 
+    # A fallback must never take a later question's number. Partial pages
+    # can trust a reading only if it is unambiguous across the document.
+    from collections import Counter
+
+    reserved = Counter()
+    if not is_per_page_restart:
+        for page in pages:
+            if (page.get("paper_type") or "").strip().lower() in _NON_PROBLEM_PAGE_TYPES:
+                continue
+            numbers = page.get("numbers") or []
+            if len(numbers) == len(page.get("boxes") or []):
+                reserved.update(n for n in numbers if type(n) is int and n > 0)
+
     for page in pages:
         page_idx = page["page_index"]
         img_path = page["image_path"]
@@ -1258,20 +1271,18 @@ def _boxes_to_questions(pages: List[Dict]) -> List[Dict]:
                 page_idx, page_type, len(boxes),
             )
             continue
-        # 번호가 boxes와 같은 길이이고 모두 정수면 신뢰. 그렇지 않으면 fallback.
-        # 단, per-page-restart 패턴이면 segment 번호 그대로 쓰면 cross-page 충돌 발생 →
-        # 강제 counter mode.
-        use_segment_numbers = (
-            (not is_per_page_restart)
-            and len(numbers) == len(boxes)
-            and all(isinstance(n, int) for n in numbers)
-        )
+        aligned = not is_per_page_restart and len(numbers) == len(boxes)
+        complete = aligned and all(type(n) is int and n > 0 for n in numbers)
         for i, bbox in enumerate(boxes):
+            anchor = numbers[i] if aligned else None
+            use_segment_numbers = complete or (
+                type(anchor) is int and anchor > 0 and reserved[anchor] == 1
+            )
             if use_segment_numbers:
-                num = int(numbers[i])
+                num = int(anchor)
+                q_num = max(q_num, num + 1)
             else:
-                # 카운터 fallback도 충돌 안 나도록 빈 번호로 점프
-                while q_num in seen_numbers:
+                while q_num in seen_numbers or q_num in reserved:
                     q_num += 1
                 num = q_num
                 q_num += 1

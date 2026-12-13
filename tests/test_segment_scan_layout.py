@@ -816,7 +816,7 @@ def test_fragmented_scan_merge_requires_document_pattern():
 
 
 def test_sparse_scan_unusable_number_does_not_erase_question_in_otherwise_valid_column():
-    boxes = [(0, 150, 400, 450), (400, 865, 400, 55)]
+    boxes = [(0, 150, 400, 450), (400, 690, 400, 230)]
     info = {
         "page_width": 800, "page_height": 1000, "image_size": (800, 1000),
         "sparse_problem_anchors": [
