@@ -394,7 +394,6 @@ class StudentInvoiceViewSet(
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
-        # prefetch items and payments for detail view
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
@@ -636,7 +635,8 @@ class StudentFeeInvoiceDetailView(APIView):
                 StudentInvoice.objects
                 .filter(tenant=tenant, student__in=students)
                 .exclude(status="CANCELLED")
-                .prefetch_related("items", "payments")
+                .select_related("student")
+                .prefetch_related("items")
                 .get(pk=pk)
             )
         except StudentInvoice.DoesNotExist:

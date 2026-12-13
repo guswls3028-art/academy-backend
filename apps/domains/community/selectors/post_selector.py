@@ -1,9 +1,12 @@
 from typing import Optional
 
-from django.db.models import Prefetch, QuerySet, Q, Count, Exists, OuterRef
+from django.db.models import Prefetch, QuerySet, Q, Count, Exists, F, OuterRef
+from django.db.models.functions import Coalesce
 
 from apps.domains.community.models import (
+    PostAttachment,
     PostEntity,
+    PostLike,
     PostMapping,
     PostReply,
     ScopeNode,
@@ -43,7 +46,7 @@ def _exclude_platform_support(qs: QuerySet) -> QuerySet:
     return qs.exclude(platform_support_q())
 
 
-def get_pending_post_counts(tenant) -> dict[str, int]:
+def get_pending_post_counts(tenant, *, include_staff_qna: bool = True) -> dict[str, int]:
     """Count actionable published questions/counsel without fetching a page of bodies."""
     posts = _exclude_platform_support(PostEntity.objects.filter(tenant=tenant, status="published"))
     posts = posts.filter(_EXCLUDE_DELETED_AUTHOR).filter(
@@ -51,6 +54,8 @@ def get_pending_post_counts(tenant) -> dict[str, int]:
     ).annotate(
         _has_reply=Exists(PostReply.objects.filter(post_id=OuterRef("pk"), tenant=tenant)),
     ).filter(_has_reply=False)
+    if not include_staff_qna:
+        posts = posts.exclude(author_role="staff")
     return posts.aggregate(
         qna_pending=Count("id", filter=Q(post_type="qna")),
         counsel_pending=Count("id", filter=Q(post_type="counsel") & ~Q(author_role="staff") & ~Q(category_label="teacher_internal_memo")),
@@ -127,6 +132,7 @@ def get_posts_for_node(
 def get_admin_post_list(
     tenant,
     *,
+    viewer_id: int,
     post_type: Optional[str] = None,
     lecture_id: Optional[int] = None,
     q: Optional[str] = None,
@@ -134,17 +140,16 @@ def get_admin_post_list(
     page_size: int = 20,
 ) -> tuple[QuerySet, int]:
     """관리자용 목록. 필터: post_type, lecture, q(서버 검색). 페이지네이션."""
-    qs = _base_queryset(
-        _exclude_platform_support(
-            PostEntity.objects.filter(tenant=tenant)
-        ).filter(_EXCLUDE_DELETED_AUTHOR)
-    ).order_by("-created_at").distinct()
-
+    qs = _exclude_platform_support(PostEntity.objects.filter(tenant=tenant)).filter(
+        _EXCLUDE_DELETED_AUTHOR, Q(created_by__isnull=True) | Q(created_by__tenant=tenant),
+    )
+    mappings = PostMapping.objects.filter(node__tenant=tenant, node__lecture__tenant=tenant).filter(
+        Q(node__session__isnull=True) | Q(node__session__lecture_id=F("node__lecture_id")),
+    )
     if post_type:
         qs = qs.filter(post_type=post_type)
     if lecture_id is not None:
-        node_ids = ScopeNode.objects.filter(tenant=tenant, lecture_id=lecture_id).values_list("id", flat=True)
-        qs = qs.filter(mappings__node_id__in=node_ids).distinct()
+        qs = qs.filter(Exists(mappings.filter(post_id=OuterRef("pk"), node__lecture_id=lecture_id)))
     if q:
         q = q.strip()[:100]
         if q:
@@ -153,10 +158,25 @@ def get_admin_post_list(
                 | Q(content__icontains=q)
                 | Q(author_display_name__icontains=q)
                 | Q(category_label__icontains=q)
-            ).distinct()
+            )
     total = qs.count()
     offset = (page - 1) * page_size
-    return qs[offset : offset + page_size], total
+    # Count each relation independently: joining replies and likes multiplies rows.
+    likes = PostLike.objects.filter(tenant=tenant, post_id=OuterRef("pk"))
+    replies = PostReply.objects.filter(tenant=tenant, post_id=OuterRef("pk"))
+
+    def count_by_post(related):
+        return Coalesce(related.order_by().values("post_id").annotate(n=Count("pk")).values("n"), 0)
+
+    page_qs = qs.order_by("-created_at", "-pk").select_related("created_by").annotate(
+        replies_count=count_by_post(replies),
+        like_count_anno=count_by_post(likes),
+        is_liked_anno=Exists(likes.filter(user_id=viewer_id)),
+    ).prefetch_related(
+        Prefetch("mappings", queryset=mappings.select_related("node__lecture", "node__session")),
+        Prefetch("attachments", queryset=PostAttachment.objects.filter(tenant=tenant)),
+    )
+    return page_qs[offset : offset + page_size], total
 
 
 def get_post_counts_by_node(tenant, post_type: str, *, visible_node_ids: set[int] | None = None) -> dict:

@@ -14,6 +14,7 @@ from rest_framework import serializers
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 
+from ..contracts import participant_tenant_scope
 from ..models import SessionParticipant, SessionParticipantPlanItem
 from ..serializers import (
     ClinicSessionParticipantBulkCreateResponseSerializer,
@@ -271,8 +272,7 @@ class ParticipantViewSet(
             )
         qs = (
             SessionParticipant.objects
-            .filter(tenant=tenant)
-            .filter(student__deleted_at__isnull=True)  # 삭제된 학생 제외
+            .filter(participant_tenant_scope(tenant=tenant), tenant=tenant, student__deleted_at__isnull=True)
             .select_related(
                 "tenant",
                 "student",

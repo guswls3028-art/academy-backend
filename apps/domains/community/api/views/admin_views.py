@@ -63,6 +63,7 @@ class AdminPostViewSet(viewsets.GenericViewSet):
             q=q,
             page=page,
             page_size=page_size,
+            viewer_id=request.user.pk,
         )
         serializer = self.get_serializer(qs, many=True)
         return Response({"results": serializer.data, "count": total})

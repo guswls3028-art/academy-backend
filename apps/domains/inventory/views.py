@@ -32,6 +32,7 @@ from apps.support.students.namespace_lock import (
 from .r2_path import build_r2_key, safe_filename, folder_path_string
 from academy.adapters.db.django import repositories_inventory as inv_repo
 from .services import (
+    file_metadata_length_error,
     inventory_move_lock_token,
     move_file as do_move_file,
     move_folder as do_move_folder,
@@ -911,6 +912,17 @@ class FileUploadView(View):
             folder_path=folder_path,
             file_name=safe_name,
         )
+
+        error = file_metadata_length_error(
+            r2_key=r2_key,
+            display_name=display_name or file_obj.name,
+            original_name=file_obj.name,
+            icon=icon,
+            content_type=file_obj.content_type or "application/octet-stream",
+            student_ps=student_ps,
+        )
+        if error:
+            return JsonResponse({"detail": error, "code": "inventory_metadata_too_long"}, status=400)
 
         # 매치업 승격 토글 — 실패 응답이면 R2/DB 상태가 바뀌지 않도록 업로드 전 검증.
         promote_flag = (request.POST.get("promote_to_matchup") or "").strip().lower()

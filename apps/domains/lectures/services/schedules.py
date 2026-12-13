@@ -130,6 +130,14 @@ def roster_for(session):
     ).select_related("enrollment__student").order_by("enrollment_id")
 
 
+def _copy_source_roster(source):
+    # Restoring a different session can reactivate the lecture while retaining withdrawn rows here.
+    withdrawn = Attendance.objects.filter(
+        tenant_id=source.lecture.tenant_id, session=source, status="SECESSION",
+    ).values_list("enrollment_id", flat=True)
+    return roster_for(source).filter(enrollment__status="ACTIVE").exclude(enrollment_id__in=withdrawn)
+
+
 def schedule_state(session):
     roster = list(roster_for(session))
     schedule_rows = list(session.schedules.all())
@@ -167,7 +175,7 @@ def save_schedules(*, session, data, actor_id, source_session=None):
         if source is None or source.pk == session.pk:
             raise ValidationError("같은 강의의 다른 차시를 선택해 주세요.")
         # Copy may register students: acquire lifecycle parents before the Session lock.
-        parents = list(roster_for(source).filter(enrollment__status="ACTIVE").values_list("enrollment_id", "enrollment__student_id"))
+        parents = list(_copy_source_roster(source).values_list("enrollment_id", "enrollment__student_id"))
         enrollment_ids = sorted({eid for eid, _ in parents})
         student_ids = sorted({sid for _, sid in parents})
         locked_students, locked_enrollments = lock_attendance_parent_rows(
@@ -202,7 +210,9 @@ def save_schedules(*, session, data, actor_id, source_session=None):
         if before["schedules"]:
             raise ValidationError("기존 수업일을 덮어쓰지 않도록, 수업일이 없는 차시에서만 가져올 수 있습니다.")
         removed = Attendance.objects.filter(tenant=session.lecture.tenant, session=session, status="SECESSION").values_list("enrollment_id", flat=True)
-        eligible = set(roster_for(source).filter(enrollment__status="ACTIVE").exclude(enrollment_id__in=removed).values_list("enrollment_id", flat=True))
+        eligible = set(
+            _copy_source_roster(source).exclude(enrollment_id__in=removed).values_list("enrollment_id", flat=True)
+        )
         if not eligible.issubset(locked_copy_ids):
             raise ScheduleConflict()
         existing = {r["enrollment_id"] for r in before["roster"]}

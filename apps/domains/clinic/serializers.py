@@ -363,11 +363,7 @@ class ClinicSessionParticipantSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        request = self.context.get("request")
-        if request is None or not is_effective_staff(
-            getattr(request, "user", None),
-            getattr(request, "tenant", None),
-        ):
+        if not self._is_staff_request():
             data.pop("staff_memo", None)
             data.pop("memo", None)
             data.pop("completion_history", None)
@@ -395,8 +391,8 @@ class ClinicSessionParticipantSerializer(serializers.ModelSerializer):
             )
         return cache[obj.pk]
 
-    def _self_cancel_is_staff_request(self):
-        cache_key = "_clinic_self_cancel_is_staff_request"
+    def _is_staff_request(self):
+        cache_key = "_clinic_participant_is_staff_request"
         if cache_key not in self.context:
             request = self.context.get("request")
             self.context[cache_key] = bool(
@@ -410,17 +406,19 @@ class ClinicSessionParticipantSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_can_self_cancel(self, obj):
-        if self._self_cancel_is_staff_request():
+        if self._is_staff_request():
             return False
         return self._self_cancel_policy(obj).allowed
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_self_cancel_reason(self, obj):
-        if self._self_cancel_is_staff_request():
+        if self._is_staff_request():
             return "교직원은 클리닉 명단에서 취소할 수 있습니다."
         return self._self_cancel_policy(obj).reason
 
     def get_recipient_contacts(self, obj: SessionParticipant) -> list[dict[str, str]]:
+        if not self._is_staff_request():
+            return []
         student = obj.student
         contacts = []
         if student.phone:
@@ -433,7 +431,7 @@ class ClinicSessionParticipantSerializer(serializers.ModelSerializer):
             parent_name = f"{student.name} 학부모"
             parent = getattr(student, "parent", None)
             parent_user = getattr(parent, "user", None) if parent else None
-            if parent_user:
+            if parent_user and parent.tenant_id == obj.tenant_id:
                 parent_name = (
                     parent_user.get_full_name()
                     or getattr(parent_user, "name", "")

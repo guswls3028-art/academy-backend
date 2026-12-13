@@ -1,5 +1,7 @@
 import datetime
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -47,6 +49,34 @@ class ClinicParticipantOnsiteFilterAPITest(APITestCase, ClinicAPITestMixin):
             update_fields=["checked_in_at", *updates.keys(), "updated_at"]
         )
         return participant
+
+    def test_participant_role_is_checked_once_per_page_without_leaking_staff_fields(self):
+        session = self.data["clinic_session"]
+        for _ in range(20):
+            self._attended(session, checked_in_at=self._checked_in_at(10), staff_memo="staff only")
+        with CaptureQueriesContext(connection) as captured:
+            response = self._get(f"session={session.pk}")
+        self.assertEqual(response.status_code, 200)
+        rows = response.data["results"]
+        self.assertEqual(len(rows), 20)
+        self.assertTrue(all(row["staff_memo"] == "staff only" and "recipient_contacts" in row for row in rows))
+        self.assertLessEqual(len(captured), 17)
+        self.client.force_authenticate(user=self.student.user)
+        student = self._get(f"session={session.pk}")
+        self.assertEqual(student.status_code, 200)
+        self.assertEqual(len(student.data["results"]), 20)
+        for row in student.data["results"]:
+            self.assertFalse({"staff_memo", "memo", "completion_history", "recipient_contacts"} & row.keys())
+
+    def test_participants_with_inconsistent_ownership_are_not_listed(self):
+        session = self.data["clinic_session"]
+        valid = self.make_participant(self.tenant, session, self.student, enrollment=self.enrollment)
+        self.make_participant(self.tenant, session, self.other["students"][0])
+        self.make_participant(self.tenant, self.other["clinic_session"], self.student)
+        self.make_participant(self.tenant, session, self.student, enrollment=self.other["enrollments"][0], status="attended")
+        response = self._get("")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.data["results"]], [valid.pk])
 
     def test_exact_onsite_filter_is_ordered_before_existing_pagination(self):
         early_session = self.make_clinic_session(

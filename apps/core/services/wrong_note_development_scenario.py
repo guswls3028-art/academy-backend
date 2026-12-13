@@ -234,11 +234,146 @@ def verify_manual_grades(http, tenant, enrollment, lesson):
     return exam.pk
 
 
-def verify_student_exam(tenant, password, student, exam, first_session, graded_exam_id):
+def verify_session_copy(http, tenant, enrollment):
+    from datetime import date
+    from apps.domains.attendance.models import Attendance
+    from apps.domains.enrollment.models import SessionEnrollment
+
+    lecture = enrollment.lecture
+    peer = Enrollment.objects.filter(tenant=tenant, lecture=lecture).exclude(pk=enrollment.pk).get()
+    source = Session.objects.create(lecture=lecture, order=3, title="QA source", date=date(2030, 8, 7))
+    target = Session.objects.create(lecture=lecture, order=4, title="QA target", date=date(2030, 8, 14))
+    for member in (enrollment, peer):
+        SessionEnrollment.objects.create(tenant=tenant, session=source, enrollment=member)
+        Attendance.objects.create(tenant=tenant, session=source, enrollment=member, status="UNSET")
+    source_path = f"lectures/sessions/{source.pk}/schedules/"
+    target_path = f"lectures/sessions/{target.pk}/schedules/"
+    row = {"label": "QA", "date": source.date.isoformat(), "enrollment_ids": [enrollment.pk, peer.pk]}
+    api(http, "PUT", source_path, json={"version": api(http, "GET", source_path)["version"], "schedules": [row]})
+    # A different session was restored. Preserve the original withdrawal on this active enrollment.
+    Attendance.objects.filter(tenant=tenant, session=source, enrollment=peer).update(status="SECESSION")
+    version = api(http, "GET", target_path)["version"]
+    api(http, "POST", target_path, json={"version": version, "source_session": source.pk})
+    copied = api(http, "GET", target_path)
+    require([r["enrollment_id"] for r in copied["roster"]] == [enrollment.pk]
+            and copied["schedules"][0]["enrollment_ids"] == [enrollment.pk]
+            and copied["schedules"][0]["date"] == target.date.isoformat()
+            and not Attendance.objects.filter(session=target, enrollment=peer).exists(),
+            "Schedule copy restored a withdrawn student or lost an active one")
+
+
+def verify_inventory_recovery(http):
+    root = "storage/inventory/"
+    upload = {"file": ("session.txt", b"synthetic inventory", "text/plain")}
+    invalid = api(http, "POST", root + "upload/", 400, files=upload, data={"display_name": "x" * 256})
+    require(invalid.get("code") == "inventory_metadata_too_long", "Long file label not rejected")
+
+    def new_folder(name, parent=None):
+        return api(http, "POST", root + "folders/", json={"parent_id": parent, "name": name})["id"]
+
+    source = new_folder("자료")
+    child = new_folder("하위", source)
+    target = new_folder("목적지")
+    new_folder("자료", target)
+    saved = api(http, "POST", root + "upload/", files=upload,
+                data={"display_name": "session.txt", "folder_id": child})
+    parent = None
+    for _ in range(4):
+        parent = new_folder("가" * 100, parent)
+    rejected = api(http, "POST", root + "move/", 400,
+                   json={"type": "file", "source_id": saved["id"], "target_folder_id": parent})
+    require(rejected.get("code") == "inventory_metadata_too_long", "Long file move not rejected")
+    same = [row for row in api(http, "GET", root)["files"] if row["name"] == "session.txt"]
+    require(len(same) == 1 and same[0]["id"] == saved["id"] and same[0]["folderId"] == child
+            and same[0]["r2Key"] == saved["r2Key"], "Rejected move did not preserve the original file")
+    api(http, "POST", root + "move/", json={"type": "folder", "source_id": source,
+                                           "target_folder_id": target, "on_duplicate": "rename"})
+    moved = [row for row in api(http, "GET", root)["files"] if row["id"] == saved["id"]]
+    require(len(moved) == 1 and moved[0]["folderId"] == child and "/목적지/자료_복사본/하위/" in moved[0]["r2Key"],
+            "Renamed folder lost a nested file or path")
+
+
+def verify_domain_lists(http, tenant, enrollment):
+    from datetime import date, time as clock_time
+    from django.utils import timezone
+    from apps.domains.clinic.models import Session as ClinicSession, SessionParticipant
+    from apps.domains.community.models import PostEntity
+    from apps.domains.fees.models import FeePayment, StudentInvoice
+    from apps.domains.staffs.models import ExpenseRecord, Staff
+
+    post = PostEntity.objects.create(tenant=tenant, title="QA Board", content="synthetic", post_type="board",
+                                     author_role="staff", status="published")
+    api(http, "POST", f"community/posts/{post.pk}/like/", json={})
+    posts = api(http, "GET", "community/admin/posts/", params={"q": post.title})["results"]
+    require([(row["id"], row["is_liked"], row["like_count"]) for row in posts] == [(post.pk, True, 1)],
+            "Admin post reaction missing")
+
+    day = date(2030, 8, 1)
+    session = ClinicSession.objects.create(tenant=tenant, date=day, start_time=clock_time(16),
+                                           location="QA", max_participants=3)
+    participant = SessionParticipant.objects.create(tenant=tenant, session=session, student=enrollment.student,
+                                                    enrollment=enrollment, staff_memo="QA staff only")
+    participants = f"clinic/participants/?session={session.pk}"
+    rows = api(http, "GET", participants)["results"]
+    require(len(rows) == 1 and rows[0]["id"] == participant.pk and rows[0]["staff_memo"] == "QA staff only",
+            "Teacher clinic readback differs")
+
+    summary_path = "teacher-app/notifications/summary/"
+    baseline = api(http, "GET", summary_path)
+    participant.status = "pending"
+    participant.save(update_fields=["status"])
+    PostEntity.objects.bulk_create([
+        PostEntity(tenant=tenant, post_type=kind, title="QA pending", content="QA",
+                   author_role="student", created_by=enrollment.student, status="published")
+        for kind in ("qna", "counsel")
+    ])
+    summary = api(http, "GET", summary_path)
+    require(all(summary[k] == baseline[k] + 1 for k in ("qna_pending", "counsel_pending", "clinic_pending")),
+            "Teacher pending counts differ")
+    verify_session_copy(http, tenant, enrollment)
+
+    staff = Staff.objects.create(tenant=tenant, name="QA Staff", is_active=False)
+    ExpenseRecord.objects.create(tenant=tenant, staff=staff, date=day, title="QA", amount=3000, status="PENDING")
+    payroll = "staffs/payroll-overview/?year=2030&month="
+    current = [r for r in api(http, "GET", payroll + "8")["rows"] if r["staff_id"] == staff.pk]
+    require(len(current) == 1 and current[0]["pending_expense_amount"] == 3000
+            and not any(r["staff_id"] == staff.pk for r in api(http, "GET", payroll + "9")["rows"]),
+            "Departed staff appeared in the wrong monthly roster")
+
+    invoice = StudentInvoice.objects.create(tenant=tenant, student=enrollment.student, invoice_number="QA-2030-08",
+                                            billing_year=2030, billing_month=8, total_amount=5000,
+                                            paid_amount=3000, status="PARTIAL", due_date=day)
+    paid = timezone.now()
+    payments = FeePayment.objects.bulk_create([
+        FeePayment(tenant=tenant, invoice=invoice, student=enrollment.student, amount=amount,
+                   payment_method="CASH", status=status, paid_at=paid)
+        for amount, status in ((1000, "SUCCESS"), (2000, "SUCCESS"), (1000, "CANCELLED"))
+    ])
+    path = f"fees/invoices/{invoice.pk}/"
+    expected = [payments[1].pk, payments[0].pk]
+    require([p["id"] for p in api(http, "GET", path)["payments"]] == expected, "Fee installment order differs")
+    verify_inventory_recovery(http)
+    return participants, participant.pk, path, expected
+
+
+def verify_student_lists(http, checks):
+    participants, participant_id, invoice_path, expected = checks
+    rows = api(http, "GET", participants)["results"]
+    require(len(rows) == 1 and rows[0]["id"] == participant_id and
+            not {"staff_memo", "memo", "completion_history", "recipient_contacts"}.intersection(rows[0]),
+            "Student clinic visibility differs")
+    invoice = api(http, "GET", "student/" + invoice_path)
+    require([p["id"] for p in invoice["payments"]] == expected and invoice["paid_amount"] == 3000,
+            "Student fee readback differs")
+    api(http, "GET", "community/admin/posts/", 403)
+
+
+def verify_student_exam(tenant, password, student, exam, first_session, graded_exam_id, checks):
     with requests.Session() as http:
         login(http, tenant, user_display_username(student.user), password)
         me = api(http, "GET", "core/me/")
         require(me["id"] == student.user_id and me["tenantRole"] == "student", "Unexpected student identity")
+        verify_student_lists(http, checks)
         items = api(http, "GET", "student/exams/")["items"]
         matching = [row for row in items if row["id"] == exam.pk]
         require(len(matching) == 1, "Shared exam must appear once for the enrolled student")
@@ -338,12 +473,13 @@ def run(tenant, password):
         seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant, result="success")
         require_acks(seal, completed_jobs)
         require(grading_state() == before, "Printing changed the approved keys or student grades")
+        checks = verify_domain_lists(http, tenant, enrollments[0])
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
         verify_offline_answers(http, exam, enrollments[0])
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
-    student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id)
+    student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)
     return {"exam_questions": 25, "homework_questions": 5, "approved_answers": 30, "students": 2, "pdf_members": 2,
-            "student_exam": student_exam,
+            "student_exam": student_exam, "domain_lists_verified": True,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}

@@ -173,7 +173,11 @@ class StudentInvoiceDetailSerializer(serializers.ModelSerializer):
         ]
 
     def get_payments(self, obj):
-        payments = obj.payments.filter(status="SUCCESS").order_by("-paid_at")
+        payments = (
+            obj.payments.filter(tenant_id=obj.tenant_id, student_id=obj.student_id, status="SUCCESS")
+            .select_related("student")
+            .order_by("-paid_at", "-id")
+        )
         return FeePaymentSerializer(payments, many=True).data
 
 
