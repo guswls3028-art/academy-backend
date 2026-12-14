@@ -1,23 +1,10 @@
 # PATH: apps/core/management/commands/check_dev_alerts.py
-"""
-/dev 운영 알림 룰.
-
-화이트리스트 룰을 평가해서 임계치 초과 시 Slack incoming webhook으로 전송한다.
-제품 메시징은 공용 카카오 알림톡만 사용하며 이 운영 명령은 SMS를 보내지 않는다.
-크론에서 호출: python manage.py check_dev_alerts [--dry-run] [--silent]
-
-Webhook 설정:
-  DEV_ALERTS_WEBHOOK_URL=https://hooks.slack.com/services/...
-  DEV_ALERTS_WEBHOOK_REQUIRED=true인 경우 URL이 비어 있으면 실패 종료한다.
-  선택 수신처가 비어 있으면 평가 결과와 미설정 상태만 기록한다.
-"""
+"""/dev 운영 규칙을 평가하고 외부 전송 없이 감사 로그에 집계한다."""
 from __future__ import annotations
 
 import json
 import hashlib
 import logging
-import urllib.error
-import urllib.request
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -33,17 +20,9 @@ USER_INCIDENT_ACTIONS = (
     "user_incident.frontend_exception",
     "user_incident.backend_5xx",
 )
-LEGACY_SMS_DELIVERY_ACTION = "alerts.user_incident_sms"
-SLACK_DELIVERY_ACTION = "alerts.user_incident_slack"
 CRON_AUDIT_ACTION = "cron.check_dev_alerts"
 INCIDENT_RETENTION_DAYS = 2
 WORK_RECORD_DATE_ALERT_WINDOW_DAYS = 35
-WORK_RECORD_DATE_SLACK_DELIVERY_ACTION = "alerts.work_record_date_slack"
-MANDATORY_DELIVERY_RULE_KEYS = {
-    "user_incidents",
-    "work_record_date_anomalies",
-}
-SLACK_RULE_ROW_LIMIT = 5
 
 
 class Rule:
@@ -336,50 +315,14 @@ def _incident_fingerprint(*parts: object) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _delivered_incident_fingerprints() -> set[str]:
-    from apps.core.models import OpsAuditLog
-
-    since = timezone.now() - timedelta(days=INCIDENT_RETENTION_DAYS)
-    delivered: set[str] = set()
-    payloads = OpsAuditLog.objects.filter(
-        action__in=(LEGACY_SMS_DELIVERY_ACTION, SLACK_DELIVERY_ACTION),
-        created_at__gte=since,
-    ).values_list("action", "result", "payload")
-    for action, result, payload in payloads:
-        attempt_state = str((payload or {}).get("attempt_state") or "")
-        fingerprints = (payload or {}).get("fingerprints") or []
-        if action == SLACK_DELIVERY_ACTION:
-            if result != "success":
-                continue
-            if "displayed_group_count" not in (payload or {}):
-                # Older receipts stored every pending group, but Slack showed only five.
-                fingerprints = fingerprints[:5]
-        elif result != "success" and attempt_state not in {
-            "",
-            "created",
-            "registered",
-            "ambiguous",
-        }:
-            continue
-        for fingerprint in fingerprints:
-            if isinstance(fingerprint, str):
-                delivered.add(fingerprint)
-    return delivered
-
-
-def _incident_scan_since():
-    """늦게 확정 실패한 attempt도 재평가하도록 보존 범위 전체를 읽는다."""
-    return timezone.now() - timedelta(days=INCIDENT_RETENTION_DAYS)
-
-
 def rule_user_incidents(window_minutes: int | None = None):
-    """최근 사용자 오류와 명시적 버그 제보를 PII 없이 묶고, 발송 완료 건은 제외한다."""
+    """최근 사용자 오류와 명시적 버그 제보를 PII 없이 묶는다."""
     from apps.core.models import OpsAuditLog
 
     since = (
         timezone.now() - timedelta(minutes=window_minutes)
         if window_minutes is not None
-        else _incident_scan_since()
+        else timezone.now() - timedelta(days=INCIDENT_RETENTION_DAYS)
     )
     grouped: dict[str, dict] = {}
 
@@ -417,7 +360,6 @@ def rule_user_incidents(window_minutes: int | None = None):
         row = grouped.setdefault(
             fingerprint,
             {
-                "fingerprint": fingerprint,
                 "source": source,
                 "tenant_id": log.target_tenant_id,
                 "tenant": tenant,
@@ -451,7 +393,6 @@ def rule_user_incidents(window_minutes: int | None = None):
             continue
         fingerprint = _incident_fingerprint("bug_post", post.id)
         grouped[fingerprint] = {
-            "fingerprint": fingerprint,
             "source": "bug_post",
             "tenant_id": post.tenant_id,
             "tenant": post.tenant.code if post.tenant else "public",
@@ -461,23 +402,13 @@ def rule_user_incidents(window_minutes: int | None = None):
             "at": post.created_at.isoformat(timespec="seconds"),
         }
 
-    delivered = _delivered_incident_fingerprints()
-    rows = [
-        row
-        for fingerprint, row in grouped.items()
-        if fingerprint not in delivered
-    ]
-    rows.sort(key=lambda row: row["at"])
+    rows = sorted(grouped.values(), key=lambda row: row["at"])
     if not rows:
         return None
     total = sum(int(row["count"]) for row in rows)
     return {
         "title": f"사용자 오류/문제 신고 - {total}건",
-        "rows": [
-            {key: value for key, value in row.items() if key != "fingerprint"}
-            for row in rows
-        ],
-        "fingerprints": [row["fingerprint"] for row in rows],
+        "rows": rows,
         "total": total,
     }
 
@@ -611,7 +542,6 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
         action="messaging.queue_ack_failed", result="failed", created_at__gte=since,
     ).aggregate(jobs=Count("payload__job", distinct=True))["jobs"]
     if failed_ack_jobs >= 2:
-        # The existing Slack report displays the first few rows.
         rows.insert(0, {"state": "messaging_queue_ack_failed", "count": failed_ack_jobs,
                         "window_minutes": window_minutes})
 
@@ -654,25 +584,15 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
         "title": f"📨 알림톡 발송 상태 확인 필요 — {len(rows)}건",
         "rows": rows,
         "total": sum(int(row.get("count", 1)) for row in rows),
-        "requires_delivery": failed_ack_jobs >= 2 or failed_class_dates >= 2,
+        "repeated_failures": {
+            key: count
+            for key, count in (
+                ("messaging_queue_ack_failed", failed_ack_jobs),
+                ("class_attendance_admission_failed", failed_class_dates),
+            )
+            if count >= 2
+        },
     }
-
-
-def _delivered_work_record_date_fingerprints(*, window_days: int) -> set[str]:
-    from apps.core.models import OpsAuditLog
-
-    since = timezone.now() - timedelta(days=window_days)
-    delivered: set[str] = set()
-    payloads = OpsAuditLog.objects.filter(
-        action=WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-        result="success",
-        created_at__gte=since,
-    ).values_list("payload", flat=True)
-    for payload in payloads:
-        for fingerprint in (payload or {}).get("fingerprints", []):
-            if isinstance(fingerprint, str):
-                delivered.add(fingerprint)
-    return delivered
 
 
 def rule_work_record_date_anomalies(
@@ -685,7 +605,7 @@ def rule_work_record_date_anomalies(
     from apps.domains.staffs.models import WorkRecord
 
     since = timezone.now() - timedelta(days=window_days)
-    groups: dict[tuple[int, date], dict[int, tuple[int, dict]]] = {}
+    groups: dict[tuple[int, date], dict[int, dict]] = {}
     audits = (
         OpsAuditLog.objects.filter(
             action__in=(
@@ -696,7 +616,7 @@ def rule_work_record_date_anomalies(
             created_at__gte=since,
         )
         .order_by("created_at", "id")
-        .values("id", "action", "target_tenant_id", "payload")
+        .values("action", "target_tenant_id", "payload")
     )
     for audit in audits.iterator(chunk_size=500):
         payload = audit["payload"] or {}
@@ -753,11 +673,9 @@ def rule_work_record_date_anomalies(
         groups.setdefault(
             (int(audit["target_tenant_id"]), selected_date),
             {},
-        )[record_id] = (audit["id"], evidence)
+        )[record_id] = evidence
 
-    delivered = _delivered_work_record_date_fingerprints(window_days=window_days)
     rows: list[dict] = []
-    fingerprints: list[str] = []
     for (tenant_id, selected_date), candidate_evidence in sorted(groups.items()):
         current_records = list(
             WorkRecord.objects.filter(
@@ -772,18 +690,7 @@ def rule_work_record_date_anomalies(
         if distinct_staff < distinct_staff_threshold:
             continue
         record_ids = [row["id"] for row in current_records]
-        evidence = [candidate_evidence[record_id][1] for record_id in record_ids]
-        fingerprint = _incident_fingerprint(
-            "work_record_date_anomalies",
-            tenant_id,
-            selected_date,
-            [
-                (row["id"], row["staff_id"], candidate_evidence[row["id"]][0])
-                for row in current_records
-            ],
-        )
-        if fingerprint in delivered:
-            continue
+        evidence = [candidate_evidence[record_id] for record_id in record_ids]
         rows.append(
             {
                 "tenant_id": tenant_id,
@@ -794,14 +701,12 @@ def rule_work_record_date_anomalies(
                 "evidence": evidence,
             }
         )
-        fingerprints.append(fingerprint)
 
     if not rows:
         return None
     return {
         "title": "🚨 근무기록 날짜 검토 필요 — 월초 날짜 집중",
         "rows": rows,
-        "fingerprints": fingerprints,
         "total": sum(row["record_count"] for row in rows),
     }
 
@@ -848,92 +753,6 @@ RULES: list[Rule] = [
 ]
 
 
-# ── Slack 전송 ──
-
-def _post_slack(webhook_url: str, payload: dict) -> bool:
-    try:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            webhook_url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return 200 <= resp.status < 300
-    except Exception as exc:
-        # Webhook URLs and provider responses can contain credentials or PII.
-        logger.warning("Slack webhook failed (%s)", type(exc).__name__)
-        return False
-
-
-def _build_slack_blocks(triggered: list[tuple[Rule, dict]]) -> dict:
-    blocks: list[dict] = [
-        {
-            "type": "header",
-            "text": {"type": "plain_text", "text": "🚨 Academy Dev Alerts"},
-        },
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"_{timezone.now().isoformat(timespec='seconds')}_"}],
-        },
-        {"type": "divider"},
-    ]
-    for rule, data in triggered:
-        title = data.get("title") or rule.label
-        rows: list[dict] = data.get("rows") or []
-        sample = rows[:SLACK_RULE_ROW_LIMIT]
-        body_lines = []
-        for r in sample:
-            body_lines.append("• " + " · ".join(f"{k}={v}" for k, v in r.items() if v is not None and v != ""))
-        if len(rows) > len(sample):
-            body_lines.append(f"… (+{len(rows) - len(sample)} more)")
-        blocks.append({
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": f"*{title}*\n" + "\n".join(body_lines or ["—"])},
-        })
-    return {"blocks": blocks, "text": "Academy Dev Alerts"}
-
-
-def _record_user_incident_slack_delivery(data: dict) -> None:
-    """Slack에 표시된 사용자 오류만 완료 처리한다."""
-    from apps.core.models import OpsAuditLog
-
-    fingerprints = data["fingerprints"][:SLACK_RULE_ROW_LIMIT]
-    event_count = sum(row["count"] for row in data["rows"][:SLACK_RULE_ROW_LIMIT])
-    OpsAuditLog.objects.create(
-        action=SLACK_DELIVERY_ACTION,
-        summary=f"User incident Slack delivery ({event_count} events)",
-        payload={
-            "fingerprints": fingerprints,
-            "displayed_group_count": len(fingerprints),
-            "event_count": event_count,
-        },
-        result="success",
-    )
-
-
-def _record_work_record_date_slack_delivery(data: dict) -> None:
-    """Persist accepted Slack fingerprints; dry-runs never consume them."""
-    from apps.core.models import OpsAuditLog
-
-    displayed_fingerprints = list(data.get("fingerprints") or [])[
-        :SLACK_RULE_ROW_LIMIT
-    ]
-    OpsAuditLog.objects.create(
-        action=WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-        summary=(
-            "Work record date Slack delivery "
-            f"({len(displayed_fingerprints)} displayed groups)"
-        ),
-        payload={
-            "fingerprints": displayed_fingerprints,
-            "displayed_group_count": len(displayed_fingerprints),
-        },
-        result="success",
-    )
-
-
 def _record_cron_invocation(
     opts: dict,
     *,
@@ -951,9 +770,14 @@ def _record_cron_invocation(
             "dry_run": bool(opts.get("dry_run")),
         }
         payload.update(details or {})
+        summary = "운영 점검 실패"
+        if result == "success":
+            counts = payload["rule_counts"]
+            findings = [f"{rule.label} {counts[rule.key]}건" for rule in RULES if rule.key in counts]
+            summary = "운영 점검 완료 · " + (" · ".join(findings) or "발견 사항 없음")
         OpsAuditLog.objects.create(
             action=CRON_AUDIT_ACTION,
-            summary=f"check_dev_alerts {result}",
+            summary=summary[:255],
             payload=payload,
             result=result,
             error=error[:255],
@@ -967,13 +791,13 @@ def _record_cron_invocation(
 # ── Command ──
 
 class Command(BaseCommand):
-    help = "/dev 운영 알림 룰 평가 + Slack webhook 전송"
+    help = "운영 상태를 점검하고 결과를 감사 로그에 기록합니다."
 
     def add_arguments(self, parser):
         parser.add_argument(
             "--dry-run",
             action="store_true",
-            help="평가 결과만 출력 (Slack 전송 X).",
+            help="점검 실행을 모의 실행으로 표시합니다. 검사 결과는 감사 로그에 남습니다.",
         )
         parser.add_argument(
             "--silent",
@@ -1000,7 +824,6 @@ class Command(BaseCommand):
         _record_cron_invocation(opts, result="success", details=details)
 
     def _handle(self, *args, **opts):
-        dry_run = opts["dry_run"]
         silent = opts["silent"]
         only = set(opts["rule"] or [])
         if only - {rule.key for rule in RULES}:
@@ -1028,59 +851,6 @@ class Command(BaseCommand):
             for row in (data.get("rows") or [])[:10]:
                 self.stdout.write("  " + json.dumps(row, ensure_ascii=False))
 
-        mandatory_delivery_rules = sorted(
-            rule.key
-            for rule, data in triggered
-            if rule.key in MANDATORY_DELIVERY_RULE_KEYS or data.get("requires_delivery")
-        )
-        if dry_run:
-            delivery_status = "dry_run"
-            self.stdout.write(self.style.NOTICE("\n--dry-run: Slack 전송 생략."))
-            if mandatory_delivery_rules:
-                failures.append(
-                    "Actionable alerts were not delivered (--dry-run): "
-                    + ", ".join(mandatory_delivery_rules)
-                )
-        else:
-            webhook_url = (getattr(settings, "DEV_ALERTS_WEBHOOK_URL", "") or "").strip()
-            webhook_required = bool(
-                getattr(settings, "DEV_ALERTS_WEBHOOK_REQUIRED", False)
-            )
-            if not webhook_url:
-                delivery_status = "not_configured"
-                if webhook_required or mandatory_delivery_rules:
-                    failures.append(
-                        "DEV_ALERTS_WEBHOOK_URL is not configured"
-                        + (
-                            " for actionable alerts: "
-                            + ", ".join(mandatory_delivery_rules)
-                            if mandatory_delivery_rules
-                            else ""
-                        )
-                    )
-                else:
-                    self.stdout.write(self.style.NOTICE(
-                        "\nDEV_ALERTS_WEBHOOK_URL is not configured; "
-                        "evaluation completed without outbound delivery."
-                    ))
-            elif triggered:
-                payload = _build_slack_blocks(triggered)
-                if not _post_slack(webhook_url, payload):
-                    delivery_status = "failed"
-                    failures.append("Slack delivery failed")
-                else:
-                    delivery_status = "delivered"
-                    for rule, data in triggered:
-                        if rule.key == "user_incidents":
-                            _record_user_incident_slack_delivery(data)
-                        elif rule.key == "work_record_date_anomalies":
-                            _record_work_record_date_slack_delivery(data)
-                    self.stdout.write(self.style.SUCCESS(
-                        f"\nSlack 전송 OK ({len(triggered)} rule(s))."
-                    ))
-            else:
-                delivery_status = "not_needed"
-
         if failures:
             raise CommandError("; ".join(failures))
         if not triggered and not silent:
@@ -1090,6 +860,16 @@ class Command(BaseCommand):
                 )
             )
         return {
-            "delivery_status": delivery_status,
+            "delivery_status": "not_attempted",
             "triggered_rule_count": len(triggered),
+            "rule_counts": {
+                rule.key: data.get("total", len(data.get("rows") or []))
+                for rule, data in triggered
+            },
+            "repeated_failures": {
+                key: count
+                for rule, data in triggered
+                if rule.key == "messaging_delivery_health"
+                for key, count in data.get("repeated_failures", {}).items()
+            },
         }

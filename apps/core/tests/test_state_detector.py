@@ -3,9 +3,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import timedelta
 from io import StringIO
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from threading import Thread
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -14,11 +12,17 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import TransactionTestCase
 from django.utils import timezone
 
 from apps.core.models import OpsAuditLog, Tenant
-from apps.core.services.state_detector import _exclusive_monitor, _lock_key, run_state_detector
+from apps.core.services.state_detector import (
+    CHECK_ACTION,
+    TRANSITION_ACTION,
+    _exclusive_monitor,
+    _lock_key,
+    run_state_detector,
+)
 from apps.support.progress.state_detector_dependencies import (
     InspectionFailure,
     _read_snapshot,
@@ -96,15 +100,17 @@ class StateDetectorTests(TransactionTestCase):
     def scan(self, **kwargs):
         return inspect_session_exam_state(tenant_id=self.tenant.id, now=self.now, **kwargs)
 
-    def run_monitor(self):
+    def monitor_lock(self):
         # PostgreSQL exercises the real advisory lock. SQLite only exercises the
         # portable observation/receipt logic; production execution requires PG.
-        lock = (
+        return (
             patch("apps.core.services.state_detector._exclusive_monitor", return_value=nullcontext())
             if connection.vendor != "postgresql"
             else nullcontext()
         )
-        with lock, patch("apps.core.services.state_detector.timezone.now", return_value=self.now):
+
+    def run_monitor(self):
+        with self.monitor_lock(), patch("apps.core.services.state_detector.timezone.now", return_value=self.now):
             return run_state_detector(tenant_id=self.tenant.id)
 
     def make_contradiction(self):
@@ -221,67 +227,72 @@ class StateDetectorTests(TransactionTestCase):
                 inspect_session_exam_state(tenant_id=tenant_id, now=self.now)["inspection_status"], "failed"
             )
 
-    def test_dry_run_without_receiver_has_no_receipts_or_external_calls(self):
+    def test_dry_run_has_no_receipts_or_external_calls(self):
         self.make_contradiction()
-        with (
-            override_settings(DEV_ALERTS_WEBHOOK_URL=""),
-            patch("apps.core.services.state_detector._deliver") as deliver,
-        ):
-            out = StringIO()
+        out = StringIO()
+        with patch("urllib.request.urlopen") as request:
             call_command("check_state_integrity", tenant=self.tenant.id, dry_run=True, stdout=out)
-        self.assertEqual(json.loads(out.getvalue())["state"], "contradiction")
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["state"], "contradiction")
+        self.assertEqual(report["audit_status"], "not_attempted")
         self.assertEqual(OpsAuditLog.objects.count(), 0)
-        deliver.assert_not_called()
+        request.assert_not_called()
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://receiver.invalid")
     def test_repeated_detection_recovery_and_reappearance_have_durable_transitions(self):
+        self.assertEqual(self.run_monitor()["audit_status"], "not_required")
+        self.assertEqual(OpsAuditLog.objects.count(), 0)
         self.make_contradiction()
-        with patch("apps.core.services.state_detector._deliver", return_value="delivered") as deliver:
+        with patch("urllib.request.urlopen") as request:
             first = self.run_monitor()
             duplicate = self.run_monitor()
-            self.assertEqual(first["delivery_status"], "delivered")
-            self.assertEqual(duplicate["delivery_status"], "suppressed")
-            self.assertEqual(deliver.call_count, 1)
+            self.assertEqual(first["audit_status"], "recorded", first)
+            self.assertEqual(first["delivery_status"], "not_attempted")
+            self.assertEqual(duplicate["audit_status"], "suppressed")
+            self.assertEqual(duplicate["event_id"], first["event_id"])
             self.SessionProgress.objects.filter(pk=self.progress.pk).update(exam_passed=False)
             recovered = self.run_monitor()
             self.assertEqual(recovered["event"], "recovered")
-            self.assertEqual(self.run_monitor()["delivery_status"], "suppressed")
+            self.assertEqual(self.run_monitor()["audit_status"], "suppressed")
             self.make_contradiction()
-            self.assertEqual(self.run_monitor()["event"], "opened")
-            self.assertEqual(deliver.call_count, 3)
+            reopened = self.run_monitor()
+            self.assertEqual(reopened["event"], "opened")
+            self.assertNotEqual(reopened["event_id"], first["event_id"])
+            request.assert_not_called()
+        rows = list(OpsAuditLog.objects.filter(action=TRANSITION_ACTION, target_tenant=self.tenant).order_by("id"))
+        self.assertEqual([row.payload["event"] for row in rows], ["opened", "recovered", "opened"])
+        self.assertTrue(all(row.result == "success" for row in rows))
+        self.assertNotIn(self.student.name, json.dumps([row.payload for row in rows]))
+        self.assertNotIn("finding_subjects", first)
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://receiver.invalid")
-    def test_delivery_failure_is_separate_and_retries_same_event(self):
+    def test_another_finding_records_one_change(self):
         self.make_contradiction()
-        with patch("apps.core.services.state_detector._deliver", side_effect=["failed", "delivered"]) as deliver:
-            failed = self.run_monitor()
-            retry = self.run_monitor()
-        self.assertEqual(failed["state"], "contradiction")
-        self.assertEqual(failed["delivery_status"], "failed")
-        self.assertEqual(retry["delivery_status"], "delivered")
-        self.assertEqual(failed["event_id"], retry["event_id"])
-        self.assertEqual(deliver.call_count, 2)
-        self.assertTrue(OpsAuditLog.objects.filter(payload__delivery_status="failed").exists())
+        opened = self.run_monitor()
+        session = self.Session.objects.create(lecture=self.lecture, order=2, title="Synthetic")
+        self.exam.sessions.add(session)
+        self.SessionProgress.objects.create(
+            enrollment=self.enrollment, session=session, exam_passed=True, calculated_at=self.old
+        )
+        self.age_sources()
+        changed = self.run_monitor()
+        self.assertEqual(changed["finding_count"], 2)
+        self.assertEqual(changed["event"], "changed")
+        self.assertNotEqual(opened["event_id"], changed["event_id"])
+        self.assertEqual(self.run_monitor()["audit_status"], "suppressed")
+        self.assertEqual(OpsAuditLog.objects.filter(action=TRANSITION_ACTION).count(), 2)
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://receiver.invalid")
-    def test_incomplete_scan_or_disappearing_subject_never_sends_false_recovery(self):
+    def test_incomplete_scan_or_disappearing_subject_never_records_false_recovery(self):
         self.make_contradiction()
-        with patch("apps.core.services.state_detector._deliver", return_value="delivered") as deliver:
-            self.run_monitor()
-            self.policy.delete()
-            self.assertEqual(self.run_monitor()["inspection_status"], "failed")
-            self.progress.delete()
-            report = self.run_monitor()
-            self.assertIn("previous_subject_missing", report["errors"])
-            self.assertEqual(deliver.call_count, 1)
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="")
-    def test_missing_receiver_fails_but_preserves_observed_state(self):
-        self.make_contradiction()
-        result = self.run_monitor()
-        self.assertEqual(result["state"], "contradiction")
-        self.assertEqual(result["delivery_status"], "failed")
-        self.assertIn("receiver_missing", result["errors"])
+        self.run_monitor()
+        self.Result.objects.filter(pk=self.result.pk).update(updated_at=self.now)
+        self.assertEqual(self.run_monitor()["inspection_status"], "deferred")
+        self.policy.delete()
+        self.assertEqual(self.run_monitor()["inspection_status"], "failed")
+        self.progress.delete()
+        report = self.run_monitor()
+        self.assertIn("previous_subject_missing", report["errors"])
+        self.assertEqual(OpsAuditLog.objects.filter(action=TRANSITION_ACTION).count(), 1)
+        self.assertEqual(OpsAuditLog.objects.filter(action=CHECK_ACTION, result="failed").count(), 2)
+        self.assertEqual(OpsAuditLog.objects.filter(action=CHECK_ACTION, result="success").count(), 1)
 
     def test_command_requires_explicit_tenant(self):
         with self.assertRaises(CommandError):
@@ -419,69 +430,86 @@ class StateDetectorTests(TransactionTestCase):
         self.progress.refresh_from_db()
         self.assertFalse(self.progress.exam_passed)
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://receiver.invalid")
-    def test_unknown_delivery_is_not_blindly_retried_or_called_recovered(self):
+    def test_historical_receipts_preserve_observations_without_blocking_current_transitions(self):
+        for status in ("pending", "unknown", "failed", "delivered"):
+            with self.subTest(status=status):
+                self.make_contradiction()
+                scan = self.scan()
+                payload = {
+                    "rule": scan["rule"],
+                    "state": scan["state"],
+                    "fingerprint": scan["fingerprint"],
+                    "finding_subjects": scan["_finding_subjects"],
+                    "event": "opened",
+                    "event_id": "legacy-" + status,
+                    "delivery_status": status,
+                }
+                historical = OpsAuditLog.objects.create(
+                    action=TRANSITION_ACTION, target_tenant=self.tenant, payload=payload,
+                    result="failed" if status in {"unknown", "failed"} else "success",
+                )
+                same = self.run_monitor()
+                self.assertEqual(same["event_id"], payload["event_id"])
+                self.assertEqual(same["audit_status"], "suppressed")
+                self.SessionProgress.objects.filter(pk=self.progress.pk).update(exam_passed=False)
+                recovered = self.run_monitor()
+                self.assertEqual(recovered["event"], "recovered")
+                self.assertEqual(recovered["audit_status"], "recorded")
+                historical.refresh_from_db()
+                self.assertEqual(historical.payload, payload)
+        self.assertEqual(OpsAuditLog.objects.count(), 8)
+
+    def test_old_failed_check_and_other_tenant_transition_do_not_block_opening(self):
         self.make_contradiction()
-        with patch("apps.core.services.state_detector._deliver", return_value="unknown") as deliver:
-            self.assertEqual(self.run_monitor()["delivery_status"], "unknown")
-            self.SessionProgress.objects.filter(pk=self.progress.pk).update(exam_passed=False)
-            self.assertIn("delivery_reconciliation_required", self.run_monitor()["errors"])
-            deliver.assert_called_once()
+        scan = self.scan()
+        previous = OpsAuditLog.objects.create(
+            action=CHECK_ACTION,
+            target_tenant=self.tenant,
+            result="failed",
+            payload={"rule": scan["rule"], "delivery_status": "failed", "errors": ["receiver_missing"]},
+        )
+        OpsAuditLog.objects.create(
+            action=TRANSITION_ACTION, target_tenant=self.other,
+            payload={"rule": scan["rule"], "state": "contradiction", "finding_subjects": ["unrelated"]},
+        )
+        report = self.run_monitor()
+        self.assertEqual(report["event"], "opened")
+        self.assertEqual(report["errors"], [])
+        previous.refresh_from_db()
+        self.assertEqual(previous.result, "failed")
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://receiver.invalid")
-    def test_failure_to_record_acknowledgment_preserves_pending_and_blocks_resend(self):
-        from apps.core.services.state_detector import _receipt
-
+    def test_audit_failure_exits_with_sanitized_error_and_retry_records_once(self):
         self.make_contradiction()
-        calls = []
-
-        def fail_second_receipt(*args, **kwargs):
-            calls.append(1)
-            if len(calls) == 2:
-                raise RuntimeError("Do not emit private failure text")
-            return _receipt(*args, **kwargs)
-
+        out = StringIO()
         with (
-            patch("apps.core.services.state_detector._receipt", side_effect=fail_second_receipt),
-            patch("apps.core.services.state_detector._deliver", return_value="delivered") as deliver,
+            self.monitor_lock(),
+            patch.object(OpsAuditLog.objects, "create", side_effect=RuntimeError("private detail")),
+            self.assertRaises(CommandError),
         ):
-            report = self.run_monitor()
-            self.assertEqual(report["delivery_status"], "unknown")
-            self.assertNotIn("private", json.dumps(report))
-            self.assertIn("delivery_reconciliation_required", self.run_monitor()["errors"])
-            deliver.assert_called_once()
+            call_command("check_state_integrity", tenant=self.tenant.id, stdout=out)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["state"], "contradiction")
+        self.assertEqual(report["audit_status"], "failed")
+        self.assertNotIn("event_id", report)
+        self.assertNotIn("private", out.getvalue())
+        self.assertEqual(OpsAuditLog.objects.count(), 0)
+        self.assertEqual(self.run_monitor()["event"], "opened")
+        self.assertEqual(self.run_monitor()["audit_status"], "suppressed")
+        self.assertEqual(OpsAuditLog.objects.count(), 1)
 
-    def test_real_loopback_503_then_200_keeps_failure_and_suppresses_duplicate(self):
-        received = []
-
-        class Receiver(BaseHTTPRequestHandler):
-            def do_POST(self):
-                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                self.send_response(503 if len(received) == 1 else 200)
-                self.end_headers()
-
-            def log_message(self, *args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
-        worker = Thread(target=server.serve_forever, daemon=True)
-        worker.start()
+    def test_retry_after_lost_insert_acknowledgment_reuses_durable_event(self):
         self.make_contradiction()
-        try:
-            with override_settings(DEV_ALERTS_WEBHOOK_URL=f"http://127.0.0.1:{server.server_port}"):
-                failed = self.run_monitor()
-                delivered = self.run_monitor()
-                self.assertEqual(failed["delivery_status"], "failed")
-                self.assertEqual(delivered["delivery_status"], "delivered")
-                self.assertEqual(failed["event_id"], delivered["event_id"])
-                self.assertEqual(self.run_monitor()["delivery_status"], "suppressed")
-        finally:
-            server.shutdown()
-            server.server_close()
-            worker.join(timeout=5)
-        self.assertEqual(len(received), 2)
-        self.assertNotIn(self.student.name, json.dumps(received))
-        self.assertTrue(OpsAuditLog.objects.filter(payload__delivery_status="failed").exists())
+        create = OpsAuditLog.objects.create
+
+        def insert_then_raise(**kwargs):
+            create(**kwargs)
+            raise RuntimeError("lost acknowledgment")
+
+        with patch.object(OpsAuditLog.objects, "create", side_effect=insert_then_raise):
+            self.assertEqual(self.run_monitor()["audit_status"], "failed")
+        retried = self.run_monitor()
+        self.assertEqual(retried["audit_status"], "suppressed")
+        self.assertEqual(retried["event_id"], OpsAuditLog.objects.get().payload["event_id"])
 
     @skipUnless(connection.vendor == "postgresql", "PostgreSQL transaction contract")
     def test_postgresql_snapshot_is_read_only_and_rejects_nested_transactions(self):
@@ -504,10 +532,8 @@ class StateDetectorTests(TransactionTestCase):
             with other_connection.cursor() as cursor:
                 cursor.execute("SELECT pg_try_advisory_lock(%s)", [_lock_key(self.tenant.id)])
                 self.assertTrue(cursor.fetchone()[0])
-                with patch("apps.core.services.state_detector._deliver") as deliver:
-                    self.assertIn("monitor_busy", run_state_detector(tenant_id=self.tenant.id)["errors"])
-                    deliver.assert_not_called()
-                    self.assertEqual(OpsAuditLog.objects.count(), 0)
+                self.assertIn("monitor_busy", run_state_detector(tenant_id=self.tenant.id)["errors"])
+                self.assertEqual(OpsAuditLog.objects.count(), 0)
                 cursor.execute("SELECT pg_advisory_unlock(%s)", [_lock_key(self.tenant.id)])
         finally:
             other_connection.close()

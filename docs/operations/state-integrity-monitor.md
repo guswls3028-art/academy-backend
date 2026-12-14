@@ -12,11 +12,10 @@ python manage.py check_state_integrity --tenant 123 --dry-run
 python manage.py check_state_integrity --tenant 123 --limit 1000
 ```
 
-첫 명령은 관측만 하고 DB INSERT와 외부 전달을 하지 않는다. 두 번째 명령은
-운영 감사 영수증만 저장하고, 필요한 상태 전이를 기존 운영 Slack webhook
-`DEV_ALERTS_WEBHOOK_URL`로 전달한다. 제품 알림톡/SMS, outbox, SQS를 사용하지
-않는다. 설정 값이나 실제 수신처를 출력하지 않는다. receiver가 없어도 dry-run과
-격리 테스트 DB의 loopback 전달 검증은 가능하지만 운영 알림 활성화 증거는 아니다.
+첫 명령은 검사 결과만 출력하며 DB에 쓰지 않는다. 두 번째 명령은 내부 감사
+로그에 상태 전이와 불완전한 검사를 기록한다. 운영자가 Slack 오류 알림을
+사용하지 않기로 해 외부 전송과 수신처 설정을 제거했다. 운영자는 명령의 JSON과
+감사 로그에서 결과를 확인한다. 제품 알림톡, SMS/LMS, outbox, SQS를 사용하지 않는다.
 
 ## 첫 규칙: `session_exam_projection_v1`
 
@@ -62,7 +61,7 @@ v1은 projection/차시/정책/시험/attempt/Result/제출/해소/강의별 정
 
 정책 누락, 알 수 없는 상태/정책, 불완전 tenant 관계, 잘못 연결된 대표 attempt,
 계산 시각 누락, 쿼리 오류와 한도 초과는 검사 실패다. 실패/유예 검사를 `healthy`로
-표시하거나 복구 알림을 보내지 않는다. 이미 확인한 모순은 검사 실패와 별개로 보존한다.
+표시하거나 복구로 기록하지 않는다. 이미 확인한 모순은 검사 실패와 별개로 보존한다.
 
 `--limit`은 **페이지당 projection 수**이며 기본 200, 최대 1000이다. 이전 전체
 중단 한도와 달리 작은 값을 주어도 샘플 검사로 끝내지 않는다. 한 tenant의 기존
@@ -92,58 +91,56 @@ PostgreSQL snapshot은 전체 페이지를 감싸는 REPEATABLE READ / READ ONLY
 줄이고 정책·명시/legacy 대상·대표/미응시·MAX/AVG/LATEST 계산은 복제하지 않는다.
 기존 제품 호출은 인자 없이 같은 ORM 계산 경로를 유지한다. batch/direct 결과의
 응시여부·집계점수·합격·전체 metadata 동등성을 테스트한다.
-SQLite는 휴대 가능한 테스트/dry-run만 지원하며, 영수증·전달 실행은 PostgreSQL
-autocommit이 필수다. 제품 row lock은 잡지 않는다.
+SQLite는 테스트와 `--dry-run`만 지원한다. 감사 기록에는 PostgreSQL autocommit이
+필요하며 제품 행은 잠그지 않는다.
 
-## 관측과 전달을 분리한 영수증
+## 상태 전이와 감사 기록
 
-`apps/core/services/state_detector.py`가 `OpsAuditLog`의
-`monitor.state_integrity.transition`과 `monitor.state_integrity.check`를 소유한다.
-tenant/rule별 session advisory lock이 검사와 영수증 commit 및 전달을 직렬화한다.
-기존 감사 영수증을 수정하거나 삭제하지 않는다.
+`apps/core/services/state_detector.py`는 tenant와 규칙별 PostgreSQL session
+advisory lock으로 검사, 직전 상태 비교, 감사 로그 저장을 직렬화한다.
+`OpsAuditLog`의 `monitor.state_integrity.transition`에는 상태가 바뀔 때마다
+한 건을 저장한다. `monitor.state_integrity.check`에는 검사 실패나 유예를 기록한다.
+테넌트가 없거나 잠금을 얻지 못하면 검사를 중단하고 로그를 쓰지 않는다.
 
-| 상황 | 처리 |
+| 상황 | 결과 |
 | --- | --- |
-| 첫 모순 | 새 event ID의 `opened` |
-| 동일 모순 + 전달 확인 | `suppressed`, 추가 전달 없음 |
+| 첫 검사에서 모순 없음 | 전이 없음, `audit_status=not_required` |
+| 첫 모순 또는 복구 후 재발 | 새 event ID로 `opened` |
+| 직전 전이와 같은 상태와 지문 | 기존 event ID 반환, `suppressed` |
 | 모순 집합 변경 | `changed` |
-| 전체 재검사 완료, 이전 모순 대상 모두 검사/명시적 제외됨 | `recovered` 한 번 |
-| 이전 모순 대상 row가 사라짐 | `previous_subject_missing`, 복구 금지 |
-| 복구 후 재발 | 새 event ID의 `opened` |
-| HTTP 비성공 | `failed`, 같은 상태 재검사는 같은 event ID로 전달 재시도 |
-| 수신처 없음 | `receiver_missing`, 검사 결과와 별개로 전달 실패 |
-| timeout 또는 전달 결과 저장 실패 | `unknown`, 자동 재발송/복구 전달 금지 |
+| 전체 검사 완료, 직전 모순 대상 모두 검사 또는 명시적 제외, 모순 없음 | `recovered` 한 번 |
+| 직전 모순 대상이 사라졌거나 대상 지문 누락 | `previous_subject_missing` 검사 실패, 복구 금지 |
 
-전송 전에 `pending` 영수증을 commit하고, 응답 뒤 결과 영수증을 추가한다.
-외부 수신과 DB commit은 원자적이지 않으므로 exactly-once 전달을 주장하지 않는다.
-프로세스 중단으로 pending이 남아도 unknown과 동일하게 대조가 필요하다. 운영자는
-event ID와 수신 채널의 실제 기록을 확인하여 해당 tenant/rule/event의 전달 여부를
-확정한 뒤, 동일 내용의 `delivered` 또는 `failed` 정정 영수증을 append-only로
-남기는 별도의 명시적 운영 조치를 수행해야 한다. 확인 불가 시 그대로 보류하며
-기존 영수증 삭제, 임의 성공 처리, 제품 데이터 변경으로 해제하지 않는다.
+과거 전송 이력은 수정·삭제하거나 재발송하지 않는다. DB 이전 작업은 없다.
+종전 `pending`, `unknown`, `failed`, `delivered` 전이도 마지막 관측 상태와
+대상 확인에 사용한다. 당시의 전송 결과는 새 검사를 차단하지 않는다.
+기존 수신처 누락 기록은 실패한 검사 이력으로 남고 상태 전이를 대신하지 않는다.
 
-`recovered`는 검사 규칙에 따른 모순 해소 또는 명시적 비대상 전환이지 detector가
-원본을 고쳤다는 뜻이 아니다. 감사 로그와 webhook에는 tenant 숫자 ID, 규칙명,
-상태·개수, SHA-256 subject/fingerprint, event ID만 사용한다. 학생 이름, 연락처,
-원점수, 제출 payload, provider 응답 본문은 포함하지 않는다.
+`recovered`는 모순이 해소되었거나 대상에서 제외되었다는 뜻이다. 명령은 원본을
+수정하지 않는다. 감사 로그에는 tenant 숫자 ID, 규칙명, 상태, 건수, 검사 시간,
+오류 코드, SHA-256 지문과 event ID를 남긴다. 학생 이름, 연락처, 점수와 제출
+본문은 기록하지 않는다.
 
-JSON의 `inspection_status`(complete/deferred/failed),
-`state`(healthy/contradiction/unknown), `delivery_status`는 독립적이다.
-검사 오류와 전달 failed/unknown은 명령 exit 1이다. 정상 전달된 모순이나 deferred는
-exit 0일 수 있으므로 exit code만으로 원본 정상/검사 완료를 판단하면 안 된다.
-수신처 설정만으로 테스트 메시지를 보내지 않는다.
+JSON에서 `inspection_status`는 complete/deferred/failed, `state`는
+healthy/contradiction/unknown으로 유지한다. `audit_status`는 기록 시 `recorded`,
+쓰기 실패 시 `failed`, 미시도 시 `not_attempted`이며 나머지 값은 위 표를 따른다.
+종전 출력과의 호환을 위해 `delivery_status`는 항상 `not_attempted`로 반환한다.
+검사 또는 감사 저장 실패 시 종료 코드는 1이다. 쓰기 오류를 해결한 뒤 같은
+테넌트로 다시 실행하면 이미 저장된 전이는 중복 생성하지 않는다. 모순이나 유예도
+종료 코드 0일 수 있으므로 검사 완료와 정상 여부는 JSON에서 확인한다.
 
 ## 검증
 
 `apps/core/tests/test_state_detector.py`는 원본 불일치, 정상 예외, tenant 경계,
-읽기 전용 SQL, 불완전 검사/복구 금지, 중복 억제, 전달 실패 보존, 실제 loopback
-503→200, PostgreSQL 읽기 전용 snapshot과 별도 connection lock 경합을 검사한다.
+읽기 전용 SQL, 불완전 검사와 복구 금지, 변경·재발·중복 억제, 이전 이력 호환성,
+외부 호출 부재, 감사 저장 실패와 재시도, PostgreSQL 읽기 전용 snapshot과
+별도 connection의 잠금 경합을 검사한다.
 `apps/core/tests/test_state_detector_pagination.py`는 페이지 끝 모순, 중간 실패/timeout,
 동시 source 삽입·삭제·수정, 복구 금지, batch/direct 정책 동등성, 메모리 상한과
 2256행/12페이지 전체 검사(30초 예산, SELECT600회 이하)를 검증한다.
 
 ```powershell
-python -m pytest apps/core/tests/test_state_detector.py -q --tb=short
+python -m pytest apps/core/tests/test_state_detector.py apps/core/tests/test_state_detector_pagination.py -q --tb=short
 ```
 
 `apps.api.config.settings.test_pg`와 격리 PostgreSQL/pgvector fixture를 사용하는

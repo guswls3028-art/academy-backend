@@ -4,9 +4,10 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import TransactionTestCase
 
-from apps.core.services.state_detector import run_state_detector
+from apps.core.models import OpsAuditLog
+from apps.core.services.state_detector import TRANSITION_ACTION, run_state_detector
 from apps.core.tests import test_state_detector as fixtures
 from apps.domains.progress.services.session_calculator import SessionProgressCalculator
 from apps.support.progress import state_detector_dependencies as detector
@@ -182,18 +183,19 @@ class StateDetectorPaginationTests(TransactionTestCase):
         self.assertIn("page_source_limit_exceeded", report["errors"])
         self.assertEqual(report["scanned"], 0)
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://receiver.invalid")
-    def test_partial_page_failure_cannot_send_false_recovery(self):
+    def test_partial_page_failure_cannot_record_false_recovery(self):
         if connection.vendor != "postgresql":
             self.skipTest("PostgreSQL operational receipt/advisory-lock contract")
-        with patch("apps.core.services.state_detector._deliver", return_value="delivered") as deliver:
-            first = run_state_detector(tenant_id=self.tenant.id, limit=1)
-            self.assertEqual(first["delivery_status"], "delivered", first)
-            self.SessionProgress.objects.update(exam_passed=False)
-            with patch.object(detector, "SCAN_TIMEOUT_SECONDS", -1):
-                failed = run_state_detector(tenant_id=self.tenant.id, limit=1)
-            self.assertEqual(failed["inspection_status"], "failed")
-            self.assertEqual(deliver.call_count, 1)
+        first = run_state_detector(tenant_id=self.tenant.id, limit=1)
+        self.assertEqual(first["audit_status"], "recorded", first)
+        self.assertEqual(first["event"], "opened")
+        self.SessionProgress.objects.update(exam_passed=False)
+        with patch.object(detector, "SCAN_TIMEOUT_SECONDS", -1):
+            failed = run_state_detector(tenant_id=self.tenant.id, limit=1)
+        self.assertEqual(failed["inspection_status"], "failed")
+        transition = OpsAuditLog.objects.get(action=TRANSITION_ACTION)
+        self.assertEqual(transition.payload["event_id"], first["event_id"])
+        self.assertEqual(run_state_detector(tenant_id=self.tenant.id, limit=1)["event"], "recovered")
 
     def test_2256_real_projections_complete_with_bounded_pages_and_queries(self):
         users = get_user_model().objects.bulk_create([

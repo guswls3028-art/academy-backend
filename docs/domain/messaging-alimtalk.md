@@ -458,7 +458,7 @@ signup 카테고리만 자체 Solapi 템플릿을 유지. 나머지 매핑 카�
 - `message_mode="lms"`도 `sms_disabled`, 그 밖의 명시 비알림톡 값은 `unsupported_message_mode`로 차단한다.
 - worker가 legacy SMS payload를 받으면 발송하지 않고 실패 로그로 닫는다.
 - SMS/LMS 호환 callable과 `sms_allowed` API capability 필드는 제공하지 않는다.
-- 운영 오류 알림에도 SMS 예외가 없으며 `check_dev_alerts`는 Slack webhook만 사용한다.
+- 운영 오류 점검은 내부 감사 기록만 남긴다. SMS나 제품 알림톡으로 전환하지 않는다.
 - 테스트 테넌트(9999): 모든 메시징 비활성
 
 ### 테넌트 자체 연동 키

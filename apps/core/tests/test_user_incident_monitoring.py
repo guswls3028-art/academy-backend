@@ -3,23 +3,18 @@ from __future__ import annotations
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.http import HttpRequest, JsonResponse
-from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.api.common.middleware import UnhandledExceptionMiddleware
 from apps.api.common import middleware as incident_middleware
 from apps.api.common.throttles import UserIncidentReportThrottle
-from apps.core.management.commands.check_dev_alerts import (
-    LEGACY_SMS_DELIVERY_ACTION,
-    SLACK_DELIVERY_ACTION,
-    rule_user_incidents,
-)
+from apps.core.management.commands.check_dev_alerts import rule_user_incidents
 from apps.core.models import OpsAuditLog, Tenant, TenantMembership, User
 from apps.core.views.user_incidents import (
     UserIncidentReportView,
@@ -269,131 +264,37 @@ class UserIncidentAlertRuleTests(TestCase):
         self.assertEqual(result["rows"][0]["count"], 2)
         self.assertNotIn("ValueError", str(result["rows"]))
 
-    def test_legacy_sms_receipt_remains_read_only_dedup_history(self):
+    def test_checks_preserve_incidents_and_legacy_audits_across_runs(self):
         self._backend_incident()
-        result = rule_user_incidents()
-        OpsAuditLog.objects.create(
-            action=LEGACY_SMS_DELIVERY_ACTION,
-            summary="Historical operator delivery",
-            payload={
-                "fingerprints": result["fingerprints"],
-                "attempt_state": "delivered",
-            },
-            result="success",
-        )
-
-        self.assertIsNone(rule_user_incidents())
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://hooks.example.invalid/test")
-    @patch(
-        "apps.core.management.commands.check_dev_alerts._post_slack",
-        return_value=True,
-    )
-    def test_command_records_successful_slack_delivery_and_deduplicates(self, post_mock):
-        self._backend_incident()
-
-        call_command(
-            "check_dev_alerts",
-            "--rule",
-            "user_incidents",
-            stdout=StringIO(),
-        )
-
-        post_mock.assert_called_once()
-        receipt = OpsAuditLog.objects.get(action=SLACK_DELIVERY_ACTION)
-        self.assertEqual(receipt.result, "success")
-        self.assertEqual(len(receipt.payload["fingerprints"]), 1)
-        self.assertIsNone(rule_user_incidents())
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://hooks.example.invalid/test")
-    @patch("apps.core.management.commands.check_dev_alerts._post_slack", return_value=True)
-    def test_only_displayed_incident_groups_are_consumed(self, post_mock):
-        self._backend_incident()
-        self._backend_incident()
-        for index in range(5):
-            OpsAuditLog.objects.create(
-                action="user_incident.manual",
-                target_tenant=self.tenant,
-                payload={"route": f"/report/{index}"},
-            )
-        candidates = rule_user_incidents()
-        self.assertEqual(candidates["total"], 7)
-        call_command("check_dev_alerts", "--rule", "user_incidents", stdout=StringIO())
-        receipt = OpsAuditLog.objects.get(action=SLACK_DELIVERY_ACTION)
-        self.assertEqual(receipt.payload["fingerprints"], candidates["fingerprints"][:5])
-        self.assertEqual(receipt.payload["event_count"], 6)
-        self.assertNotIn("/report/4", str(post_mock.call_args.args[1]["blocks"]))
-
-        call_command("check_dev_alerts", "--rule", "user_incidents", stdout=StringIO())
-        self.assertIn("/report/4", str(post_mock.call_args.args[1]["blocks"]))
-        self.assertIsNone(rule_user_incidents())
-        call_command("check_dev_alerts", "--rule", "user_incidents", stdout=StringIO())
-        self.assertEqual(post_mock.call_count, 2)
-
-    def test_old_slack_receipt_keeps_unshown_groups_eligible(self):
         for index in range(6):
             OpsAuditLog.objects.create(
-                action="user_incident.manual",
-                target_tenant=self.tenant,
-                payload={"route": f"/report/{index}"},
+                action="user_incident.manual", target_tenant=self.tenant,
+                payload={"route": f"/private-report/{index}"},
             )
-        fingerprints = rule_user_incidents()["fingerprints"]
-        OpsAuditLog.objects.create(
-            action=SLACK_DELIVERY_ACTION,
-            result="success",
-            payload={"fingerprints": fingerprints, "event_count": 6},
+        historical = OpsAuditLog.objects.create(
+            action="alerts.user_incident_slack", payload={"event_count": 5}, result="success",
         )
-        self.assertEqual(rule_user_incidents()["fingerprints"], fingerprints[5:])
+        for dry_run in (True, False):
+            output = StringIO()
+            call_command("check_dev_alerts", "--silent", "--rule", "user_incidents",
+                         dry_run=dry_run, stdout=output)
+            self.assertIn("[user_incidents] rows=7", output.getvalue())
+            audit = OpsAuditLog.objects.filter(action="cron.check_dev_alerts").latest("pk")
+            self.assertEqual(audit.result, "success")
+            self.assertEqual(audit.payload["dry_run"], dry_run)
+            self.assertEqual(audit.payload["rule_counts"], {"user_incidents": 7})
+            self.assertNotIn("private-report", output.getvalue() + str(audit.payload))
+            self.assertEqual(rule_user_incidents()["total"], 7)
+        self.assertEqual(OpsAuditLog.objects.get(action__startswith="alerts.").pk, historical.pk)
+        historical.refresh_from_db()
+        self.assertEqual(historical.payload, {"event_count": 5})
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://hooks.example.invalid/test")
-    @patch(
-        "apps.core.management.commands.check_dev_alerts._post_slack",
-        return_value=False,
-    )
-    def test_failed_slack_delivery_does_not_consume_incidents(self, post_mock):
+    def test_same_route_different_tenants_do_not_merge(self):
+        other = Tenant.objects.create(code="alert-other", name="Other", is_active=True)
         self._backend_incident()
-
-        with self.assertRaises(CommandError):
-            call_command(
-                "check_dev_alerts",
-                "--rule",
-                "user_incidents",
-                stdout=StringIO(),
-            )
-
-        post_mock.assert_called_once()
-        self.assertFalse(
-            OpsAuditLog.objects.filter(action=SLACK_DELIVERY_ACTION).exists()
-        )
-        self.assertIsNotNone(rule_user_incidents())
-        self.assertEqual(
-            OpsAuditLog.objects.get(action="cron.check_dev_alerts").result,
-            "failed",
-        )
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://hooks.example.invalid/test")
-    @patch("apps.core.management.commands.check_dev_alerts._post_slack")
-    def test_dry_run_never_dispatches_or_consumes_incidents(self, post_mock):
-        self._backend_incident()
-
-        with self.assertRaisesMessage(CommandError, "were not delivered"):
-            call_command(
-                "check_dev_alerts",
-                "--rule",
-                "user_incidents",
-                "--dry-run",
-                stdout=StringIO(),
-            )
-
-        post_mock.assert_not_called()
-        self.assertFalse(
-            OpsAuditLog.objects.filter(action=SLACK_DELIVERY_ACTION).exists()
-        )
-        self.assertIsNotNone(rule_user_incidents())
-        self.assertEqual(
-            OpsAuditLog.objects.get(action="cron.check_dev_alerts").result,
-            "failed",
-        )
+        self._backend_incident(tenant=other)
+        self.assertEqual({row["tenant_id"] for row in rule_user_incidents()["rows"]},
+                         {self.tenant.pk, other.pk})
 
 
 class DevAlertsWorkflowContractTests(SimpleTestCase):
@@ -416,6 +317,7 @@ class DevAlertsWorkflowContractTests(SimpleTestCase):
     def test_workflow_has_no_sms_or_external_signal_dispatch(self):
         lowered = (self.workflow + self.script).lower()
         for forbidden in (
+            "dev_alerts_webhook",
             "test_sms",
             "--test-sms",
             "dev_alerts_sms",
