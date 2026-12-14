@@ -14,7 +14,7 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework.exceptions import AuthenticationFailed
 
 from apps.core.authentication import TokenVersionJWTAuthentication as JWTAuthentication
-from apps.core.services.tenant_access import get_authorized_tenant_role
+from apps.core.services.tenant_access import get_authorized_tenant_role, user_has_active_staff_access
 
 from .models import MatchupDocument, MatchupProblem
 from .serializers import (
@@ -109,9 +109,9 @@ def _jwt_required(view_func):
 
 
 def _is_tenant_staff(request):
-    return get_authorized_tenant_role(
+    return user_has_active_staff_access(
         getattr(request, "user", None), getattr(request, "tenant", None),
-    ) in ("owner", "admin", "teacher")
+    )
 
 
 def _attach_problem_image_urls(data, problem: MatchupProblem | None = None) -> None:
@@ -137,7 +137,7 @@ def _is_tenant_admin(request) -> bool:
     """학원 owner/admin 권한자만. 다른 강사 보고서 access 권한.
 
     매치업 보고서 = 강사 1인 포트폴리오. 작성자 외에는 학원 운영진만 조회/수정 가능.
-    일반 teacher는 본인 보고서만 접근.
+    일반 강사·조교는 본인 보고서만 접근.
     """
     return get_authorized_tenant_role(
         getattr(request, "user", None), getattr(request, "tenant", None),

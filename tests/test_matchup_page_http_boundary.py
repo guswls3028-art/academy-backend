@@ -324,10 +324,12 @@ def test_page_auth_tenant_role_boundaries_are_unchanged(page_http, method, bound
         tenant = Tenant.objects.create(code="qa-page-foreign", name="Foreign")
         headers["HTTP_X_TENANT_CODE"] = tenant.code
     else:
-        # This valid core role is not allowed by Matchup's existing staff check.
+        from apps.domains.parents.models import Parent
+
+        Parent.objects.create(tenant=case.doc.tenant, user=case.user, name="QA Parent", phone="01000001111")
         case.user.is_staff = False
         case.user.save(update_fields=["is_staff"])
-        TenantMembership.objects.filter(user=case.user).update(role="staff")
+        TenantMembership.objects.filter(user=case.user).update(role="parent")
         expected = 403
     before = _rows()
     response = getattr(case.client, method)(

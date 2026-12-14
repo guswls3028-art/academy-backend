@@ -40,7 +40,7 @@ def class_attendance_delivery_is_current(data, tenant_id, business_key):
         or session.session_type != "REGULAR"
         or (session.section_id and session.section.section_type == "CLINIC")
         or not weekly_guide_enabled(tenant)
-        or not guide_membership(tenant, record.actor_id, session.lecture_id)
+        or not guide_membership(tenant, record.actor_id)
     ):
         return False
     if (

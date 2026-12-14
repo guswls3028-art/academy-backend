@@ -7,9 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.models import TenantMembership
-from apps.core.models.user import user_display_username
-from apps.domains.results.models.weekly_guide import WeeklyGuideGrant, WeeklyGuidePublication
+from apps.domains.results.models.weekly_guide import WeeklyGuidePublication
 from apps.domains.results.services.weekly_guide import COMMON_FIELDS, DIMENSIONS, guide_state, save_guide
 from apps.domains.results.services.weekly_guide_access import require_guide_access, weekly_guide_enabled
 from apps.support.messaging.weekly_guides import confirm_guide, preview_guide
@@ -93,16 +91,16 @@ class GuideViewBase(APIView):
 )
 class WeeklyGuideView(GuideViewBase):
     def get(self, request, session_id):
-        tenant, session, membership, schedule = self.context(request, session_id)
-        return Response(guide_state(tenant, session, schedule, can_manage_grants=membership.role in ("owner", "admin")))
+        tenant, session, _, schedule = self.context(request, session_id)
+        return Response(guide_state(tenant, session, schedule))
 
     @transaction.atomic
     def put(self, request, session_id):
-        tenant, session, membership, schedule = self.context(request, session_id, lock=True)
+        tenant, session, _, schedule = self.context(request, session_id, lock=True)
         serializer = GuideWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         save_guide(tenant, session, schedule, serializer.validated_data)
-        return Response(guide_state(tenant, session, schedule, can_manage_grants=membership.role in ("owner", "admin")))
+        return Response(guide_state(tenant, session, schedule))
 
 
 class WeeklyGuidePreviewView(GuideViewBase):
@@ -170,47 +168,19 @@ class WeeklyGuideConfirmView(GuideViewBase):
 
 
 @extend_schema_view(
-    get=extend_schema(responses=OpenApiTypes.OBJECT),
-    put=extend_schema(request=GrantSerializer, responses=OpenApiTypes.OBJECT),
+    get=extend_schema(responses={410: OpenApiTypes.OBJECT}),
+    put=extend_schema(request=GrantSerializer, responses={410: OpenApiTypes.OBJECT}),
 )
 class WeeklyGuideGrantsView(GuideViewBase):
-    def scope(self, request, session_id):
-        tenant, session, membership, _ = self.context(request, session_id)
-        if membership.role not in ("owner", "admin"):
-            raise PermissionDenied("원장 또는 관리자만 강의별 권한을 변경할 수 있습니다.")
-        staff = TenantMembership.objects.filter(
-            tenant=tenant, role="staff", is_active=True, user__is_active=True
-        ).select_related("user")
-        return staff, session.lecture
-
-    def members(self, staff, lecture):
-        granted = set(
-            WeeklyGuideGrant.objects.filter(lecture=lecture, membership__in=staff).values_list(
-                "membership_id", flat=True
-            )
-        )
-        return {
-            "members": [
-                {
-                    "membership_id": member.pk,
-                    "name": member.user.name or member.user.get_full_name() or user_display_username(member.user),
-                    "granted": member.pk in granted,
-                }
-                for member in staff.order_by("user__name", "id")
-            ]
-        }
+    """Retired control for older clients. Preserve historical grants without modifying them."""
 
     def get(self, request, session_id):
-        return Response(self.members(*self.scope(request, session_id)))
+        _, _, membership, _ = self.context(request, session_id)
+        if membership.role not in ("owner", "admin"):
+            raise PermissionDenied("원장 또는 관리자만 권한 설정을 확인할 수 있습니다.")
+        return Response(
+            {"detail": "모든 교직원이 주간 안내와 출결 알림을 사용할 수 있습니다. 화면을 새로고침해 주세요."},
+            status=410,
+        )
 
-    @transaction.atomic
-    def put(self, request, session_id):
-        staff, lecture = self.scope(request, session_id)
-        serializer = GrantSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        member = get_object_or_404(staff.select_for_update(), pk=serializer.validated_data["membership_id"])
-        if serializer.validated_data["granted"]:
-            WeeklyGuideGrant.objects.get_or_create(lecture=lecture, membership=member)
-        else:
-            WeeklyGuideGrant.objects.filter(lecture=lecture, membership=member).delete()
-        return Response(self.members(staff, lecture))
+    put = get

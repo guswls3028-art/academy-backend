@@ -18,7 +18,6 @@ from apps.support.attendance.class_alerts import run_due_class_alerts
 from apps.domains.enrollment.models import Enrollment, SessionEnrollment
 from apps.domains.lectures.models import Lecture, Session, SessionSchedule, SessionScheduleMembership
 from apps.domains.messaging.models import NotificationLog, ScheduledNotification
-from apps.domains.results.models.weekly_guide import WeeklyGuideGrant
 from apps.domains.students.models import Student
 from apps.support.messaging.class_attendance_delivery import (
     class_attendance_delivery_is_current,
@@ -38,7 +37,6 @@ class ClassAlertTests(TestCase):
         self.staff = User.objects.create(username="qa-guide-assistant", tenant=self.tenant)
         self.member = TenantMembership.objects.create(tenant=self.tenant, user=self.staff, role="staff")
         self.lecture = Lecture.objects.create(tenant=self.tenant, name="가상 강의", title="가상 강의")
-        WeeklyGuideGrant.objects.create(membership=self.member, lecture=self.lecture)
         self.now = timezone.localtime().replace(hour=14, minute=15, second=0, microsecond=0)
         self.session = Session.objects.create(lecture=self.lecture, order=1, date=self.now.date(), title="정규 수업")
         self.rows = []
@@ -100,7 +98,7 @@ class ClassAlertTests(TestCase):
         self.assertFalse(
             class_attendance_delivery_is_current(notice.payload, self.tenant.pk, notice.business_idempotency_key)
         )
-        WeeklyGuideGrant.objects.filter(membership=self.member).delete()
+        TenantMembership.objects.filter(pk=self.member.pk).update(is_active=False)
         self.assertEqual(self.request("get").status_code, 403)
 
     def test_recurring_due_time_skips_unchecked_and_admits_once(self):
@@ -134,7 +132,7 @@ class ClassAlertTests(TestCase):
         rule.refresh_from_db()
         self.assertEqual(rule.actor_id, self.staff.pk)
 
-        WeeklyGuideGrant.objects.filter(membership=self.member).delete()
+        TenantMembership.objects.filter(pk=self.member.pk).update(is_active=False)
         self.assertEqual(self.request("put", values).status_code, 403)
         self.assertEqual(self.request("put", {**values, "version": 0}, user=admin).status_code, 409)
         takeover = self.now - timedelta(minutes=5)
@@ -230,7 +228,7 @@ class ClassAlertTests(TestCase):
             actor=self.staff,
             activated_at=self.now - timedelta(hours=2),
         )
-        WeeklyGuideGrant.objects.filter(membership=self.member).delete()
+        TenantMembership.objects.filter(pk=self.member.pk).update(is_active=False)
         with patch("django.utils.timezone.now", return_value=self.now):
             with self.assertLogs("apps.support.attendance.class_alerts", level="ERROR"):
                 self.assertEqual(run_due_class_alerts(), 1)
@@ -360,7 +358,7 @@ class ClassAlertTests(TestCase):
             activated_at=self.now - timedelta(hours=3),
             default_time="08:00",
         )
-        WeeklyGuideGrant.objects.filter(membership=self.member).delete()
+        TenantMembership.objects.filter(pk=self.member.pk).update(is_active=False)
         with (
             patch("django.utils.timezone.now", return_value=self.now),
             self.assertLogs("apps.support.attendance.class_alerts", level="ERROR"),

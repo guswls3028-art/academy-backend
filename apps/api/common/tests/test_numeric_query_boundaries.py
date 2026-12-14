@@ -55,14 +55,7 @@ class NumericQueryBoundaryTests(SimpleTestCase):
             with self.subTest(handler=handler.__qualname__), self.assertRaises(ValidationError):
                 handler(request, *args)
 
-    @patch(
-        "apps.domains.messaging.views.scheduled_views.can_send_messages",
-        return_value=True,
-    )
-    def test_scheduled_notification_pagination_rejects_malformed_numbers(
-        self,
-        _can_send_messages,
-    ):
+    def test_scheduled_notification_pagination_rejects_malformed_numbers(self):
         with self.assertRaises(ValidationError):
             ScheduledNotificationListView().get(_request("page_size=many"))
 

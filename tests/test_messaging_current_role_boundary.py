@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -52,6 +53,21 @@ class MessagingCurrentRoleBoundaryTests(TestCase):
                 self.assertEqual(response.status_code, 200, response.content)
                 self.assertFalse(response.json()["can_manage_messaging"])
 
+    def test_send_permission_does_not_unlock_landing_editor_or_staff_payroll(self):
+        for role in ("teacher", "staff"):
+            client = self.client_for(role)
+            for method, path in (
+                ("get", "core/landing/admin/"),
+                ("put", "core/landing/admin/"),
+                ("post", "core/landing/publish/"),
+                ("post", "core/landing/admin/hit-report-toggle/"),
+                ("get", "staffs/"),
+                ("get", "staffs/payroll-overview/?year=2026&month=8"),
+            ):
+                with self.subTest(role=role, method=method, path=path):
+                    response = getattr(client, method)("/api/v1/" + path)
+                    self.assertEqual(response.status_code, 403, response.content)
+
     def test_teacher_and_staff_cannot_disable_academy_messaging(self):
         for role in ("teacher", "staff"):
             with self.subTest(role=role):
@@ -88,17 +104,34 @@ class MessagingCurrentRoleBoundaryTests(TestCase):
         self.assertFalse(ScheduledNotification.objects.exists())
 
     @patch("apps.domains.messaging.views.operations_views.build_send_preflight", return_value={"ok": True})
-    def test_general_staff_cannot_use_manual_send_preflight(self, build):
-        response = self.client_for("staff").post("/api/v1/messaging/send/preflight/", {
-            "student_ids": [1], "send_to": "parent", "raw_body": "QA message", "block_category": "notice",
-        }, format="json")
-        self.assertEqual(response.status_code, 403, response.content)
+    def test_revoked_or_foreign_staff_cannot_send(self, build):
+        client = self.client_for("staff")
+        TenantMembership.objects.filter(tenant=self.tenant, user=self.users["staff"]).update(is_active=False)
+        for denied in (client, self.client_for("staff", tenant=self.other)):
+            for path in ("send/", "send/preflight/", "manual-notification/preview/"):
+                response = denied.post("/api/v1/messaging/" + path, {}, format="json")
+                self.assertEqual(response.status_code, 401, response.content)
         build.assert_not_called()
         self.assertFalse(ScheduledNotification.objects.exists())
 
+    def test_staff_can_list_and_cancel_only_current_tenant_pending_messages(self):
+        own, foreign = [
+            ScheduledNotification.objects.create(tenant=t, trigger="manual", send_at=timezone.now(), payload={})
+            for t in (self.tenant, self.other)
+        ]
+        client = self.client_for("staff")
+        url = "/api/v1/messaging/scheduled/"
+        self.assertEqual([r["id"] for r in client.get(url).json()["results"]], [own.pk])
+        self.assertEqual(client.post(f"{url}{foreign.pk}/cancel/").status_code, 404)
+        self.assertEqual(client.post(f"{url}{own.pk}/cancel/").status_code, 200)
+        self.assertEqual(client.post(f"{url}{own.pk}/cancel/").status_code, 409)
+        self.assertEqual(client.get(url).json()["results"][0]["status"], "cancelled")
+        foreign.refresh_from_db()
+        self.assertEqual(foreign.status, "pending")
+
     @patch("apps.domains.messaging.views.operations_views.build_send_preflight", return_value={"ok": True})
-    def test_owner_admin_teacher_retain_preflight_without_global_flags(self, build):
-        for role in ("owner", "admin", "teacher"):
+    def test_all_active_staff_can_preflight_without_global_flags(self, build):
+        for role in ("owner", "admin", "teacher", "staff"):
             with self.subTest(role=role):
                 self.users[role].is_staff = False
                 self.users[role].is_superuser = False
@@ -107,7 +140,7 @@ class MessagingCurrentRoleBoundaryTests(TestCase):
                     "student_ids": [1], "send_to": "parent", "raw_body": "QA message", "block_category": "notice",
                 }, format="json")
                 self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual(build.call_count, 3)
+        self.assertEqual(build.call_count, 4)
         self.assertFalse(ScheduledNotification.objects.exists())
 
     def test_revoked_and_foreign_membership_cannot_change_settings(self):

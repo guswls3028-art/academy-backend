@@ -54109,6 +54109,7 @@
     },
     "/api/v1/results/admin/sessions/{session_id}/weekly-guide/grants/": {
       "get": {
+        "description": "Retired control for older clients. Preserve historical grants without modifying them.",
         "operationId": "results_admin_sessions_weekly_guide_grants_retrieve",
         "parameters": [
           {
@@ -54121,7 +54122,7 @@
           }
         ],
         "responses": {
-          "200": {
+          "410": {
             "content": {
               "application/json": {
                 "schema": {
@@ -54146,6 +54147,7 @@
         ]
       },
       "put": {
+        "description": "Retired control for older clients. Preserve historical grants without modifying them.",
         "operationId": "results_admin_sessions_weekly_guide_grants_update",
         "parameters": [
           {
@@ -54178,7 +54180,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "410": {
             "content": {
               "application/json": {
                 "schema": {

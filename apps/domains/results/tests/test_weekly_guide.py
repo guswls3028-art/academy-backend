@@ -294,19 +294,21 @@ class WeeklyGuideTests(TestCase):
         self.assertEqual(Result.objects.count(), result_count)
         self.assertFalse(apps.get_model("exams", "Exam").objects.filter(sessions=later).exists())
 
-    def test_granted_staff_scope_revoke_and_ownership(self):
-        self.assertEqual(self.call(WeeklyGuideView, member=self.staff).status_code, 403)
+    def test_staff_entry_without_grant_and_membership_revocation(self):
+        self.assertFalse(self.call(WeeklyGuideView).data["can_manage_grants"])
         self.assertEqual(self.call(WeeklyGuideGrantsView, member=self.staff).status_code, 403)
-        grant = {"membership_id": self.staff.pk, "granted": True}
-        self.assertTrue(self.call(WeeklyGuideGrantsView, "put", grant).data["members"][0]["granted"])
-        self.assertEqual(self.call(WeeklyGuideView, member=self.staff).status_code, 200)
+        self.assertEqual(self.call(WeeklyGuideGrantsView).status_code, 410)
+        grant = {"membership_id": self.staff.pk, "granted": False}
+        self.assertEqual(self.call(WeeklyGuideGrantsView, "put", grant).status_code, 410)
+        saved = self.call(WeeklyGuideView, "put", self.save_data, member=self.staff)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(self.call(WeeklyGuideView, member=self.staff).data, saved.data)
         self.assertEqual(self.call(WeeklyGuideView, member=self.member("teacher")).status_code, 200)
         self.assertEqual(self.call(WeeklyGuideView, member=self.member("student")).status_code, 403)
         self.assertEqual(self.call(WeeklyGuideView, member=self.member("parent")).status_code, 403)
         preview = self.preview(member=self.staff).data
         self.assertEqual(self.confirm(preview["token"]).status_code, 400)
-        grant["granted"] = False
-        self.call(WeeklyGuideGrantsView, "put", grant)
+        TenantMembership.objects.filter(pk=self.staff.pk).update(is_active=False)
         self.assertEqual(self.confirm(preview["token"], member=self.staff).status_code, 403)
 
     def test_schedule_isolation_and_confirmation_change(self):

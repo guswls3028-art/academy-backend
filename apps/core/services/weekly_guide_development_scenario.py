@@ -182,8 +182,8 @@ def run(tenant, password, *, release, production_database):
         second.student.parent = parent
         second.student.parent_phone = parent.phone
         second.student.save(update_fields=["parent", "parent_phone"])
-        api(employee, "GET", base, 403)
-        api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": True})
+        api(employee, "GET", base + "grants/", 403)
+        api(admin, "PUT", base + "grants/", 410, json={"membership_id": membership.pk, "granted": False})
         check_shared_exam_preview(tenant, session, first, membership.user)
         before = api(employee, "GET", base)
         common = dict.fromkeys(COMMON_FIELDS, "이번 주 학습 사항 " * 30)
@@ -313,8 +313,13 @@ def run(tenant, password, *, release, production_database):
         )
         redis, locks, _ = cache_state({"owner_id": owner_id(), "messages": [r["sqs_message_id"] for r in logs]})
         poll(lambda: redis.exists(*locks), lambda count: count == 0, lambda _: False, "Guide worker lock release", 30)
-        api(admin, "PUT", base + "grants/", json={"membership_id": membership.pk, "granted": False})
-        api(employee, "GET", base, 403)
+        membership.is_active = False
+        membership.save(update_fields=["is_active"])
+        try:
+            api(employee, "GET", base, 401)
+        finally:
+            membership.is_active = True
+            membership.save(update_fields=["is_active"])
     return {
         "report_recipients": 2,
         "attendance_recipients": 2,
