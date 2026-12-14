@@ -56,7 +56,15 @@ class AdminPostViewSet(viewsets.GenericViewSet):
             ),
             100,
         )
-        qs, total = get_admin_post_list(
+        qna_filter = request.query_params.get("qna_filter")
+        if qna_filter is not None and (
+            post_type != "qna" or qna_filter not in ("all", "pending", "resolved")
+        ):
+            return Response(
+                {"qna_filter": "질문 목록에서 전체, 답변 대기 또는 답변 완료를 선택해 주세요."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        qs, total, qna_counts = get_admin_post_list(
             tenant,
             post_type=post_type,
             lecture_id=lecture_id,
@@ -64,9 +72,13 @@ class AdminPostViewSet(viewsets.GenericViewSet):
             page=page,
             page_size=page_size,
             viewer_id=request.user.pk,
+            qna_filter=qna_filter,
         )
         serializer = self.get_serializer(qs, many=True)
-        return Response({"results": serializer.data, "count": total})
+        data = {"results": serializer.data, "count": total}
+        if qna_counts is not None:
+            data["qna_counts"] = qna_counts
+        return Response(data)
 
     def get_queryset(self):
         tenant = getattr(self.request, "tenant", None)

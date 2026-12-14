@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.db import OperationalError, connection
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
@@ -357,7 +356,6 @@ class EnrollmentNoticeWorkerAckTests(TransactionTestCase):
         self.assertEqual(list(audits.values_list("payload", flat=True)),
                          [{"job": sha256(job_key.encode()).hexdigest()}] * 2)
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://example.invalid/synthetic")
     def test_distinct_failed_ack_jobs_reach_the_existing_alert_with_only_counts(self):
         client = self.enterContext(patch("apps.domains.messaging.services.solapi_client.get_solapi_client"))
         client.return_value.get_balance.return_value = SimpleNamespace(balance=Decimal("25000"))
@@ -374,21 +372,13 @@ class EnrollmentNoticeWorkerAckTests(TransactionTestCase):
         row = {"state": "messaging_queue_ack_failed", "count": 2, "window_minutes": 30}
         self.assertEqual(check_dev_alerts.rule_messaging_delivery_health()["rows"], [row])
 
-        with patch.object(check_dev_alerts, "_post_slack", return_value=True) as post:
-            call_command("check_dev_alerts", "--silent", "--rule", "messaging_delivery_health", stdout=StringIO())
-        post.assert_called_once()
-        report = json.dumps(post.call_args.args[1])
-        self.assertIn("messaging_queue_ack_failed", report)
-        self.assertIn("count=2", report)
-        self.assertNotIn("private", report)
+        output = StringIO()
+        call_command("check_dev_alerts", "--silent", "--rule", "messaging_delivery_health", stdout=output)
         audit = OpsAuditLog.objects.get(action=check_dev_alerts.CRON_AUDIT_ACTION)
-        self.assertEqual(audit.payload["delivery_status"], "delivered")
-
-        with override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=False):
-            with self.assertRaisesMessage(CommandError, "messaging_delivery_health"):
-                call_command("check_dev_alerts", "--silent", "--rule", "messaging_delivery_health", stdout=StringIO())
-        self.assertEqual(OpsAuditLog.objects.filter(action=check_dev_alerts.CRON_AUDIT_ACTION).latest("pk").result,
-                         "failed")
+        self.assertEqual(audit.result, "success")
+        self.assertEqual(audit.payload["repeated_failures"], {"messaging_queue_ack_failed": 2})
+        self.assertNotIn("private", output.getvalue() + json.dumps(audit.payload))
+        self.assertEqual(audit.payload["delivery_status"], "not_attempted")
 
         OpsAuditLog.objects.filter(action="messaging.queue_ack_failed").update(
             created_at=timezone.now() - timedelta(minutes=31))

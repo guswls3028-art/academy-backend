@@ -4,7 +4,7 @@
 - per-process state (multi-instance ASG에서는 인스턴스별 독립 상태).
 - 외부 라이브러리 추가 X (pybreaker 등 의존성 회피).
 - state: closed → open(시간) → half_open → closed/open
-- open 진입 시 OpsAuditLog에 1회 기록 (check_dev_alerts에서 알림).
+- open 진입 시 OpsAuditLog에 1회 기록 (check_dev_alerts에서 집계).
 
 사용:
     from apps.shared.utils.circuit_breaker import circuit_breaker, CircuitOpenError

@@ -2,7 +2,7 @@
 """Worker 프로세스 heartbeat — SQS 워커가 죽었는지 즉시 감지.
 
 워커 polling 루프에서 cycle마다 1회 update.
-check_dev_alerts cron이 stale row(N분+ 미갱신)을 감지해 Slack 알림.
+check_dev_alerts가 장시간 갱신되지 않은 워커를 감지하고 감사 로그에 건수를 기록한다.
 
 설계 원칙:
 - DB row 1개 / worker / instance. 동시 수십 인스턴스 운영해도 부담 없음.

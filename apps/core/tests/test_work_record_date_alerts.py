@@ -1,10 +1,8 @@
 from datetime import date, time, timedelta
 from io import StringIO
-from unittest.mock import patch
 
 from django.core.management import call_command
-from django.core.management.base import CommandError
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.utils import timezone
 
 from apps.core.management.commands import check_dev_alerts as alerts
@@ -267,28 +265,11 @@ class WorkRecordDateAlertTests(TestCase):
 
         self.assertIsNone(alerts.rule_work_record_date_anomalies())
 
-    def test_successful_slack_delivery_deduplicates_exact_fingerprint(self):
-        self._candidate(staff_index=0)
-        self._candidate(staff_index=1)
-        result = alerts.rule_work_record_date_anomalies()
-
-        alerts._record_work_record_date_slack_delivery(result)
-
-        self.assertIsNone(alerts.rule_work_record_date_anomalies())
-        receipt = OpsAuditLog.objects.get(
-            action=alerts.WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-        )
-        self.assertEqual(receipt.payload["fingerprints"], result["fingerprints"])
-        self.assertEqual(receipt.payload["displayed_group_count"], 1)
-
-    def test_new_staff_reassignment_realerts_same_records_including_recurrence(self):
+    def test_current_reassignment_evidence_tracks_recurrence(self):
         self._candidate(staff_index=0)
         record = self._candidate(staff_index=1)
         first_result = alerts.rule_work_record_date_anomalies()
-        alerts._record_work_record_date_slack_delivery(first_result)
-        fingerprints = set(first_result["fingerprints"])
 
-        # Repeating B -> C later is a new event, not the previously acknowledged one.
         for staff_index in (2, 1, 2):
             old_staff_id = record.staff_id
             record.staff = self.staffs[staff_index]
@@ -316,12 +297,8 @@ class WorkRecordDateAlertTests(TestCase):
                 result["rows"][0]["evidence"][-1]["new_staff_id"],
                 record.staff_id,
             )
-            self.assertTrue(fingerprints.isdisjoint(result["fingerprints"]))
-            fingerprints.update(result["fingerprints"])
-            alerts._record_work_record_date_slack_delivery(result)
-            self.assertIsNone(alerts.rule_work_record_date_anomalies())
 
-    def test_receipt_only_consumes_the_five_groups_displayed_in_slack(self):
+    def test_all_groups_remain_visible_after_repeated_checks(self):
         selected_dates = [
             "2026-01-01",
             "2026-02-01",
@@ -335,87 +312,17 @@ class WorkRecordDateAlertTests(TestCase):
             self._candidate(staff_index=1, selected_date=selected_date)
         result = alerts.rule_work_record_date_anomalies()
 
-        alerts._record_work_record_date_slack_delivery(result)
-
-        receipt = OpsAuditLog.objects.get(
-            action=alerts.WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-        )
-        self.assertEqual(receipt.payload["displayed_group_count"], 5)
-        self.assertEqual(
-            receipt.payload["fingerprints"],
-            result["fingerprints"][: alerts.SLACK_RULE_ROW_LIMIT],
-        )
-        remaining = alerts.rule_work_record_date_anomalies()
-        self.assertIsNotNone(remaining)
-        self.assertEqual(remaining["total"], 2)
-        self.assertEqual(
-            [row["selected_date"] for row in remaining["rows"]],
-            ["2026-06-01"],
-        )
-
-    def test_custom_window_days_also_bounds_delivery_receipt_retention(self):
-        self._candidate(staff_index=0)
-        self._candidate(staff_index=1)
-        result = alerts.rule_work_record_date_anomalies(window_days=5)
-        alerts._record_work_record_date_slack_delivery(result)
-        OpsAuditLog.objects.filter(
-            action=alerts.WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-        ).update(created_at=timezone.now() - timedelta(days=10))
-
-        repeated = alerts.rule_work_record_date_anomalies(window_days=5)
-
-        self.assertIsNotNone(repeated)
-        self.assertEqual(repeated["fingerprints"], result["fingerprints"])
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://hooks.example.invalid/test")
-    def test_command_records_dedupe_only_after_slack_accepts(self):
-        self._candidate(staff_index=0)
-        self._candidate(staff_index=1)
-        output = StringIO()
-
-        with patch.object(alerts, "_post_slack", return_value=True):
-            call_command(
-                "check_dev_alerts",
-                "--rule",
-                "work_record_date_anomalies",
-                stdout=output,
-            )
-
-        self.assertTrue(
-            OpsAuditLog.objects.filter(
-                action=alerts.WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-            ).exists()
-        )
-        self.assertIsNone(alerts.rule_work_record_date_anomalies())
-
-    @override_settings(
-        DEV_ALERTS_WEBHOOK_URL="",
-        DEV_ALERTS_WEBHOOK_REQUIRED=False,
-    )
-    def test_command_fails_closed_when_work_record_alert_has_no_recipient(self):
-        self._candidate(staff_index=0)
-        self._candidate(staff_index=1)
-
-        with self.assertRaisesMessage(
-            CommandError,
-            "work_record_date_anomalies",
-        ):
-            call_command(
-                "check_dev_alerts",
-                "--rule",
-                "work_record_date_anomalies",
-                stdout=StringIO(),
-            )
-
-        self.assertFalse(
-            OpsAuditLog.objects.filter(
-                action=alerts.WORK_RECORD_DATE_SLACK_DELIVERY_ACTION,
-            ).exists()
-        )
-        self.assertEqual(
-            OpsAuditLog.objects.get(action="cron.check_dev_alerts").result,
-            "failed",
-        )
+        self.assertEqual(result["total"], 12)
+        self.assertEqual([row["selected_date"] for row in result["rows"]], selected_dates)
+        for dry_run in (False, True):
+            call_command("check_dev_alerts", "--silent", "--rule", "work_record_date_anomalies",
+                         dry_run=dry_run, stdout=StringIO())
+            audit = OpsAuditLog.objects.filter(action="cron.check_dev_alerts").latest("pk")
+            self.assertEqual(audit.result, "success")
+            self.assertEqual(audit.payload["rule_counts"], {"work_record_date_anomalies": 12})
+            self.assertNotIn("staff_id", str(audit.payload))
+            self.assertEqual(alerts.rule_work_record_date_anomalies(), result)
+        self.assertFalse(OpsAuditLog.objects.filter(action__startswith="alerts.").exists())
 
     def test_events_outside_bounded_window_are_ignored(self):
         record = self._candidate(staff_index=0)

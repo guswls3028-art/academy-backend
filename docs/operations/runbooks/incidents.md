@@ -39,7 +39,7 @@ rollback·변경 후 재조회 조건을 따른다. 특히 OMR 정답표가 없�
 
 ---
 
-## 0. 사용자 오류 운영 알림
+## 0. 사용자 오류 및 운영 상태 점검
 
 `Dev Alerts Cron`은 사용자 오류 신호를 5분마다, 결제·worker 등 전체 운영 룰을
 매시 2분에 평가하도록 예약된다. GitHub 스케줄은 지연될 수 있으므로 실제 평가
@@ -60,58 +60,32 @@ PDF 정리와 푸시를 실행하지 않고 알림 규칙을 평가한다. 실�
 - 공용 `문제 신고` 모달 접수
 - 관리자·선생님 개발자 메뉴의 `[BUG]` 제보
 
-운영 알림 채널은 Slack webhook 하나다. 채널을 사용하지 않는 상태에서는
-`DEV_ALERTS_WEBHOOK_URL`과 `DEV_ALERTS_WEBHOOK_REQUIRED=false`를 함께 유지한다.
-무경고 실행과 일반 운영 룰만 발생한 실행은 외부 발송 없이 평가하고, 감사 로그
-payload에 `delivery_status=not_configured`를 남긴다. 그러나 `user_incidents`가
-한 건이라도 발생하면 `required` 값과 무관하게 종료 코드 1과
-`cron.check_dev_alerts.result=failed`를 남긴다. 수신처가 실제로 성공 응답하기 전에는
-사용자 민원을 성공 처리하지 않는다. 채널을 활성화할 때는
-`scripts/v1/set-dev-alerts-webhook.ps1`로 URL과 required 상태를 함께 바꾼다.
-`DEV_ALERTS_WEBHOOK_REQUIRED=true`인데 URL이 없으면 명령은 실패 종료한다.
-수신처 없이 평가만 하는 명시적 `--dry-run`은 허용하지만 외부 알림 정상 동작의
-증거가 아니다. dry-run에서 `user_incidents`가 발견되면 발송하거나 fingerprint를
-소비하지 않되, 수신 미확인 실행이므로 종료 코드 1과 실패 감사를 남긴다. SMS/LMS 설정, 실발송 테스트,
-CloudWatch transition 문자 발송 예외는 모두 제거되었다. 운영 장애용으로 승인된 공용
-카카오 템플릿이 없으므로 이 경로를 임의의 알림톡으로 대체하지 않고 fail-closed한다.
+운영자가 사용하지 않는 Slack 전송을 폐기했다. 플랫폼 관리자는 /dev의 운영 상태
+점검과 감사 로그에서 결과를 확인한다. 명령과 스케줄은 유지하며, 예전 수신 주소나
+필수 설정이 환경에 남아 있어도 읽지 않는다. 새 수신처 설정이나 데이터 이관은
+필요 없다. SMS·알림톡·푸시 등 다른 채널로 운영 오류를 보내지 않는다. 제품
+푸시 처리와 학부모 알림톡은 기존 절차를 유지한다.
 
-같은 테넌트·경로·오류 유형은 15분 단위 fingerprint로 묶는다. Slack webhook이 성공을
-반환하면 `OpsAuditLog(action=alerts.user_incident_slack)`에 메시지에 표시한
-최대 5개 그룹의 fingerprint와 해당 이벤트 수를 저장한다. 남은 그룹은 다음
-실행에서 오래된 순으로 전달한다. 이전 형식의 성공 영수증도 당시 표시된 첫
-5개 그룹만 중복에서 제외하며, 기존 기록은 수정하지 않는다. 재조회 범위는
-2일이다. Slack 실패나 webhook 미설정, `--dry-run`은
-fingerprint를 소비하지 않는다. 폐기 전 SMS가 남긴
-`OpsAuditLog(action=alerts.user_incident_sms)`는 기존 2일 중복 억제와 사고 이력
-조회에만 읽으며, 새 SMS provider 호출이나 재조회·재시도에는 사용하지 않는다.
+`check_dev_alerts`는 최근 이틀의 자동 오류를 테넌트·요청 방식·경로·오류 유형별로
+15분 단위로 묶는다. 직접 신고와 버그 게시물은 각각 별도로 센다. 점검 실행은
+신고를 처리 완료로 바꾸지 않는다. 같은 사건은 조회 기간 안에서 반복 집계될 수
+있으므로 여러 실행 건수를 합산하지 않는다. 과거 발송 기록으로 집계를 줄이지 않는다.
 
-명령은 알 수 없는 `--rule`, 어느 룰이든 평가 오류, 필수 webhook 미설정·전송 실패를
-종료 코드 1과 `cron.check_dev_alerts.result=failed`로 기록한다. 일부 룰 평가가
-실패해도 나머지 정상 평가된 경고의 전송은 시도하며, 수락된 사용자 오류만
-fingerprint를 소비한다. 실패한 전체 검사를 `All clear`로 출력하지 않는다.
-자동화는 `--silent`를 사용한다. 이 모드는 정상 무경고 출력을 생략하고,
-경고가 있으면 규칙 키와 행 건수만 콘솔에 남긴다. 문의 제목·본문·테넌트·행
-상세는 CI/SSM 로그에 출력하지 않으며, `--dry-run`이나 수신처 누락 때도 같다.
-설정된 Slack으로 전달하는 상세 내용과 fingerprint 기록은 그대로 유지한다.
-직접 실행에서 상세 평가 결과가 필요하면 `--silent`를 생략한다. 이 옵션은
-실패를 성공으로 바꾸지 않는다.
-`--dry-run`도 검사 오류나 미발송 사용자 민원이 있으면 실패한다. 감사 기록 자체를 저장할 수 없어도 명령은
-실패 종료하며, 예외 원문·webhook URL 대신 고정 사유와 예외 종류만 남긴다.
-`audit_failed_24h`는 `cron.check_dev_alerts` 자체의 실패를 제외한다. 크론 실패는
-GitHub 실행과 해당 감사 로그에서 직접 관측하고, 그 실패가 다시 같은 크론의 실패
-임계치를 키우지는 않는다.
+`cron.check_dev_alerts`의 성공은 검사 완료를 뜻한다. 발견 규칙 수는
+`triggered_rule_count`, 규칙별 건수는 `rule_counts`, 최근 30분 동안 큐 삭제가
+실패한 서로 다른 작업이나 출결 접수 실패가 두 건 이상인 경우의 건수는
+`repeated_failures`에 남는다. 이전 출력과의 호환을 위해 `delivery_status` 값은
+`not_attempted`로 유지한다. 감사 목록의 요약에는 발견된 규칙 이름과 건수를 표시한다.
+자동 실행과 관리 화면에서 사용하는 `--silent`는 규칙 이름과 결과 행 수만 출력한다.
+문의 제목·본문과 테넌트별 상세는 CI·SSM 출력과 점검 요약에 넣지 않는다.
 
-콘솔 비노출·전송 내용 보존·수신처 누락·dry-run·실패 감사 회귀는
-`python -m pytest apps/core/tests/test_dev_alerts_command.py -q`로 검증한다.
-
-무경고 실행은 수신처가 설정되어 있어도 불필요한 시험 메시지를 보내지 않는다.
-따라서 성공 실행은 해당 검사 완료의 근거이며, Slack 실수신 확인과 같지 않다.
-수신처 복구 후 재실행하면 아직 수락되지 않은 보존 기간 내 사용자 오류만 다시
-검사한다. 제품 outbox 재생·재발송이나 기존 감사 이력 수정은 하지 않는다.
-
-회귀 검증: `apps/core/tests/test_dev_alerts_command.py`와
-`apps/core/tests/test_user_incident_monitoring.py`에서 수신처 누락, 평가 실패,
-전송 실패, dry-run, 성공 후 중복 억제, 민감정보 비노출을 검증한다.
+알 수 없는 규칙, 규칙 평가 오류, 감사 저장 실패는 종료 코드 1로 처리한다.
+일부 검사에 실패해도 다른 규칙을 점검한다. 이때 성공적으로 확인한 건수는 실패 감사에도 남긴다.
+`--dry-run`도 같은 기준을 적용한다. `audit_failed_24h`는 자체 점검 실패를
+집계하지 않는다. 실패한 규칙과 예외 종류를 확인해 원인을 해소하고 재검사한다.
+`apps/core/tests/test_dev_alerts_command.py`와
+`apps/core/tests/test_user_incident_monitoring.py`에서 무전송과 과거 설정 무시,
+반복 집계, 민감정보 보호, 평가·감사 실패를 검증한다.
 
 `work_record_date_anomalies` 룰은 최근 35일의 급여관리자 수기 생성·수정 감사를
 검사한다. 생성 로컬 날짜와 다른 매월 1일에 추가됐거나, PATCH로 날짜 또는 직원이
@@ -119,16 +93,8 @@ GitHub 실행과 해당 감사 로그에서 직접 관측하고, 그 실패가 �
 검토 경고를 낸다. 수정 경고에는 record ID와 이전/이후 날짜·직원 ID를 함께 싣는다.
 이는 날짜 오류 확정이나 자동 정정이 아니다. 정상적인 단일 과거 입력은 경고하지
 않으며, 삭제되었거나 다른 날짜로 정정된 행도 현재 상태 재확인에서 제외한다.
-이 급여 검토 경고는 사용자 민원과 같은 필수 전달 신호다. 경고가 있는데 webhook이
-없거나 dry-run이라 전달되지 않으면 명령과 `cron.check_dev_alerts` 감사는 실패한다.
-Slack 수락 뒤에는 tenant/date, 현재 record/staff ID 및 각 기록의 최신 유효 날짜·직원
-변경 감사 ID의 PII 없는 fingerprint를 `alerts.work_record_date_slack`에 기록해 같은
-사건을 반복 발송하지 않는다. 한 번의 Slack 메시지에 표시되는 최대 5개 그룹만
-전송 완료로 기록하며, 남은 그룹은 다음 실행에서 이어서 알린다. fingerprint 영수증의
-보존 기간은 해당 검사에 요청한 조회 기간과 같다. 새 의심 행이 추가되어 집합이
-바뀌거나 같은 기록에 새 날짜·직원 변경이 발생하면 다시 경고한다. 직원 변경이
-이후 되돌아와 같은 전후 값으로 재발해도 새 감사 ID로 구분한다. 변경 없는 반복
-검사나 금액·메모만의 수정은 새 날짜·직원 사건으로 취급하지 않는다.
+근무기록도 매번 현재 상태를 기준으로 집계한다. 반복 점검으로 근무기록을
+변경하거나 검토 대상에서 제외하지 않는다.
 이전 버전은 수기 생성·삭제 감사를 남기지 않았으므로 날짜·시간·금액만으로 실제
 근무일을 추정해 복구하지 않는다. 원본 출퇴근 자료나 독립적인 사용자 확인이 있을
 때만 정확한 record ID를 대상으로 정정한다. 회귀 계약은
@@ -148,17 +114,16 @@ composite alarm은 인프라 관측 신호로 유지하지만 `Dev Alerts Cron`�
 문자로 변환하지 않는다.
 
 ```powershell
-# 발송 없이 사용자 오류 룰만 평가. 전체 운영 룰까지 보려면 full_rules=true 추가.
+# 사용자 오류와 메시징 상태 점검. 전체 운영 룰까지 보려면 full_rules=true 추가.
 gh workflow run dev-alerts-cron.yml -f dry_run=true
 Start-Sleep -Seconds 3
 $runId = gh run list --workflow dev-alerts-cron.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId'
 gh run watch $runId --exit-status
 ```
 
-진단 시 `OpsAuditLog`의 `user_incident.*`,
-`alerts.user_incident_slack`, 과거 `alerts.user_incident_sms*`,
-`cron.check_dev_alerts` action을 확인한다. 과거 SMS action은 감사 이력이며
-재활성화 절차가 아니다.
+진단 시 `OpsAuditLog`의 `user_incident.*`와 `cron.check_dev_alerts`를 확인한다.
+과거 `alerts.user_incident_slack`, `alerts.work_record_date_slack`,
+`alerts.user_incident_sms*`는 기존 감사 이력으로 보존하며 재발송하지 않는다.
 
 ---
 

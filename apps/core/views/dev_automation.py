@@ -38,8 +38,8 @@ ALLOWED_COMMANDS: Dict[str, Dict[str, Any]] = {
         "danger": False,
     },
     "check_dev_alerts": {
-        "label": "운영 알림 룰 점검",
-        "description": "만료/연체/실패/미답변 룰 평가 후 Slack webhook 전송. --dry-run으로 전송 없이 평가만.",
+        "label": "운영 상태 점검",
+        "description": "사용자 오류, 결제, 발송 상태와 미답변 문의를 점검하고 결과를 감사 로그에 기록합니다.",
         "default_args": [],
         "destructive_args": [],
         "danger": False,
@@ -164,6 +164,9 @@ class DevCronTriggerView(APIView):
 
         meta = ALLOWED_COMMANDS[cmd]
         run_args = list(args) if isinstance(args, list) and args else list(meta["default_args"])
+        # The execution log retains the command output tail. Keep raw findings out of it.
+        if cmd == "check_dev_alerts" and "--silent" not in run_args:
+            run_args.append("--silent")
 
         # 시작 기록
         record_audit(

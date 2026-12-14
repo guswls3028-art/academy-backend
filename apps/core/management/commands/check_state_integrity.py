@@ -21,5 +21,5 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         report = run_state_detector(tenant_id=options["tenant"], limit=options["limit"], dry_run=options["dry_run"])
         self.stdout.write(json.dumps(report, sort_keys=True))
-        if report["inspection_status"] == "failed" or report["delivery_status"] in {"failed", "unknown"}:
-            raise CommandError("State inspection or alert delivery failed; see the PII-free report.")
+        if report["inspection_status"] == "failed" or report["audit_status"] == "failed":
+            raise CommandError("State inspection or audit write failed. See the PII-free report.")

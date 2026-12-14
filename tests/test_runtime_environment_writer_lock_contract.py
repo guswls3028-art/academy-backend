@@ -14,7 +14,6 @@ SCRIPTS = ROOT / "scripts" / "v1"
 STANDALONE_WRITERS = (
     "ensure-product-analytics-hash-key.ps1",
     "remove-solapi-mock-from-workers-ssm.ps1",
-    "set-dev-alerts-webhook.ps1",
     "set-messaging-tenant-binding-enforcement.ps1",
     "set-messaging-tenant-hold.ps1",
     "set-tenant-db-usage-telemetry.ps1",
@@ -193,7 +192,6 @@ def test_worker_refresh_accepts_exact_three_distinct_targets() -> None:
 
 def test_optional_runtime_refreshes_wait_terminal_before_lock_release() -> None:
     for name in (
-        "set-dev-alerts-webhook.ps1",
         "set-messaging-tenant-binding-enforcement.ps1",
         "set-toss-billing.ps1",
     ):
@@ -203,21 +201,9 @@ def test_optional_runtime_refreshes_wait_terminal_before_lock_release() -> None:
         complete = content.index("Complete-AcademyRuntimeRefreshBoundary", wait)
         exit_lock = content.rindex("Exit-AcademyRuntimeEnvMutationLock")
         assert refresh < wait < complete < exit_lock, name
-        if name in {"set-dev-alerts-webhook.ps1", "set-toss-billing.ps1"}:
+        if name == "set-toss-billing.ps1":
             health = content.index("Assert-AcademyPublicApiHealth", wait)
             assert wait < health < complete, name
-    assert "send-command" not in _text(SCRIPTS / "set-dev-alerts-webhook.ps1")
-
-
-def test_dev_alerts_webhook_writer_keeps_receiver_and_requirement_in_one_ssot() -> None:
-    content = _text(SCRIPTS / "set-dev-alerts-webhook.ps1")
-
-    assert content.count('NotePropertyName "DEV_ALERTS_WEBHOOK_REQUIRED"') == 2
-    assert 'NotePropertyValue $false' in content
-    assert 'NotePropertyValue $true' in content
-    persist = content.index("$newJson =")
-    assert content.rindex('NotePropertyName "DEV_ALERTS_WEBHOOK_URL"') < persist
-    assert content.rindex('NotePropertyName "DEV_ALERTS_WEBHOOK_REQUIRED"') < persist
 
 
 def _run_lock_helper_scenario(body: str) -> subprocess.CompletedProcess[str]:

@@ -1,6 +1,4 @@
 from io import StringIO
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
 from unittest.mock import Mock, patch
 
 from django.core.management import call_command
@@ -11,7 +9,6 @@ from apps.core.management.commands import check_dev_alerts as alerts
 from apps.core.models import OpsAuditLog
 
 
-@override_settings(DEV_ALERTS_WEBHOOK_URL="https://hooks.example.invalid/test")
 class DevAlertsCommandTests(TestCase):
     def setUp(self):
         self.output = StringIO()
@@ -21,9 +18,6 @@ class DevAlertsCommandTests(TestCase):
         self.rule_patch = patch.object(alerts, "RULES", self.rules)
         self.rule_patch.start()
         self.addCleanup(self.rule_patch.stop)
-        self.post_patch = patch.object(alerts, "_post_slack", return_value=True)
-        self.post = self.post_patch.start()
-        self.addCleanup(self.post_patch.stop)
 
     def run_command(self, *args):
         call_command(
@@ -35,55 +29,65 @@ class DevAlertsCommandTests(TestCase):
         self.assertEqual(audit.result, result)
         return audit
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=False)
-    def test_missing_optional_receiver_is_observable_without_failing_evaluation(self):
+    def test_silent_clear_records_zero_without_output(self):
         self.run_command("--silent")
-        self.post.assert_not_called()
         audit = self.assert_audit("success")
-        self.assertEqual(audit.payload["delivery_status"], "not_configured")
         self.assertEqual(audit.payload["triggered_rule_count"], 0)
-        self.assertNotIn("All clear", self.output.getvalue())
-        self.assertIn("not configured", self.output.getvalue())
+        self.assertEqual(audit.payload["rule_counts"], {})
+        self.assertEqual(self.output.getvalue(), "")
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=False)
-    def test_user_incident_without_receiver_fails_even_when_receiver_is_optional(self):
+    @override_settings(DEV_ALERTS_WEBHOOK_URL="https://example.invalid/unused", DEV_ALERTS_WEBHOOK_REQUIRED=True)
+    def test_stale_settings_cannot_enable_outbound_delivery(self):
         self.rules[0] = alerts.Rule("user_incidents", "User incidents", self.evaluate)
-        self.evaluate.return_value = {"title": "Finding", "rows": [{"count": 1}]}
-        with self.assertRaisesMessage(CommandError, "DEV_ALERTS_WEBHOOK_URL"):
-            self.run_command()
-        self.post.assert_not_called()
-        self.assert_audit("failed")
-        self.assertNotIn("Slack 전송 OK", self.output.getvalue())
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=False)
-    def test_optional_receiver_keeps_non_user_incident_evaluation_observable(self):
-        self.evaluate.return_value = {"title": "Finding", "rows": [{"count": 1}]}
-        self.run_command()
-        self.post.assert_not_called()
+        self.evaluate.return_value = {"title": "Finding", "rows": [{"count": 3}], "total": 3}
+        with patch("urllib.request.urlopen") as request:
+            self.run_command("--silent")
+        request.assert_not_called()
         audit = self.assert_audit("success")
-        self.assertEqual(audit.payload["delivery_status"], "not_configured")
+        self.assertEqual(audit.payload["delivery_status"], "not_attempted")
+        self.assertEqual(audit.payload["rule_counts"], {"user_incidents": 3})
+        self.assertIn("User incidents 3건", audit.summary)
         self.assertEqual(audit.payload["triggered_rule_count"], 1)
 
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=True)
-    def test_missing_required_receiver_remains_a_failure(self):
-        with self.assertRaisesMessage(CommandError, "DEV_ALERTS_WEBHOOK_URL"):
-            self.run_command("--silent")
-        self.post.assert_not_called()
-        self.assert_audit("failed")
+    def test_console_trigger_keeps_only_counts_and_restricts_audit_to_platform(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
 
-    def test_failed_delivery_is_failure(self):
-        self.evaluate.return_value = {"title": "Finding", "rows": [{"count": 1}]}
-        self.post.return_value = False
-        with self.assertRaisesMessage(CommandError, "Slack delivery failed"):
-            self.run_command()
-        self.post.assert_called_once()
-        self.assert_audit("failed")
+        from apps.core.models import Tenant, TenantMembership, User
+        from apps.core.views.dev_automation import DevAuditLogListView, DevCronTriggerView
+
+        platform = Tenant.objects.create(code="qa-alert-owner", name="Platform")
+        other = Tenant.objects.create(code="qa-alert-other", name="Other")
+        user = User.objects.create_user(username="qa-alert-admin", tenant=platform)
+        TenantMembership.ensure_active(tenant=platform, user=user, role="owner")
+        TenantMembership.ensure_active(tenant=other, user=user, role="owner")
+        factory = APIRequestFactory()
+        self.evaluate.return_value = {"title": "private-title", "rows": [{"text": "private-body"}]}
+        with override_settings(OWNER_TENANT_ID=platform.pk):
+            request = factory.post("/api/v1/core/dev/cron/run/", {"command": "check_dev_alerts"}, format="json")
+            request.tenant = platform
+            force_authenticate(request, user=user)
+            with patch("apps.core.views.dev_automation.threading.Thread") as thread:
+                response = DevCronTriggerView.as_view()(request)
+                self.assertEqual(response.status_code, 200)
+                thread.return_value.start.assert_called_once()
+                thread.call_args.kwargs["target"]()
+            completed = OpsAuditLog.objects.get(payload__phase="completed")
+            self.assertEqual(completed.result, "success")
+            self.assertEqual(completed.payload["tail"], "[test_health] rows=1")
+            for tenant, status in ((platform, 200), (other, 403)):
+                request = factory.get("/api/v1/core/dev/audit/", {"action": "cron.check_dev_alerts"})
+                request.tenant = tenant
+                force_authenticate(request, user=user)
+                response = DevAuditLogListView.as_view()(request)
+                self.assertEqual(response.status_code, status)
+                self.assertNotIn("private-", str(response.data))
+                if status == 200:
+                    self.assertIn("Test health 1건", str(response.data))
 
     def test_unknown_selection_does_not_report_all_clear(self):
         with self.assertRaisesMessage(CommandError, "Unknown alert rule selection"):
             self.run_command("--rule", "unknown")
         self.evaluate.assert_not_called()
-        self.post.assert_not_called()
         self.assert_audit("failed")
         self.assertNotIn("All clear", self.output.getvalue())
 
@@ -99,7 +103,6 @@ class DevAlertsCommandTests(TestCase):
         self.assertNotIn(sentinel, self.output.getvalue() + self.errors.getvalue())
         self.assertNotIn(sentinel, "\n".join(logs.output))
         self.assertNotIn("All clear", self.output.getvalue())
-        self.post.assert_not_called()
 
     def test_rule_failure_does_not_suppress_other_valid_alerts(self):
         self.evaluate.side_effect = RuntimeError("private")
@@ -111,38 +114,31 @@ class DevAlertsCommandTests(TestCase):
         with self.assertRaises(CommandError):
             self.run_command()
         healthy_rule.evaluate.assert_called_once()
-        self.post.assert_called_once()
-        self.assert_audit("failed")
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="")
-    def test_dry_run_succeeds_without_receiver_and_never_sends(self):
-        self.evaluate.return_value = {"title": "Finding", "rows": [{"count": 1}]}
-        self.run_command("--dry-run")
-        self.post.assert_not_called()
-        self.assert_audit("success")
+        self.assertIn("[other_health]", self.output.getvalue())
+        audit = self.assert_audit("failed")
+        self.assertIn("Other health 1건", audit.summary)
+        self.assertEqual(audit.payload["rule_counts"], {"other_health": 1})
+        self.assertNotIn("private", audit.error)
 
     def test_dry_run_still_fails_when_rule_evaluation_fails(self):
         self.evaluate.side_effect = RuntimeError("private")
         with self.assertRaises(CommandError):
             self.run_command("--dry-run")
-        self.post.assert_not_called()
         self.assert_audit("failed")
 
-    def test_clear_with_config_does_not_send_unsolicited_probe(self):
+    def test_no_findings_reports_all_clear(self):
         self.run_command()
-        self.post.assert_not_called()
         self.assert_audit("success")
         self.assertIn("All clear", self.output.getvalue())
 
-    def test_successful_delivery_is_recorded_as_success(self):
+    def test_interactive_check_displays_findings(self):
         self.evaluate.return_value = {"title": "Finding", "rows": [{"count": 1}]}
         self.run_command()
-        self.post.assert_called_once()
         self.assert_audit("success")
         self.assertIn("Finding", self.output.getvalue())
         self.assertIn('"count": 1', self.output.getvalue())
 
-    def test_silent_delivery_keeps_private_details_out_of_console(self):
+    def test_silent_keeps_private_details_out_of_console_and_audit(self):
         title = "synthetic-private-inquiry-title"
         row = "synthetic-private-inquiry-body"
         self.evaluate.return_value = {"title": title, "rows": [{"title": row}]}
@@ -150,34 +146,11 @@ class DevAlertsCommandTests(TestCase):
         self.assertNotIn(title, self.output.getvalue() + self.errors.getvalue())
         self.assertNotIn(row, self.output.getvalue() + self.errors.getvalue())
         self.assertIn("[test_health] rows=1", self.output.getvalue())
-        self.post.assert_called_once()
-        receiver, payload = self.post.call_args.args
-        self.assertEqual(receiver, "https://hooks.example.invalid/test")
-        self.assertIn(
-            {"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*\n• title={row}"}},
-            payload["blocks"],
-        )
-        self.assert_audit("success")
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=True)
-    def test_silent_missing_receiver_does_not_dump_private_findings(self):
-        sentinel = "synthetic-private-inquiry"
-        self.evaluate.return_value = {"title": sentinel, "rows": [{"title": sentinel}]}
-        with self.assertRaisesMessage(CommandError, "DEV_ALERTS_WEBHOOK_URL"):
-            self.run_command("--silent")
-        self.assertNotIn(sentinel, self.output.getvalue() + self.errors.getvalue())
-        self.post.assert_not_called()
-        self.assert_audit("failed")
-
-    @override_settings(DEV_ALERTS_WEBHOOK_URL="", DEV_ALERTS_WEBHOOK_REQUIRED=False)
-    def test_silent_optional_receiver_does_not_dump_private_findings(self):
-        sentinel = "synthetic-private-inquiry"
-        self.evaluate.return_value = {"title": sentinel, "rows": [{"title": sentinel}]}
-        self.run_command("--silent")
-        self.assertNotIn(sentinel, self.output.getvalue() + self.errors.getvalue())
-        self.assertIn("[test_health] rows=1", self.output.getvalue())
-        self.post.assert_not_called()
-        self.assert_audit("success")
+        audit = self.assert_audit("success")
+        self.assertNotIn(title, str(audit.payload))
+        self.assertNotIn(row, str(audit.payload))
+        self.assertNotIn(row, audit.summary)
+        self.assertNotIn(title, audit.summary)
 
     def test_silent_dry_run_does_not_dump_private_findings(self):
         sentinel = "synthetic-private-inquiry"
@@ -185,56 +158,12 @@ class DevAlertsCommandTests(TestCase):
         self.run_command("--silent", "--dry-run")
         self.assertNotIn(sentinel, self.output.getvalue() + self.errors.getvalue())
         self.assertIn("[test_health] rows=1", self.output.getvalue())
-        self.post.assert_not_called()
         self.assert_audit("success")
-
-    def test_webhook_exception_does_not_log_secret_url_or_response(self):
-        sentinel = "synthetic-private-webhook-token"
-        self.post_patch.stop()
-        with patch.object(alerts.urllib.request, "urlopen", side_effect=ValueError(sentinel)):
-            with self.assertLogs(alerts.__name__, level="WARNING") as logs:
-                self.assertFalse(alerts._post_slack("https://example.invalid/secret", {}))
-        self.assertNotIn(sentinel, "\n".join(logs.output))
 
     def test_audit_write_failure_does_not_report_success(self):
         with patch.object(OpsAuditLog.objects, "create", side_effect=RuntimeError("private")):
             with self.assertRaisesMessage(CommandError, "invocation audit failed"):
                 self.run_command()
-
-    def test_local_receiver_failure_then_recovery_has_truthful_run_status(self):
-        requests = []
-        status = [503]
-
-        class Receiver(BaseHTTPRequestHandler):
-            def do_POST(self):
-                requests.append(self.rfile.read(int(self.headers["Content-Length"])))
-                self.send_response(status[0])
-                self.end_headers()
-
-            def log_message(self, *args):
-                pass
-
-        self.post_patch.stop()
-        self.evaluate.return_value = {"title": "Synthetic finding", "rows": [{"count": 1}]}
-        with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server:
-            thread = Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                with self.settings(DEV_ALERTS_WEBHOOK_URL=f"http://127.0.0.1:{server.server_port}"):
-                    with self.assertRaisesMessage(CommandError, "Slack delivery failed"):
-                        self.run_command()
-                    status[0] = 200
-                    self.run_command()
-            finally:
-                server.shutdown()
-                thread.join(timeout=5)
-        self.assertEqual(len(requests), 2)
-        self.assertIn(b"Synthetic finding", requests[1])
-        self.assertEqual(
-            list(OpsAuditLog.objects.filter(action="cron.check_dev_alerts")
-                 .order_by("id").values_list("result", flat=True)),
-            ["failed", "success"],
-        )
 
     def test_failed_audit_rule_excludes_its_own_cron_failures(self):
         for index in range(5):
