@@ -28,6 +28,7 @@ from academy.adapters.ai.detection.segment_dispatcher import (
 )
 
 logger = logging.getLogger(__name__)
+PDF_QUESTION_STEPS = 5
 
 # 문항 번호 패턴: "1.", "1)", "01.", "1 .", "문1.", "Q1." 등
 _QUESTION_NUM_RE = re.compile(
@@ -89,18 +90,20 @@ def run_pdf_question_pipeline(
 
     seg_result의 tmp_dirs는 dispatcher의 finally가 정리(register_pdf_seg_tmp_dirs).
     """
-    total_steps = 5
+    total_steps = PDF_QUESTION_STEPS
+    source_role = str(payload.get("source_role") or "problem").strip().lower()
+    is_support = source_role in {"answer", "explanation"}
 
-    # Step 1: 파일 분석 (PDF/이미지 감지)
-    record_progress(
-        job.id, "analyzing", 15,
-        step_index=1, step_total=total_steps,
-        step_name_display="파일 분석", step_percent=0,
-        tenant_id=tenant_id,
-    )
+    if not is_support:
+        # Step 1: 파일 분석 (PDF/이미지 감지)
+        record_progress(
+            job.id, "analyzing", 15,
+            step_index=1, step_total=total_steps,
+            step_name_display="파일 분석", step_percent=0,
+            tenant_id=tenant_id,
+        )
 
     # PDF/이미지 판별 + 페이지 이미지 렌더링 (크롭에 필요)
-    source_role = str(payload.get("source_role") or "problem").strip().lower()
     seg_result = segment_questions_multipage(
         local_path,
         prefer_exam_raster=source_role == "problem",
@@ -109,24 +112,24 @@ def run_pdf_question_pipeline(
     is_pdf = seg_result["is_pdf"]
     pages = seg_result["pages"]  # [{page_index, image_path, boxes}, ...]
 
-    record_progress(
-        job.id, "analyzing", 20,
-        step_index=1, step_total=total_steps,
-        step_name_display="파일 분석", step_percent=100,
-        tenant_id=tenant_id,
-    )
+    if not is_support:
+        record_progress(
+            job.id, "analyzing", 20,
+            step_index=1, step_total=total_steps,
+            step_name_display="파일 분석", step_percent=100,
+            tenant_id=tenant_id,
+        )
 
-    # Step 2: 텍스트 추출 + 텍스트 기반 문항 분할 (PDF만)
-    record_progress(
-        job.id, "segmenting", 35,
-        step_index=2, step_total=total_steps,
-        step_name_display="문항 분할", step_percent=0,
-        tenant_id=tenant_id,
-    )
+        # Step 2: 텍스트 추출 + 텍스트 기반 문항 분할 (PDF만)
+        record_progress(
+            job.id, "segmenting", 35,
+            step_index=2, step_total=total_steps,
+            step_name_display="문항 분할", step_percent=0,
+            tenant_id=tenant_id,
+        )
 
     text_blocks_by_page: Dict[int, List[Dict]] = {}
     full_text_by_page: Dict[int, str] = {}
-    questions: List[Dict] = []
     solution_tail_start: Optional[int] = None
     excluded_pages: set[int] = set()
     embedded_answers: List[Dict] = []
@@ -145,46 +148,7 @@ def run_pdf_question_pipeline(
             if not full_text_by_page.get(page_idx):
                 full_text_by_page[page_idx] = page_text
 
-        solution_tail_start = _find_solution_tail_start(
-            full_text_by_page,
-            pages,
-        )
-        if source_role == "problem":
-            labelled_start, embedded_answers = _find_embedded_choice_key(
-                full_text_by_page, pages,
-            )
-            if labelled_start is not None:
-                solution_tail_start = labelled_start
-        excluded_pages = _find_academy_review_cover_pages(
-            full_text_by_page,
-            pages,
-        )
-        if solution_tail_start is not None:
-            excluded_pages.update(
-                {
-                    p["page_index"]
-                    for p in pages
-                    if p["page_index"] >= solution_tail_start
-                }
-            )
-        questions = _build_question_list(
-            pages,
-            text_blocks_by_page,
-            excluded_page_indexes=excluded_pages,
-        )
-        _recover_missing_first_question_from_native_anchors(
-            questions,
-            text_blocks_by_page,
-        )
-        logger.info(
-            "PDF_SEGMENTATION_RESULT_USED | job_id=%s | questions=%d | "
-            "solution_tail_start=%s",
-            job.id,
-            len(questions),
-            solution_tail_start,
-        )
-
-    if source_role in {"answer", "explanation"}:
+    if is_support:
         if not is_pdf:
             full_text_by_page.update(_extract_ocr_page_texts(pages))
         entries = _extract_numbered_support_entries(
@@ -245,15 +209,47 @@ def run_pdf_question_pipeline(
             result["explanations"] = entries
         return AIResult.done(job.id, result)
 
-    # 텍스트·OCR 둘 다 실패 → OpenCV fallback (페이지 단위)
-    if not questions:
-        logger.info(
-            "PDF_FALLBACK_OPENCV | job_id=%s", job.id,
-        )
-        questions = _build_question_list(
+    # 보조 자료는 번호와 원본 페이지만 사용한다. 문제지는 빈 결과도 다시 만들지 않는다.
+    if is_pdf:
+        solution_tail_start = _find_solution_tail_start(
+            full_text_by_page,
             pages,
+        )
+        if source_role == "problem":
+            labelled_start, embedded_answers = _find_embedded_choice_key(
+                full_text_by_page, pages,
+            )
+            if labelled_start is not None:
+                solution_tail_start = labelled_start
+        excluded_pages = _find_academy_review_cover_pages(
+            full_text_by_page,
+            pages,
+        )
+        if solution_tail_start is not None:
+            excluded_pages.update(
+                {
+                    p["page_index"]
+                    for p in pages
+                    if p["page_index"] >= solution_tail_start
+                }
+            )
+
+    questions = _build_question_list(
+        pages,
+        text_blocks_by_page,
+        excluded_page_indexes=excluded_pages,
+    )
+    if is_pdf:
+        _recover_missing_first_question_from_native_anchors(
+            questions,
             text_blocks_by_page,
-            excluded_page_indexes=excluded_pages,
+        )
+        logger.info(
+            "PDF_SEGMENTATION_RESULT_USED | job_id=%s | questions=%d | "
+            "solution_tail_start=%s",
+            job.id,
+            len(questions),
+            solution_tail_start,
         )
 
     total_boxes = len(questions)
@@ -303,13 +299,6 @@ def run_pdf_question_pipeline(
         tenant_id=tenant_id,
     )
 
-    record_progress(
-        job.id, "matching", 85,
-        step_index=4, step_total=total_steps,
-        step_name_display="문항·해설 매칭", step_percent=100,
-        tenant_id=tenant_id,
-    )
-
     # Step 5: 문항 이미지 크롭 + R2 업로드
     record_progress(
         job.id, "cropping", 90,
@@ -338,13 +327,6 @@ def run_pdf_question_pipeline(
         if number in explanation_image_keys:
             explanation["image_key"] = explanation_image_keys[number]
             explanation["match_confidence"] = 1.0
-
-    record_progress(
-        job.id, "done", 100,
-        step_index=5, step_total=total_steps,
-        step_name_display="완료", step_percent=100,
-        tenant_id=tenant_id,
-    )
 
     # 하위 호환: boxes 필드 유지 (flat list)
     flat_boxes = [question["bbox"] for question in questions]

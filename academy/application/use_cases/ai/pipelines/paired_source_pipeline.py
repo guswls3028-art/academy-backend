@@ -9,6 +9,7 @@ from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
 from academy.adapters.ai.storage.downloader import cleanup_tmp_for_path, download_to_tmp
 from academy.application.use_cases.ai.pipelines.pdf_question_pipeline import (
+    PDF_QUESTION_STEPS,
     run_pdf_question_pipeline,
 )
 
@@ -195,5 +196,12 @@ def attach_paired_source_results(
     result_payload["source_issues"] = list(dict.fromkeys(source_issues))
     result_payload["paired_source_status"] = (
         "partial" if result_payload["source_issues"] else "complete"
+    )
+    # 같은 작업 ID를 쓰는 정답·해설까지 검수 결과에 반영한 뒤 한 번만 완료한다.
+    record_progress(
+        job.id, "done", 100,
+        step_index=PDF_QUESTION_STEPS, step_total=PDF_QUESTION_STEPS,
+        step_name_display="완료", step_percent=100,
+        tenant_id=tenant_id,
     )
     return AIResult.done(job.id, result_payload)

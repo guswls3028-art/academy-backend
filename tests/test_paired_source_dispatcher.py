@@ -1,4 +1,6 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import pytest
 
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
@@ -178,3 +180,68 @@ def test_dispatcher_does_not_erase_primary_explanation_without_paired_source(
     _download.assert_not_called()
     run_pipeline.assert_not_called()
     _cleanup.assert_not_called()
+
+
+@pytest.mark.parametrize("attachments", ["none", "complete", "failed_answer"])
+def test_segmentation_reports_progress_once_for_the_entire_job(monkeypatch, attachments):
+    from academy.application.use_cases.ai.pipelines import (
+        dispatcher, paired_source_pipeline as paired, pdf_question_pipeline as pipeline,
+    )
+
+    job = _job()
+    if attachments == "none":
+        for key in list(job.payload):
+            if key.startswith(("answer_", "explanation_")):
+                del job.payload[key]
+    progress = Mock()
+    monkeypatch.setattr(dispatcher, "_record_progress", progress)
+    monkeypatch.setattr(dispatcher, "download_to_tmp", lambda **kwargs: "problems.pdf")
+    monkeypatch.setattr(dispatcher, "cleanup_tmp_for_path", Mock())
+    monkeypatch.setattr(paired, "cleanup_tmp_for_path", Mock())
+    downloads = []
+
+    def download(*, download_url, job_id):
+        downloads.append((download_url, progress.call_args.args[2]))
+        if attachments == "failed_answer" and download_url.endswith("answers.pdf"):
+            raise OSError("synthetic download failure")
+        return download_url.rsplit("/", 1)[-1]
+
+    monkeypatch.setattr(paired, "download_to_tmp", download)
+    monkeypatch.setattr(pipeline, "segment_questions_multipage", lambda path, **kwargs: {
+        "is_pdf": path.endswith(".pdf"),
+        "pages": [{"page_index": 0, "image_path": path, "boxes": [(1, 2, 30, 40)],
+                   "numbers": [1], "has_embedded_text": True}],
+    })
+    monkeypatch.setattr(pipeline, "_extract_pdf_text", lambda path: (
+        {}, {0: "1. ④" if path == "answers.pdf" else "1. First question"},
+    ))
+    monkeypatch.setattr(pipeline, "_extract_ocr_page_texts", lambda pages: (
+        {0: "1. Teacher explanation"} if pages and pages[0]["image_path"] == "explanations.png" else {}
+    ))
+    monkeypatch.setattr(pipeline, "_attach_preserved_support_pages", Mock())
+    monkeypatch.setattr(pipeline, "_crop_and_upload_question_images", Mock(return_value={1: "q1.png"}))
+    monkeypatch.setattr(pipeline, "_crop_and_upload_explanation_images", Mock(return_value={}))
+    build = Mock(wraps=pipeline._build_question_list)
+    monkeypatch.setattr(pipeline, "_build_question_list", build)
+
+    result = dispatcher.handle_ai_job(job)
+    assert result.status == "DONE", result
+    events = progress.call_args_list
+    percents = [event.args[2] for event in events]
+    assert percents == sorted(percents)
+    assert all(event.args[0] == job.id and event.kwargs["tenant_id"] == "7" for event in events)
+    assert [e.args[1] for e in events].count("matching") == 1
+    assert percents.count(100) == 1 and events[-1].args == (job.id, "done", 100)
+    build.assert_called_once()
+    if attachments == "none":
+        assert not downloads
+        assert result.result["paired_source_status"] == "complete"
+        return
+    assert len(downloads) == 2 and all(percent < 100 for _, percent in downloads)
+    assert result.result["teacher_explanation_count"] == 1
+    if attachments == "failed_answer":
+        assert result.result["paired_source_status"] == "partial"
+        assert "answer_source_processing_failed" in result.result["source_issues"]
+    else:
+        assert result.result["paired_source_status"] == "complete"
+        assert result.result["answers"][0]["answer"] == "4"
