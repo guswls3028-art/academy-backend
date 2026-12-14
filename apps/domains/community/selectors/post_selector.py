@@ -2,6 +2,7 @@ from typing import Optional
 
 from django.db.models import Prefetch, QuerySet, Q, Count, Exists, F, OuterRef
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from apps.domains.community.models import (
     PostAttachment,
@@ -44,6 +45,22 @@ def _base_queryset(qs: QuerySet) -> QuerySet:
 def _exclude_platform_support(qs: QuerySet) -> QuerySet:
     """일반 커뮤니티/게시판 목록에서 비공개 개발자 문의를 제외."""
     return qs.exclude(platform_support_q())
+
+
+def count_published_student_questions(tenant) -> int:
+    """Count published student questions across all dates without loading private post data."""
+    now = timezone.now()
+    posts = PostEntity.objects.filter(
+        Q(published_at__isnull=True) | Q(published_at__lte=now),
+        tenant=tenant,
+        post_type="qna",
+        status="published",
+        created_at__lte=now,
+        author_role="student",
+        created_by__tenant=tenant,
+        created_by__deleted_at__isnull=True,
+    )
+    return _exclude_platform_support(posts).count()
 
 
 def get_pending_post_counts(tenant, *, include_staff_qna: bool = True) -> dict[str, int]:
@@ -138,8 +155,9 @@ def get_admin_post_list(
     q: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
-) -> tuple[QuerySet, int]:
-    """관리자용 목록. 필터: post_type, lecture, q(서버 검색). 페이지네이션."""
+    qna_filter: Optional[str] = None,
+) -> tuple[QuerySet, int, dict[str, int] | None]:
+    """Return one staff page, its matching total and optional pre-search Q&A counts."""
     qs = _exclude_platform_support(PostEntity.objects.filter(tenant=tenant)).filter(
         _EXCLUDE_DELETED_AUTHOR, Q(created_by__isnull=True) | Q(created_by__tenant=tenant),
     )
@@ -150,20 +168,34 @@ def get_admin_post_list(
         qs = qs.filter(post_type=post_type)
     if lecture_id is not None:
         qs = qs.filter(Exists(mappings.filter(post_id=OuterRef("pk"), node__lecture_id=lecture_id)))
+    replies = PostReply.objects.filter(tenant=tenant, post_id=OuterRef("pk"))
+    qna_counts = None
+    if qna_filter is not None:
+        has_reply = Exists(replies)
+        qna_counts = qs.aggregate(all=Count("pk"), resolved=Count("pk", filter=has_reply))
+        qna_counts["pending"] = qna_counts["all"] - qna_counts["resolved"]
+        if qna_filter != "all":
+            qs = qs.filter(has_reply if qna_filter == "resolved" else ~has_reply)
+
+    q = (q or "").strip()[:100]
     if q:
-        q = q.strip()[:100]
-        if q:
-            qs = qs.filter(
-                Q(title__icontains=q)
-                | Q(content__icontains=q)
-                | Q(author_display_name__icontains=q)
-                | Q(category_label__icontains=q)
+        matches = (
+            Q(title__icontains=q)
+            | Q(content__icontains=q)
+            | Q(author_display_name__icontains=q)
+            | Q(category_label__icontains=q)
+        )
+        if qna_filter is not None:
+            matching_lectures = mappings.filter(
+                Q(node__lecture__title__icontains=q) | Q(node__lecture__name__icontains=q),
+                post_id=OuterRef("pk"),
             )
-    total = qs.count()
+            matches |= Q(created_by__name__icontains=q) | Exists(matching_lectures)
+        qs = qs.filter(matches)
+    total = qna_counts[qna_filter] if qna_counts is not None and not q else qs.count()
     offset = (page - 1) * page_size
     # Count each relation independently: joining replies and likes multiplies rows.
     likes = PostLike.objects.filter(tenant=tenant, post_id=OuterRef("pk"))
-    replies = PostReply.objects.filter(tenant=tenant, post_id=OuterRef("pk"))
 
     def count_by_post(related):
         return Coalesce(related.order_by().values("post_id").annotate(n=Count("pk")).values("n"), 0)
@@ -176,7 +208,7 @@ def get_admin_post_list(
         Prefetch("mappings", queryset=mappings.select_related("node__lecture", "node__session")),
         Prefetch("attachments", queryset=PostAttachment.objects.filter(tenant=tenant)),
     )
-    return page_qs[offset : offset + page_size], total
+    return page_qs[offset : offset + page_size], total, qna_counts
 
 
 def get_post_counts_by_node(tenant, post_type: str, *, visible_node_ids: set[int] | None = None) -> dict:

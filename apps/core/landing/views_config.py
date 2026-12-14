@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -54,11 +54,20 @@ class LandingPublicView(APIView):
             return Response({"has_landing": False}, status=200)
 
         config = resolve_image_urls(pub_config)
-        return Response({
+        data = {
             "has_landing": True,
             "template_key": config.get("template_key", landing.template_key),
             "config": config,
-        })
+        }
+        if tenant.code == "tchul":
+            from apps.domains.community.selectors.post_selector import count_published_student_questions
+
+            try:
+                data["qna_total"] = count_published_student_questions(tenant)
+            except DatabaseError:
+                # Keep the published landing available without inventing a zero.
+                logger.warning("landing_qna_total_unavailable", extra={"tenant_id": tenant.pk})
+        return Response(data)
 
 
 class LandingHasPublishedView(APIView):
