@@ -4,14 +4,14 @@
 원본 보고서가 이후 변경되어도 게시물은 박힌 그대로.
 
 URL:
-  - POST   /api/v1/landing-public/matchup-showcase/publish/         (staff: hit_report_id → snapshot publish)
+  - POST   /api/v1/landing-public/matchup-showcase/publish/         (owner/admin: hit_report_id → snapshot publish)
   - GET    /api/v1/landing-public/matchup-showcase/                  (public list, status+window 필터)
   - GET    /api/v1/landing-public/matchup-showcase/{id}/             (public detail, expired 시 카드만)
   - GET    /api/v1/landing-public/matchup-showcase/{id}/pdf/         (public PDF stream, xframe_exempt)
   - GET    /api/v1/landing-public/matchup-showcase/{id}/preview/     (public cached JPEG)
-  - PATCH  /api/v1/landing-public/matchup-showcase/{id}/             (staff: title/desc/visibility)
-  - POST   /api/v1/landing-public/matchup-showcase/{id}/unpublish/   (staff hide)
-  - DELETE /api/v1/landing-public/matchup-showcase/{id}/             (staff: hide; soft)
+  - PATCH  /api/v1/landing-public/matchup-showcase/{id}/             (owner/admin: title/desc/visibility)
+  - POST   /api/v1/landing-public/matchup-showcase/{id}/unpublish/   (owner/admin hide)
+  - DELETE /api/v1/landing-public/matchup-showcase/{id}/             (owner/admin: hide; soft)
 
 학원장 데이터 immutable 정책 ([[project_matchup_immutable_policy_2026_05_06]]):
   - MatchupHitReport / MatchupHitReportEntry 본체는 READ ONLY (SELECT only)
@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from functools import cached_property
 from typing import Any
 
 from django.http import HttpResponse, StreamingHttpResponse
@@ -35,9 +36,11 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
-from apps.core.permissions import TenantResolved, TenantResolvedAndStaff, is_effective_staff
+from apps.core.landing._helpers import check_landing_admin_role
+from apps.core.permissions import TenantResolved, is_effective_staff
 from apps.support.landing_public.matchup_preview import (
     delete_matchup_preview_assets,
     get_cached_matchup_preview,
@@ -98,13 +101,11 @@ def _matchup_upload_snapshot_key(*, tenant_id: int, file_name: str) -> str:
     )
 
 
-def _viewer_is_staff(request) -> bool:
-    """학원 staff 인지 판단 (TenantResolved 통과 전제)."""
-    user = request.user
-    if not user.is_authenticated:
-        return False
-    tenant = getattr(request, "tenant", None)
-    return is_effective_staff(user, tenant)
+class _ShowcaseAdmin(BasePermission):
+    message = "홈페이지 적중보고서는 원장 또는 관리자만 게시하고 관리할 수 있습니다."
+
+    def has_permission(self, request, view):
+        return view.can_manage_showcase
 
 
 def _parse_dt_strict(raw: Any, field_name: str):
@@ -134,10 +135,18 @@ class PublicMatchupShowcaseViewSet(viewsets.GenericViewSet):
 
     queryset = PublicMatchupShowcase.objects.all()
 
+    @cached_property
+    def can_manage_showcase(self) -> bool:
+        user = self.request.user
+        return bool(
+            user and user.is_authenticated and user.is_active
+            and getattr(self.request, "tenant", None) and check_landing_admin_role(self.request)
+        )
+
     def get_permissions(self):
         if self.action in ("list", "retrieve", "record_view", "pdf_stream", "preview_image"):
             return [TenantResolved()]
-        return [TenantResolvedAndStaff()]
+        return [_ShowcaseAdmin()]
 
     def _resolve_tenant_for_public_access(self):
         """학생 카톡 share URL (iframe PDF) 비로그인 진입 path 보장.
@@ -166,7 +175,7 @@ class PublicMatchupShowcaseViewSet(viewsets.GenericViewSet):
         if not tenant:
             return PublicMatchupShowcase.objects.none()
         qs = PublicMatchupShowcase.objects.filter(tenant=tenant)
-        if not _viewer_is_staff(self.request):
+        if not self.can_manage_showcase:
             now = timezone.now()
             has_snapshot = ~Q(snapshot_pdf_key="") & Q(snapshot_at__isnull=False)
             started = Q(published_at__isnull=True) | Q(published_at__lte=now)
@@ -210,21 +219,21 @@ class PublicMatchupShowcaseViewSet(viewsets.GenericViewSet):
         return payload
 
     def list(self, request, *args, **kwargs):
-        viewer_is_staff = _viewer_is_staff(request)
+        viewer_is_staff = self.can_manage_showcase
         qs = self.get_queryset()
         items = [self._serialize_card(o, viewer_is_staff=viewer_is_staff) for o in qs[:50]]
         return Response({"results": items, "count": len(items)})
 
     def retrieve(self, request, *args, **kwargs):
         obj = self.get_object()
-        viewer_is_staff = _viewer_is_staff(request)
+        viewer_is_staff = self.can_manage_showcase
         return Response(self._serialize_card(obj, viewer_is_staff=viewer_is_staff))
 
     @extend_schema(request=None, responses={200: PublicViewCountSerializer})
     @action(detail=True, methods=["post"], url_path="view")
     def record_view(self, request, pk=None):
         obj = self.get_object()
-        if not _viewer_is_staff(request):
+        if not is_effective_staff(request.user, request.tenant):
             from django.db.models import F
 
             PublicMatchupShowcase.objects.filter(pk=obj.pk).update(view_count=F("view_count") + 1)
@@ -240,7 +249,7 @@ class PublicMatchupShowcaseViewSet(viewsets.GenericViewSet):
         - 원본 R2 storage 객체를 in-memory로 fetch 후 반환 (signed CDN URL은 follow-up)
         """
         obj = self.get_object()
-        viewer_is_staff = _viewer_is_staff(request)
+        viewer_is_staff = self.can_manage_showcase
         if not (obj.is_publicly_visible() or viewer_is_staff):
             return Response({"detail": "비공개"}, status=status.HTTP_403_FORBIDDEN)
         if not obj.snapshot_pdf_key:
@@ -262,7 +271,7 @@ class PublicMatchupShowcaseViewSet(viewsets.GenericViewSet):
     def preview_image(self, request, pk=None):
         """Return one cached JPEG comparison page instead of browser PDF rendering."""
         obj = self.get_object()
-        viewer_is_staff = _viewer_is_staff(request)
+        viewer_is_staff = self.can_manage_showcase
         if not (obj.is_publicly_visible() or viewer_is_staff):
             return Response({"detail": "비공개"}, status=status.HTTP_403_FORBIDDEN)
         if not obj.snapshot_pdf_key:

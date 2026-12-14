@@ -50,14 +50,14 @@ class NotificationPreviewViewValidationTests(TestCase):
         request.tenant = self.tenant
         return view.as_view()(request)
 
-    def test_generic_staff_cannot_preview_or_confirm_external_messages(self):
+    def test_revoked_staff_cannot_preview_or_confirm_external_messages(self):
         staff = User.objects.create_user(
             username="msg-preview-staff",
             password="test1234",
             tenant=self.tenant,
             is_staff=True,
         )
-        TenantMembership.ensure_active(tenant=self.tenant, user=staff, role="staff")
+        TenantMembership.objects.create(tenant=self.tenant, user=staff, role="staff", is_active=False)
 
         cases = (
             (
@@ -615,6 +615,7 @@ class NotificationPreviewConfirmDurabilityTests(TestCase):
         mock_enqueue,
         _mock_allowed,
     ):
+        TenantMembership.objects.filter(tenant=self.tenant, user=self.admin).update(role="staff")
         token = self._token()
 
         response = self._confirm(token)

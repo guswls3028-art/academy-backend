@@ -22,7 +22,6 @@ from apps.domains.messaging.notification_dispatch import (
     consume_preview_token_and_execute,
 )
 from apps.domains.messaging.scheduled import MessagingHourlyQuotaExceeded
-from apps.domains.messaging.permissions import can_send_messages
 from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
 
 logger = logging.getLogger(__name__)
@@ -135,12 +134,7 @@ def _context_source_override_detail(context_conflicts, per_student_conflicts):
     return "context_source가 생성한 변수는 요청 값으로 덮어쓸 수 없습니다. " + "; ".join(parts)
 
 
-def _messaging_access_error(request, tenant):
-    if not can_send_messages(request, tenant):
-        return Response(
-            {"detail": "알림톡 발송 권한이 없습니다. 관리자 또는 강사 권한이 필요합니다."},
-            status=http_status.HTTP_403_FORBIDDEN,
-        )
+def _messaging_access_error(tenant):
     from apps.domains.messaging.policy import (
         get_messaging_disabled_reason,
         is_messaging_disabled,
@@ -185,7 +179,7 @@ class AttendanceNotificationPreviewView(APIView):
         tenant = getattr(request, "tenant", None)
         if not tenant:
             return Response({"detail": "테넌트 정보가 없습니다."}, status=http_status.HTTP_400_BAD_REQUEST)
-        access_error = _messaging_access_error(request, tenant)
+        access_error = _messaging_access_error(tenant)
         if access_error:
             return access_error
 
@@ -291,7 +285,7 @@ class AttendanceNotificationConfirmView(APIView):
         tenant = getattr(request, "tenant", None)
         if not tenant:
             return Response({"detail": "테넌트 정보가 없습니다."}, status=http_status.HTTP_400_BAD_REQUEST)
-        access_error = _messaging_access_error(request, tenant)
+        access_error = _messaging_access_error(tenant)
         if access_error:
             return access_error
 
@@ -365,7 +359,7 @@ class ManualNotificationPreviewView(APIView):
         tenant = getattr(request, "tenant", None)
         if not tenant:
             return Response({"detail": "테넌트 정보가 없습니다."}, status=http_status.HTTP_400_BAD_REQUEST)
-        access_error = _messaging_access_error(request, tenant)
+        access_error = _messaging_access_error(tenant)
         if access_error:
             return access_error
 
@@ -574,7 +568,7 @@ class ManualNotificationConfirmView(APIView):
         tenant = getattr(request, "tenant", None)
         if not tenant:
             return Response({"detail": "테넌트 정보가 없습니다."}, status=http_status.HTTP_400_BAD_REQUEST)
-        access_error = _messaging_access_error(request, tenant)
+        access_error = _messaging_access_error(tenant)
         if access_error:
             return access_error
 

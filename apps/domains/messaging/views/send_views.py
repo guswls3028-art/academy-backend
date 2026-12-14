@@ -14,7 +14,6 @@ from django.utils import timezone
 
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.messaging.models import MessageTemplate
-from apps.domains.messaging.permissions import can_send_messages
 from apps.domains.messaging.selectors import HOURLY_SEND_LIMIT, get_hourly_notification_usage
 from apps.domains.messaging.serializers import SendMessageRequestSerializer, SendMessageResponseSerializer
 from apps.domains.messaging.services.manual_send_requests import execute_manual_send_request
@@ -66,12 +65,6 @@ class SendMessageView(APIView):
     @extend_schema(request=SendMessageRequestSerializer, responses={200: SendMessageResponseSerializer})
     def post(self, request):
         tenant = request.tenant
-        if not can_send_messages(request, tenant):
-            return Response(
-                {"detail": "알림톡 발송 권한이 없습니다. 관리자 또는 강사 권한이 필요합니다."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
         from apps.domains.messaging.policy import (
             get_messaging_disabled_reason,
             is_messaging_disabled,

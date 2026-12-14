@@ -118,7 +118,7 @@ class StorageMatchupRoleBoundaryTests(TestCase):
                 self.assertContains(client.get("/api/v1/storage/inventory/?scope=admin"), f"Saved by {role}")
 
     def test_limited_roles_cannot_enter_matchup_even_with_global_staff_flags(self):
-        for role in ("student", "parent", "staff"):
+        for role in ("student", "parent"):
             with self.subTest(role=role):
                 client = self.client_for(role)
                 self.assertEqual(client.get("/api/v1/matchup/hit-reports/").status_code, 403)
@@ -130,8 +130,8 @@ class StorageMatchupRoleBoundaryTests(TestCase):
                 self.other_report.refresh_from_db()
                 self.assertEqual(self.other_report.title, "Other")
 
-    def test_teacher_cannot_read_or_edit_another_authors_report(self):
-        for role in ("teacher",):
+    def test_teacher_and_staff_cannot_read_or_edit_another_authors_report(self):
+        for role in ("teacher", "staff"):
             with self.subTest(role=role):
                 client = self.client_for(role)
                 response = client.get("/api/v1/matchup/hit-reports/")
@@ -145,6 +145,26 @@ class StorageMatchupRoleBoundaryTests(TestCase):
                 self.assertEqual(edit.status_code, 403, edit.content)
                 self.other_report.refresh_from_db()
                 self.assertEqual(self.other_report.title, "Other")
+
+    def test_staff_can_edit_and_reload_own_draft_without_global_flags(self):
+        user = self.users["staff"]
+        user.is_staff = False
+        user.save(update_fields=["is_staff"])
+        report = MatchupHitReport.objects.create(
+            tenant=self.tenant, document=self.document, author=user, title="Assistant",
+        )
+        client = self.client_for("staff")
+        url = f"/api/v1/matchup/hit-reports/{report.pk}/"
+        saved = client.patch(url, {"title": "Assistant draft"}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertContains(client.get("/api/v1/matchup/hit-reports/"), "Assistant draft")
+        report.refresh_from_db()
+        self.assertEqual(report.title, "Assistant draft")
+        report.status = "submitted"
+        report.save(update_fields=["status"])
+        self.assertEqual(client.patch(url, {"title": "Changed"}, format="json").status_code, 403)
+        report.refresh_from_db()
+        self.assertEqual(report.title, "Assistant draft")
 
     def test_author_can_edit_draft_but_cannot_bypass_submitted_lock(self):
         client = self.client_for("teacher")

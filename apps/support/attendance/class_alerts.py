@@ -64,7 +64,7 @@ def authorized_session(request, session_id, *, lock=False):
 def can_schedule_alerts(session, actor_id):
     from apps.domains.results.services.weekly_guide_access import guide_membership
 
-    return actor_id is not None and guide_membership(session.lecture.tenant, actor_id, session.lecture_id) is not None
+    return actor_id is not None and guide_membership(session.lecture.tenant, actor_id) is not None
 
 
 def preview_receipt(session, user, key):

@@ -1,7 +1,7 @@
 import os
 
 from apps.core.models import Program, TenantMembership
-from apps.domains.results.models.weekly_guide import WeeklyGuideGrant
+from apps.core.services.tenant_access import STAFF_ROLES
 
 
 def weekly_guide_enabled(tenant):
@@ -16,24 +16,14 @@ def weekly_guide_enabled(tenant):
     return False
 
 
-def guide_membership(tenant, user_id, lecture_id):
-    member = TenantMembership.objects.filter(
+def guide_membership(tenant, user_id):
+    return TenantMembership.objects.filter(
         tenant=tenant,
         user_id=user_id,
         is_active=True,
         user__is_active=True,
-        role__in=["owner", "admin", "teacher", "staff"],
+        role__in=STAFF_ROLES,
     ).first()
-    if member and (
-        member.role != "staff"
-        or WeeklyGuideGrant.objects.filter(
-            lecture_id=lecture_id,
-            lecture__tenant=tenant,
-            membership=member,
-        ).exists()
-    ):
-        return member
-    return None
 
 
 def require_guide_access(request, session):
@@ -42,7 +32,7 @@ def require_guide_access(request, session):
     tenant = getattr(request, "tenant", None)
     if not weekly_guide_enabled(tenant) or session.lecture.tenant_id != tenant.pk:
         raise NotFound()
-    member = guide_membership(tenant, getattr(request.user, "pk", None), session.lecture_id)
+    member = guide_membership(tenant, getattr(request.user, "pk", None))
     if member is None:
-        raise PermissionDenied("이 강의의 주간 안내 권한이 필요합니다.")
+        raise PermissionDenied("현재 학원의 교직원만 주간 안내를 사용할 수 있습니다.")
     return member

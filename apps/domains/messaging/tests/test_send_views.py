@@ -1,5 +1,6 @@
 from datetime import timedelta
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -884,33 +885,44 @@ class SendMessageViewTests(TestCase):
         self.assertIn("send_to", response.data)
         enqueue_alimtalk.assert_not_called()
 
-    def test_staff_membership_cannot_send_manual_messages(self):
-        staff_user = User.objects.create_user(
-            username="msg-send-staff",
-            password="test1234",
-            tenant=self.tenant,
-            is_staff=True,
-        )
-        TenantMembership.ensure_active(tenant=self.tenant, user=staff_user, role="staff")
-        request = self.factory.post(
-            "/api/v1/messaging/send/",
-            data={
-                "send_to": "student",
+    def test_staff_can_send_once_to_each_selected_student_and_parent(self):
+        actor = User.objects.create_user(username="msg-send-staff", tenant=self.tenant)
+        TenantMembership.ensure_active(tenant=self.tenant, user=actor, role="staff")
+        for target, phone in (("student", self.student.phone), ("parent", self.student.parent_phone)):
+            data = {
+                "client_request_id": str(uuid4()),
+                "send_to": target,
                 "student_ids": [self.student.id],
-                "raw_body": "직원이 직접 발송하는 안내입니다.",
-                "block_category": "default",
-            },
-            format="json",
-        )
-        force_authenticate(request, user=staff_user)
-        request.user = staff_user
+                "raw_body": "조교가 직접 발송하는 안내입니다.",
+                "block_category": "attendance",
+            }
+            with (
+                self.subTest(target=target),
+                patch("apps.domains.messaging.services.get_tenant_site_url", return_value="https://example.test"),
+                patch("apps.domains.messaging.services.enqueue_alimtalk", return_value=True) as enqueue,
+            ):
+                for _ in range(2):
+                    request = self.factory.post("/api/v1/messaging/send/", data=data, format="json")
+                    force_authenticate(request, user=actor)
+                    request.tenant = self.tenant
+                    response = self._send(request)
+                    self.assertEqual(response.status_code, 200, response.data)
+                enqueue.assert_called_once()
+                self.assertEqual(enqueue.call_args.kwargs["to"], phone)
+                self.assertEqual(enqueue.call_args.kwargs["target_type"], target)
+                self.assertEqual(enqueue.call_args.kwargs["target_id"], self.student.pk)
+        self.assertEqual(ScheduledNotification.objects.filter(
+            tenant=self.tenant, status=ScheduledNotification.Status.SENT,
+        ).count(), 2)
+
+    def test_student_cannot_send_even_with_global_staff_flag(self):
+        user = self.student.user
+        user.is_staff = True
+        request = self.factory.post("/api/v1/messaging/send/", {}, format="json")
+        force_authenticate(request, user=user)
         request.tenant = self.tenant
-
-        with patch("apps.domains.messaging.services.enqueue_alimtalk", return_value=True) as enqueue_alimtalk:
-            response = self._send(request)
-
-        self.assertEqual(response.status_code, 403)
-        enqueue_alimtalk.assert_not_called()
+        self.assertEqual(self._send(request).status_code, 403)
+        self.assertFalse(ScheduledNotification.objects.exists())
 
     def test_student_template_category_is_saved_as_default(self):
         request = self.factory.post(

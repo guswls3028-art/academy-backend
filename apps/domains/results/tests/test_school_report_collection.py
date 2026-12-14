@@ -284,11 +284,12 @@ class SchoolReportCollectionTests(TestCase):
             self.assertEqual(self.preview_alimtalk(students=[self.outside]).status_code, 400)
             self.assertEqual(self.preview_alimtalk(context={"시험명": "잘못된 회차"}).status_code, 400)
             self.assertEqual(self.request_scores(self.student).data["requested"], 1)
-            roster = self.call("school-report-roster", self.teacher, query=TERM)
+            assistant = self.user(self.tenant, "assistant", "staff")
+            roster = self.call("school-report-roster", assistant, query=TERM)
             self.assertTrue(roster.data["alimtalk_available"])
             self.assertFalse(roster.data["results"][0]["can_request"])
             self.assertTrue(roster.data["results"][0]["can_request_alimtalk"])
-            preview = self.preview_alimtalk()
+            preview = self.preview_alimtalk(user=assistant)
             self.assertEqual(preview.status_code, 200, preview.data)
             recipient = preview.data["recipients"][0]
             self.assertIn(
@@ -309,7 +310,7 @@ class SchoolReportCollectionTests(TestCase):
             self.assertEqual(self.confirm_alimtalk(stale.data["preview_token"]).status_code, 409)
             template.solapi_status = "PENDING"
             template.save(update_fields=["solapi_status"])
-            self.assertEqual(self.confirm_alimtalk(preview.data["preview_token"]).status_code, 409)
+            self.assertEqual(self.confirm_alimtalk(preview.data["preview_token"], user=assistant).status_code, 409)
             dispatch.assert_not_called()
             template.solapi_status = "APPROVED"
             template.save(update_fields=["solapi_status"])
@@ -319,10 +320,10 @@ class SchoolReportCollectionTests(TestCase):
             observer = User.objects.get(username="qa-school-observer")
             observer.phone = "01000005678"
             observer.save(update_fields=["phone"])
-            sent = self.confirm_alimtalk(preview.data["preview_token"])
+            sent = self.confirm_alimtalk(preview.data["preview_token"], user=assistant)
             self.assertEqual(sent.status_code, 200, sent.data)
             self.assertEqual(sent.data["pending_count"], 1)
-            self.assertEqual(self.confirm_alimtalk(preview.data["preview_token"]).data, sent.data)
+            self.assertEqual(self.confirm_alimtalk(preview.data["preview_token"], user=assistant).data, sent.data)
             dispatch.assert_called_once()
             self.assertEqual(outboxes.count(), 1)
             self.assertEqual(outboxes.get().payload["target_type"], "student")

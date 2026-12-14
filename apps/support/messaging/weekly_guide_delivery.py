@@ -1,4 +1,4 @@
-"""Provider-time check for the exact recipient, lecture delegation and durable occurrence."""
+"""Provider-time check for the exact recipient, active staff membership and durable occurrence."""
 
 from uuid import UUID
 
@@ -48,7 +48,7 @@ def weekly_guide_delivery_is_current(data, tenant_id, business_key):
         return False
     session = receipt.session
     tenant = session.lecture.tenant
-    if not weekly_guide_enabled(tenant) or not guide_membership(tenant, receipt.actor_id, session.lecture_id):
+    if not weekly_guide_enabled(tenant) or not guide_membership(tenant, receipt.actor_id):
         return False
     enrollment = (
         Enrollment.objects.filter(

@@ -293,7 +293,7 @@ class RegistrationNoticesTests(APITestCase):
         original.refresh_from_db()
         self.assertNotIn("domain_object_id", original.payload)
 
-    def test_invalid_foreign_or_staff_override_cannot_write_or_read_another_actor(self):
+    def test_invalid_and_foreign_rejected_and_staff_choices_keep_actor_isolation(self):
         self.assertEqual(self.latest().status_code, 204)
         self.assertEqual(self.post(student_notice="unknown").status_code, 400)
         other = Tenant.objects.create(code="other-registration-notice", name="other")
@@ -304,7 +304,18 @@ class RegistrationNoticesTests(APITestCase):
         self.assertEqual(self.post().status_code, 201)
         self.client.force_authenticate(self.make_actor("staff"))
         self.assertEqual(self.latest().status_code, 204)
+        staff_result = self.post(student_notice="send", parent_notice="skip")
+        self.assertEqual(staff_result.status_code, 201, staff_result.data)
+        self.assertEqual(self.latest().data, staff_result.data)
+        self.assertEqual(staff_result.data["students"][0]["student"]["status"], "queued")
+        self.assertEqual(staff_result.data["students"][0]["parent"]["status"], "skipped")
+        self.assertEqual(self.post(student_notice="send", parent_notice="skip").data, staff_result.data)
+        self.assertEqual(EnrollmentNoticeRegistration.objects.count(), 2)
+        self.client.force_authenticate(self.actor)
+        self.assertEqual(self.latest().data["students"][0]["parent"]["status"], "queued")
+        self.client.force_authenticate(self.student.user)
         self.assertEqual(self.post(student_notice="send").status_code, 403)
+        self.assertEqual(EnrollmentNoticeRegistration.objects.count(), 2)
 
     def test_changed_contact_does_not_send_and_fails_observably(self):
         self.post(parent_notice="skip")

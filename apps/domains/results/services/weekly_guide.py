@@ -15,7 +15,7 @@ class GuideConflict(APIException):
     default_detail = "내용이나 대상이 변경되었습니다. 최신 내용을 다시 확인해 주세요."
 
 
-def guide_state(tenant, session, schedule, *, can_manage_grants=False):
+def guide_state(tenant, session, schedule):
     guide = WeeklyGuide.objects.filter(session=session).first()
     students = list(visible_students(tenant, session, schedule))
     sent = dict(
@@ -56,7 +56,7 @@ def guide_state(tenant, session, schedule, *, can_manage_grants=False):
         "version": guide.version if guide else 0,
         "common": {k: (guide.common if guide else {}).get(k, "") for k in COMMON_FIELDS},
         "students": rows,
-        "can_manage_grants": can_manage_grants,
+        "can_manage_grants": False,  # Keep older clients from offering lecture-specific grants.
     }
 
 
