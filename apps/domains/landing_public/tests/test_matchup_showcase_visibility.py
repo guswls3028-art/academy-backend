@@ -68,6 +68,42 @@ class PublicMatchupShowcaseVisibilityTests(TestCase):
             force_authenticate(request, user=self.owner)
         return request
 
+    def test_teaching_roles_cannot_publish_or_manage_private_snapshots(self):
+        obj = PublicMatchupShowcase.objects.create(
+            tenant=self.tenant, title="Private", status=PublicMatchupShowcase.Status.DRAFT,
+        )
+        for role in ("teacher", "staff"):
+            user = User.objects.create_user(
+                username=f"showcase-{role}", tenant=self.tenant, is_staff=True, is_superuser=True,
+            )
+            TenantMembership.ensure_active(tenant=self.tenant, user=user, role=role)
+            for method, action in (
+                ("post", "publish"), ("post", "publish_upload"), ("patch", "partial_update"),
+                ("post", "unpublish"), ("delete", "destroy"), ("get", "retrieve"),
+            ):
+                with self.subTest(role=role, action=action):
+                    request = self._request(method, "/api/v1/landing-public/matchup-showcase/")
+                    force_authenticate(request, user=user)
+                    kwargs = {} if action in ("publish", "publish_upload") else {"pk": obj.pk}
+                    response = PublicMatchupShowcaseViewSet.as_view({method: action})(request, **kwargs)
+                    self.assertEqual(response.status_code, 404 if method == "get" else 403, response.data)
+        obj.refresh_from_db()
+        self.assertEqual(obj.status, PublicMatchupShowcase.Status.DRAFT)
+        self.assertEqual(PublicMatchupShowcase.objects.count(), 1)
+
+    def test_admin_can_update_and_reload_draft_without_global_flags(self):
+        admin = User.objects.create_user(username="showcase-admin", tenant=self.tenant)
+        TenantMembership.ensure_active(tenant=self.tenant, user=admin, role="admin")
+        obj = PublicMatchupShowcase.objects.create(
+            tenant=self.tenant, title="Private", status=PublicMatchupShowcase.Status.DRAFT,
+        )
+        for method, action in (("patch", "partial_update"), ("get", "retrieve")):
+            request = self._request(method, "/", {"title": "Updated"} if method == "patch" else {})
+            force_authenticate(request, user=admin)
+            response = PublicMatchupShowcaseViewSet.as_view({method: action})(request, pk=obj.pk)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["title"], "Updated")
+
     def test_publish_retry_reuses_unexpired_published_snapshot(self):
         existing = PublicMatchupShowcase.objects.create(
             tenant=self.tenant,
