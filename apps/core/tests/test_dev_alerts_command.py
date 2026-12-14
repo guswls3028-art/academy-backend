@@ -115,7 +115,10 @@ class DevAlertsCommandTests(TestCase):
             self.run_command()
         healthy_rule.evaluate.assert_called_once()
         self.assertIn("[other_health]", self.output.getvalue())
-        self.assert_audit("failed")
+        audit = self.assert_audit("failed")
+        self.assertIn("Other health 1건", audit.summary)
+        self.assertEqual(audit.payload["rule_counts"], {"other_health": 1})
+        self.assertNotIn("private", audit.error)
 
     def test_dry_run_still_fails_when_rule_evaluation_fails(self):
         self.evaluate.side_effect = RuntimeError("private")

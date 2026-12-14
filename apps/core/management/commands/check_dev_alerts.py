@@ -770,11 +770,13 @@ def _record_cron_invocation(
             "dry_run": bool(opts.get("dry_run")),
         }
         payload.update(details or {})
-        summary = "운영 점검 실패"
-        if result == "success":
-            counts = payload["rule_counts"]
-            findings = [f"{rule.label} {counts[rule.key]}건" for rule in RULES if rule.key in counts]
-            summary = "운영 점검 완료 · " + (" · ".join(findings) or "발견 사항 없음")
+        summary = "운영 점검 완료" if result == "success" else "운영 점검 실패"
+        counts = payload.get("rule_counts", {})
+        findings = [f"{rule.label} {counts[rule.key]}건" for rule in RULES if rule.key in counts]
+        if findings:
+            summary += " · " + " · ".join(findings)
+        elif result == "success":
+            summary += " · 발견 사항 없음"
         OpsAuditLog.objects.create(
             action=CRON_AUDIT_ACTION,
             summary=summary[:255],
@@ -813,7 +815,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         try:
-            details = self._handle(*args, **opts)
+            details, failures = self._handle(*args, **opts)
         except CommandError as exc:
             _record_cron_invocation(opts, result="failed", error=str(exc))
             raise
@@ -821,6 +823,10 @@ class Command(BaseCommand):
             error = f"check_dev_alerts failed ({type(exc).__name__})"
             _record_cron_invocation(opts, result="failed", error=error)
             raise CommandError(error) from None
+        if failures:
+            error = "; ".join(failures)
+            _record_cron_invocation(opts, result="failed", error=error, details=details)
+            raise CommandError(error)
         _record_cron_invocation(opts, result="success", details=details)
 
     def _handle(self, *args, **opts):
@@ -851,15 +857,13 @@ class Command(BaseCommand):
             for row in (data.get("rows") or [])[:10]:
                 self.stdout.write("  " + json.dumps(row, ensure_ascii=False))
 
-        if failures:
-            raise CommandError("; ".join(failures))
-        if not triggered and not silent:
+        if not triggered and not silent and not failures:
             self.stdout.write(
                 self.style.SUCCESS(
                     "All clear — no rules triggered."
                 )
             )
-        return {
+        details = {
             "delivery_status": "not_attempted",
             "triggered_rule_count": len(triggered),
             "rule_counts": {
@@ -873,3 +877,4 @@ class Command(BaseCommand):
                 for key, count in data.get("repeated_failures", {}).items()
             },
         }
+        return details, failures
