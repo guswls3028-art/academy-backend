@@ -127,9 +127,15 @@ def verify_pdf(data, name, expected_numbers):
             "PDF answer key differs")
 
 
-def segment_and_approve(http, exam, count):
-    uploaded = api(http, "POST", "exams/pdf-extract/", 202, data={"exam_id": exam.pk},
-                   files={"file": ("synthetic-science.pdf", synthetic_paper(count), "application/pdf")})
+def segment_and_approve(http, exam, count, *, attach_answers=False):
+    files = {"file": ("synthetic-science.pdf", synthetic_paper(count), "application/pdf")}
+    if attach_answers:
+        with fitz.open() as answers:
+            page = answers.new_page()
+            for number in range(1, count + 1):
+                page.insert_text((60, 50 + number * 30), f"{number}. {expected_answer(number)}")
+            files["answer_file"] = ("answers.pdf", answers.tobytes(), "application/pdf")
+    uploaded = api(http, "POST", "exams/pdf-extract/", 202, data={"exam_id": exam.pk}, files=files)
     require(uploaded.get("processing_started") and uploaded.get("job_id"), "Segmentation was not queued")
     review_path = f"exams/{exam.pk}/segmentation-review/"
     review = poll(lambda: api(http, "GET", review_path), lambda r: r["status"] == "review_required",
@@ -139,6 +145,11 @@ def segment_and_approve(http, exam, count):
             and review["paired_source_status"] == "complete" and review["answer_source_requested"]
             and all(row["problem_image_url"] and row["answer"] == expected_answer(row["number"]) for row in items),
             "Synthetic PDF question or paired answer extraction differs")
+    if attach_answers:
+        require(all(row["answer_source_image_url"] for row in items), "Attached answer page missing")
+    progress = api(http, "GET", f"jobs/{uploaded['job_id']}/").get("progress") or {}
+    require(progress.get("step") == "done" and progress.get("percent") == 100,
+            "Segmentation progress did not finish after source matching")
     approved = api(http, "POST", review_path + "approve/", json={
         "items": [{k: row[k] for k in ("id", "number", "answer", "included")} for row in items],
     })
@@ -409,7 +420,7 @@ def run(tenant, password):
         homework = Homework.objects.create(tenant=tenant, session=lessons[1], title="합성 실험 과제")
         api(http, "POST", f"homeworks/{homework.pk}/source-exam/")
         homework.refresh_from_db()
-        hw_job = segment_and_approve(http, homework.source_exam, 5)
+        hw_job = segment_and_approve(http, homework.source_exam, 5, attach_answers=True)
         for enrollment in enrollments:
             HomeworkAssignment.objects.create(tenant=tenant, session=lessons[1], homework=homework, enrollment=enrollment)
         scope = {"lecture_id": lecture.pk, "from_session_order": 1, "to_session_order": 2}

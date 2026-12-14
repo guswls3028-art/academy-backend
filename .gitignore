@@ -92,3 +92,11 @@ _dev_stderr.log
 
 # Cloudflare Worker 로컬 빌드 cache (frontend .gitignore와 동일)
 .wrangler/
+
+# Generated copies and local invocation output from historical worker helpers
+/infra/worker_asg/iam_policy_queue_depth_lambda.min.json
+/infra/worker_asg/iam_policy_api_batch_submit.min.json
+/infra/worker_asg/queue_depth_lambda/deployment.zip
+/infra/worker_asg/queue_depth_lambda/lambda.zip
+/infra/worker_asg/queue_depth_lambda/dns.json
+/infra/worker_asg/queue_depth_lambda/response.json
