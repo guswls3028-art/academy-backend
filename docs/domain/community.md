@@ -174,6 +174,29 @@ qs.filter(Q(mappings__isnull=True) | Q(id__in=scoped_post_ids))
 - **특징:** 상태 중요, 질문-답변 타임라인, 이전 질문 이력 필요, 처리 중심
 - **핵심 정보:** 학생명, 상태 배지(답변대기/완료), 질문 시간, 강의/차시
 
+#### 박철T 홈페이지와 교직원 질문 건수
+
+- `GET /api/v1/core/landing/public/`는 요청에서 확인한 학원 코드가 `tchul`이고
+  홈페이지가 게시된 경우 응답 최상위에 `qna_total`을 제공한다. 학원이나 기간을
+  쿼리로 바꿀 수 없다. 같은 학원의 삭제되지 않은 학생이 작성한
+  `post_type=qna`, `author_role=student`, `status=published` 글을 전 기간에 걸쳐
+  한 건씩 센다. 예약 시각이 지나지 않은 글과 플랫폼 지원 문의는 제외한다.
+  답변 수, 수강 상태, 강의 연결 여부는 질문 건수에 영향을 주지 않는다.
+  학생·답변·질문 정보는 공개하지 않는다. 게시 설정에는 집계 값을 저장하지 않는다.
+  집계 조회에 실패하면 로그를 남기고 이 필드만 생략한다. 다음 조회에서 다시 집계한다.
+- 교직원은 `GET /api/v1/community/admin/posts/?post_type=qna`에
+  `qna_filter=all|pending|resolved`를 지정해 전체, 답변 대기, 답변 완료를 선택한다.
+  같은 학원의 댓글이 하나라도 있으면 완료다. 응답의 `qna_counts`에는 검색과
+  답변 상태 필터를 적용하기 전 교직원 조회 범위의 `all`, `pending`, `resolved`가 담긴다.
+  학부모 작성 글, 임시저장 등 기존 관리 대상도 포함하므로 홈페이지 수치와 다를 수 있다.
+  `count`는 필터와 검색을 적용한 전체 건수이고 `results`는 최신순 한 페이지다.
+  `page`는 1부터 시작하고 `page_size`는 최대 100이다. `q`는 기존 검색 항목과
+  같은 학원의 학생 이름 및 연결된 강의명을 검색한다. 잘못된 필터나 다른 게시판에서의
+  필터 요청은 400으로 거절한다. 필터를 생략하면 기존 검색 범위와 응답을 유지한다.
+- `apps/domains/community/tests/test_qna_totals.py`에서 학생 등록 후 재조회,
+  답변 전후 상태, 101번째 글, 검색·테넌트 격리, 집계 실패 시 홈페이지 동작을 검증한다.
+  교직원 화면 흐름은 [QnA 답변 작업 영역](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/COMMUNITY-QNA-WORKBENCH.md)에 정리한다.
+
 #### QnA 답변 사진
 
 교직원은 질문 상세에서 글과 사진을 함께 등록하거나 사진만으로 답변할 수 있다.
