@@ -52282,11 +52282,25 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "description": "Comma-separated selection of summary, questions, trends, ranking, answers for one PDF. Omit for XLSX.",
+            "in": "query",
+            "name": "pdf_sheets",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "content": {
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
                 "schema": {
                   "format": "binary",
