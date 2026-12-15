@@ -91,7 +91,8 @@ def parse_term(values):
     semester = values.get("semester")
     exam_round = values.get("exam_round")
     if (
-        type(year) is not int or not 2000 <= year <= 2100
+        values.get("source", "school_exam") != "school_exam" or "exam_month" in values
+        or type(year) is not int or not 2000 <= year <= 2100
         or type(semester) is not int or semester not in (1, 2)
         or exam_round not in ("first", "second")
     ):

@@ -28,6 +28,11 @@ from apps.domains.results.models import StudentReportedScore
 from apps.domains.students.models import Student
 from apps.domains.submissions.models import SubmissionStorageCleanupIntent
 from apps.domains.submissions.services.lifecycle import process_submission_storage_cleanup_intents
+from apps.domains.results.views.school_report_views import (
+    MyOutstandingSchoolReportsView,
+    SchoolReportDetailView,
+    SchoolReportRequestView,
+)
 from apps.domains.results.views.admin_student_performance_view import (
     AdminStudentPerformanceView,
 )
@@ -360,6 +365,43 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(json.loads(response.content)["scoreSubmission"]["exam_month"], 8)
         upload_r2.assert_called_once()
+
+    def test_mock_inventory_upload_resolves_request_and_preserves_verified_grade_until_review(self):
+        term = {"academic_year": 2026, "source": "kice_mock", "exam_month": 6}
+        reports = "/results/school-reports/"
+        TenantMembership.ensure_active(tenant=self.tenant, user=self.student_user, role="student")
+
+        def outstanding():
+            request = self.factory.get(f"{reports}me/outstanding/")
+            request.tenant = self.tenant
+            force_authenticate(request, user=self.student_user)
+            return MyOutstandingSchoolReportsView.as_view()(request).data["results"]
+
+        def detail():
+            request = self.factory.get(f"{reports}{self.student.id}/", term)
+            request.tenant = self.tenant
+            force_authenticate(request, user=self.admin)
+            return SchoolReportDetailView.as_view()(request, student_id=self.student.id).data
+
+        request = self.factory.post(f"{reports}requests/", {**term, "student_ids": [self.student.id]}, format="json")
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        self.assertEqual(SchoolReportRequestView.as_view()(request).data["requested"], 1)
+        self.assertEqual(outstanding(), [term])
+        first, _ = self._student_upload(source="kice_mock")
+        score_id = json.loads(first.content)["scoreSubmission"]["id"]
+        self.assertEqual(outstanding(), [])
+        self.assertEqual(detail()["scores"][0]["status"], "pending")
+        self.assertEqual(self._review(score_id, extra={"grade_scale_confirmed": True}).status_code, 200)
+        second, _ = self._student_upload(source="kice_mock", extra={"score": "96"}, filename="corrected.jpg")
+        second_id = json.loads(second.content)["scoreSubmission"]["id"]
+        updated = detail()
+        self.assertEqual(updated["scores"][0]["id"], score_id)
+        self.assertEqual(updated["newer_scores"][0]["id"], second_id)
+        self.assertEqual(updated["newer_scores"][0]["verified_score_id"], score_id)
+        self.assertEqual(self._review(second_id, extra={"grade_scale_confirmed": True}).status_code, 200)
+        self.assertEqual(detail()["scores"][0]["id"], second_id)
+        self.assertEqual(detail()["newer_scores"], [])
 
     def test_pending_score_enters_review_queue_and_verified_score_enters_statistics(self):
         upload, _upload_r2 = self._student_upload()
