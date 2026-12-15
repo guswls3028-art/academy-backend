@@ -17,8 +17,26 @@ The teacher mobile app accepts one to five images plus a current natural-languag
 - A Parent/User repaired for an existing student receives only the parent credential notice in the same atomic confirm operation; delivery failure rolls back the repair. A newly created student still stages the normal student/parent notices until the first active enrollment.
 - Initial notices use only approved `registration_approved_student` and `registration_approved_parent` Alimtalk templates. Missing templates block; there is no SMS/LMS fallback. Provider acceptance requires successful `NotificationLog` rows in `alimtalk` mode with provider IDs and no failure, and does not prove Kakao read.
 
+## Confirmation and recovery
+
+`POST /teacher-app/ops-assistant/confirm/` locks the signed proposal's receipt.
+The receipt, student and enrollment changes, attendance, transactional notices and
+success audit are committed together. A handled exception rolls back the changes
+to a savepoint before recording failure. An interrupted transaction rolls back
+the claim as well, so the same valid proposal can be retried. A retry after a
+successful commit returns the original result, including when the response was lost.
+A legacy processing receipt still returns 202. Its effects are unknown until the
+original request finishes, so a client must never automatically start a second
+execution. Existing receipts and student data require no migration.
+
+The original staff member can read `GET /teacher-app/ops-assistant/executions/{id}/`
+within the same tenant. Processing, failed and successful responses all include
+the execution ID. Empty processing rows are not a successful student operation.
+[Teacher tools](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/TEACHER-TOOLS.md)
+describes status recovery after interruption and the limits of delivery evidence.
+
 ## Audit and verification
 
 `OpsAuditLog` stores only execution/scoped database IDs, action flags, row counts, and image hash prefixes. Never store raw phone numbers, passwords, JWTs, playback tokens, signed URLs, provider payloads, OCR text, or image bytes.
 
-Focused tests live in `apps/domains/teacher_app/tests/test_ops_assistant.py`. Release verification uses a disposable QA tenant for login -> video home -> exact lecture/session -> playback -> CDN GET, ends only the canary proctored session, and confirms zero residue.
+Focused tests in `apps/domains/teacher_app/tests/test_ops_assistant.py` cover rollback after student updates, replay, target drift and tenant isolation. Release verification uses a disposable QA tenant for login -> video home -> exact lecture/session -> playback -> CDN GET, ends only the canary proctored session, and confirms zero residue.
