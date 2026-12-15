@@ -59,14 +59,14 @@ def _set_title(sheet, title: str, subtitle: str, *, last_column: int) -> None:
     cell = sheet.cell(1, 1, _safe_excel_text(title))
     cell.font = Font(size=19, bold=True, color=_WHITE)
     cell.fill = PatternFill("solid", fgColor=_NAVY)
-    cell.alignment = Alignment(horizontal="left", vertical="center")
+    cell.alignment = Alignment(horizontal="left", vertical="center", shrink_to_fit=True)
     sheet.row_dimensions[1].height = 25
     sheet.row_dimensions[2].height = 18
     sheet.merge_cells(start_row=3, start_column=1, end_row=3, end_column=last_column)
     cell = sheet.cell(3, 1, _safe_excel_text(subtitle))
     cell.font = Font(size=10, color=_MUTED)
-    cell.alignment = Alignment(vertical="center")
-    sheet.row_dimensions[3].height = 22
+    cell.alignment = Alignment(vertical="center", wrap_text=True)
+    sheet.row_dimensions[3].height = 32 if len(subtitle) > 45 else 22
 
 
 def _section_heading(sheet, row: int, title: str, *, last_column: int) -> None:
@@ -102,15 +102,25 @@ def _style_data_table(sheet, *, start_row: int, end_row: int, end_column: int) -
                 cell.fill = PatternFill("solid", fgColor="F8FAFC")
 
 
-def _finalize_sheet(sheet, widths: list[float], *, freeze: str | None = None) -> None:
+def _finalize_sheet(
+    sheet, widths: list[float], *, freeze: str, portrait: bool = False, single_page: bool = False,
+) -> None:
     for column, width in enumerate(widths, start=1):
         sheet.column_dimensions[get_column_letter(column)].width = width
     sheet.sheet_view.showGridLines = False
-    if freeze:
-        sheet.freeze_panes = freeze
+    sheet.freeze_panes = freeze
+    sheet.print_area = sheet.dimensions
+    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+    sheet.page_setup.orientation = sheet.ORIENTATION_PORTRAIT if portrait else sheet.ORIENTATION_LANDSCAPE
+    sheet.page_margins.left = sheet.page_margins.right = 0.3
+    sheet.page_margins.top = sheet.page_margins.bottom = 0.45
+    sheet.page_margins.header = sheet.page_margins.footer = 0.2
+    sheet.print_options.horizontalCentered = True
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
     sheet.page_setup.fitToWidth = 1
-    sheet.page_setup.fitToHeight = 0
+    sheet.page_setup.fitToHeight = 1 if single_page else 0
+    if not single_page:
+        sheet.print_title_rows = "5:5"
     sheet.sheet_properties.outlinePr.summaryBelow = True
 
 
@@ -389,13 +399,8 @@ def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
         overview["A25"] = "집계할 문항별 채점 기록이 없습니다."
         overview["A25"].alignment = Alignment(vertical="center")
 
-    _finalize_sheet(overview, [16, 15, 14, 15, 16, 16, 16, 16], freeze="A5")
+    _finalize_sheet(overview, [16, 15, 14, 15, 16, 16, 16, 16], freeze="A5", single_page=True)
     overview.print_area = "A1:H29"
-    overview.page_setup.orientation = overview.ORIENTATION_LANDSCAPE
-    overview.page_setup.paperSize = overview.PAPERSIZE_A4
-    overview.page_setup.fitToHeight = 1
-    overview.print_options.horizontalCentered = True
-    overview.page_margins.top = overview.page_margins.bottom = 0.45
 
     priority_sheet = workbook.create_sheet("문항 우선순위")
     _set_title(
@@ -432,7 +437,7 @@ def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
             ),
         )
         priority_sheet.auto_filter.ref = f"A5:G{5 + len(question_stats)}"
-    _finalize_sheet(priority_sheet, [12, 16, 12, 11, 11, 13, 12], freeze="A6")
+    _finalize_sheet(priority_sheet, [12, 16, 12, 11, 11, 13, 12], freeze="A6", portrait=True)
 
     _add_trends_sheet(workbook, exam.title, analysis.insights)
 
@@ -530,12 +535,15 @@ def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
     _finalize_sheet(ranked_sheet, [9, 16, 12, 19, 10, 10, 11, 12, 11, 13, 15, 22, 18], freeze="A6")
 
     answers_sheet = workbook.create_sheet("학생별 답안")
-    answer_last_column = max(7 + len(questions), 8)
+    answer_widths = [9, 16, 12, 19, 10, 10, 13] + [16 if q.number in essay_labels else 11 for q in questions]
+    # At 80% roughly 180 default-font character widths fit on landscape A4.
+    # Keep merged titles on the first page when Excel paginates a wide answer grid.
+    wide_answers = sum(answer_widths) > 180
     _set_title(
         answers_sheet,
         f"{exam.title} · 학생별 답안",
         "1차 결과 기준입니다. 빨강은 오답, 초록은 정답이며 미입력은 복원 가능한 1차 채점 기록이 없는 문항입니다.",
-        last_column=answer_last_column,
+        last_column=7 if wide_answers else len(answer_widths),
     )
     answer_headers = ["등수", "학교", "이름", "강의", "1차 점수", "만점", "판정"] + [
         essay_labels.get(question.number, f"{question.number}번") for question in questions
@@ -565,11 +573,13 @@ def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
                     cell.font = Font(color=_RED)
     _style_data_table(answers_sheet, start_row=6, end_row=5 + len(ranked_rows), end_column=len(answer_headers))
     answers_sheet.auto_filter.ref = f"A5:{get_column_letter(len(answer_headers))}{5 + len(ranked_rows)}"
-    _finalize_sheet(
-        answers_sheet,
-        [9, 16, 12, 19, 10, 10, 13] + [16 if q.number in essay_labels else 11 for q in questions],
-        freeze="H6",
-    )
+    _finalize_sheet(answers_sheet, answer_widths, freeze="H6")
+    if wide_answers:
+        answers_sheet.sheet_properties.pageSetUpPr.fitToPage = False
+        answers_sheet.page_setup.fitToWidth = answers_sheet.page_setup.fitToHeight = None
+        answers_sheet.page_setup.scale = 80
+        answers_sheet.print_title_cols = "A:C"
+        answers_sheet.page_setup.pageOrder = "overThenDown"
 
     stream = io.BytesIO()
     workbook.save(stream)

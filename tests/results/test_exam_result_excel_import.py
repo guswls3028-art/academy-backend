@@ -1843,6 +1843,41 @@ class ExamResultExcelImportTests(TestCase):
         self.assertIn("analysis.xlsx", response["Content-Disposition"])
         self.assertEqual(response["Cache-Control"], "private, no-store")
 
+        workbook = load_workbook(io.BytesIO(response.content))
+        for sheet in workbook:
+            with self.subTest(sheet=sheet.title):
+                summary = sheet.title == "시험 요약"
+                portrait = sheet.title == "문항 우선순위"
+                self.assertEqual(sheet.page_setup.paperSize, int(sheet.PAPERSIZE_A4))
+                self.assertEqual(sheet.page_setup.orientation, "portrait" if portrait else "landscape")
+                self.assertTrue(sheet.sheet_properties.pageSetUpPr.fitToPage)
+                self.assertEqual(sheet.page_setup.fitToWidth, 1)
+                self.assertEqual(sheet.page_setup.fitToHeight, 1 if summary else 0)
+                self.assertEqual(sheet.print_title_rows, None if summary else "$5:$5")
+                self.assertTrue(sheet.print_options.horizontalCentered)
+                area = "A1:H29" if summary else sheet.dimensions
+                self.assertEqual(sheet.print_area.split("!")[-1].replace("$", ""), area)
+
+    def test_wide_answer_print_keeps_student_identity_and_readable_scale(self):
+        self.sheet.total_questions = 40
+        self.sheet.choice_count = 39
+        self.sheet.save(update_fields=["total_questions", "choice_count"])
+        ExamQuestion.objects.bulk_create([
+            ExamQuestion(sheet=self.sheet, number=number, score=1) for number in range(3, 41)
+        ])
+        workbook = load_workbook(io.BytesIO(build_exam_analysis_export(exam=self.exam, tenant=self.tenant)))
+        answers = workbook["학생별 답안"]
+        self.assertEqual(answers.page_setup.paperSize, int(answers.PAPERSIZE_A4))
+        self.assertEqual(answers.page_setup.orientation, "landscape")
+        self.assertFalse(answers.sheet_properties.pageSetUpPr.fitToPage)
+        self.assertEqual(answers.page_setup.scale, 80)
+        self.assertEqual(answers.print_title_cols, "$A:$C")
+        self.assertEqual(answers.print_title_rows, "$5:$5")
+        self.assertTrue(answers.print_area.endswith("$A$1:$AU$6"))
+        self.assertEqual(answers["C6"].value, "김학생")
+        self.assertEqual(answers["AU5"].value, "40번")
+        self.assertEqual(answers["AU6"].value, "미입력")
+
     def test_wrong_note_export_omits_students_without_wrong_notes(self):
         result = Result.objects.create(
             target_type="exam",
