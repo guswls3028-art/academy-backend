@@ -87,7 +87,7 @@ class TeacherOpsAnalyzeView(APIView):
                 )
                 source_rows.append(extracted.as_dict())
                 previous_row = source_rows[-1]
-            token, _ = make_proposal(
+            token, proposal = make_proposal(
                 tenant=request.tenant,
                 actor=request.user,
                 image_sha256=image_sha256,
@@ -108,6 +108,7 @@ class TeacherOpsAnalyzeView(APIView):
             return Response(
                 {
                     "proposal_token": token,
+                    "execution_id": proposal["nonce"],
                     "expires_in_seconds": 1800,
                     "rows": preview_rows,
                     "lecture_options": active_lecture_options(tenant=request.tenant),

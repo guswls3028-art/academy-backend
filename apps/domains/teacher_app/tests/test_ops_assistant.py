@@ -229,6 +229,9 @@ class TeacherOpsAssistantApiTests(TestCase):
         response = self._analyze()
 
         self.assertEqual(response.status_code, 200)
+        proposal = load_proposal(token=response.data["proposal_token"], tenant=self.tenant, actor=self.teacher)
+        self.assertEqual(response.data["execution_id"], proposal["nonce"])
+        self.assertFalse(TeacherOpsExecution.objects.filter(pk=proposal["nonce"]).exists())
         self.assertEqual(response.data["privacy"], "원본 사진은 저장하지 않았습니다.")
         self.assertEqual(response.data["lecture_options"], [{"id": self.lecture.id, "title": self.lecture.title}])
         row = response.data["rows"][0]
@@ -243,6 +246,7 @@ class TeacherOpsAssistantApiTests(TestCase):
         response = self._confirm(analyze_response)
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["execution_id"], analyze_response.data["execution_id"])
         student = Student.objects.get(tenant=self.tenant, name="가온별")
         self.assertTrue(student.user.check_password("teacher-choice-0982"))
         self.assertTrue(student.parent.user.check_password(student.parent_phone[-4:]))
