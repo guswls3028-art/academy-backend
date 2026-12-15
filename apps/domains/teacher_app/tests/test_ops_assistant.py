@@ -585,6 +585,30 @@ class TeacherOpsAssistantApiTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertFalse(Student.objects.filter(tenant=other_tenant).exists())
 
+    def test_execution_reference_is_private_to_the_confirming_teacher_and_tenant(self):
+        proposal = self._analyze()
+        execution_id = proposal.data["execution_id"]
+        path = f"/api/v1/teacher-app/ops-assistant/executions/{execution_id}/"
+
+        def lookup(tenant, teacher):
+            request = self.factory.get(path)
+            request.tenant = tenant
+            force_authenticate(request, user=teacher)
+            return TeacherOpsExecutionStatusView.as_view()(request, execution_id=execution_id)
+
+        absent = lookup(self.tenant, self.teacher)
+        self.assertEqual(absent.status_code, 404)
+        self.assertEqual(self._confirm(proposal).status_code, 200)
+        self.assertEqual(lookup(self.tenant, self.teacher).data["status"], "succeeded")
+        other = Tenant.objects.create(name="Other school", code="ops_receipt_other", is_active=True)
+        for tenant in (self.tenant, other):
+            with self.subTest(tenant=tenant.code):
+                colleague = User.objects.create_user(username=f"teacher_{tenant.pk}", tenant=tenant)
+                TenantMembership.ensure_active(tenant=tenant, user=colleague, role="teacher")
+                denied = lookup(tenant, colleague)
+                self.assertEqual(denied.status_code, 404)
+                self.assertEqual(denied.data, absent.data)
+
     def test_confirm_stops_on_preview_drift_before_mutation(self):
         analyze_response = self._analyze()
         self.video.status = Video.Status.FAILED
