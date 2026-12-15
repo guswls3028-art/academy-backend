@@ -201,8 +201,24 @@ def _add_trends_sheet(workbook, exam_title, insights):
     _finalize_sheet(sheet, [15, 26, 13, 13, 13, 12, 14, 14, 11], freeze="C6")
 
 
-def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
+def build_exam_analysis_export(*, exam: Any, tenant: Any, pdf_sheets: str | None = None) -> bytes:
     """Build a teacher-facing workbook from the current representative exam state."""
+    selected = None
+    if pdf_sheets is not None:
+        from apps.domains.results.services.exam_analysis_pdf import select_sheets
+
+        selected = select_sheets(pdf_sheets)
+    workbook = _analysis_workbook(exam, tenant, include_answers=selected is None or "학생별 답안" in selected)
+    if selected is not None:
+        from apps.domains.results.services.exam_analysis_pdf import render_analysis_pdf
+
+        return render_analysis_pdf(workbook, selected)
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+def _analysis_workbook(exam, tenant, *, include_answers: bool) -> Workbook:
     analysis = load_exam_analysis(exam=exam, tenant=tenant, include_items=True)
     candidate_by_id = analysis.candidates
     candidates = list(candidate_by_id.values())
@@ -534,6 +550,9 @@ def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
     ranked_sheet.auto_filter.ref = f"A5:M{5 + len(ranked_rows)}"
     _finalize_sheet(ranked_sheet, [9, 16, 12, 19, 10, 10, 11, 12, 11, 13, 15, 22, 18], freeze="A6")
 
+    if not include_answers:
+        return workbook
+
     answers_sheet = workbook.create_sheet("학생별 답안")
     answer_widths = [9, 16, 12, 19, 10, 10, 13] + [16 if q.number in essay_labels else 11 for q in questions]
     # At 80% roughly 180 default-font character widths fit on landscape A4.
@@ -581,6 +600,4 @@ def build_exam_analysis_export(*, exam: Any, tenant: Any) -> bytes:
         answers_sheet.print_title_cols = "A:C"
         answers_sheet.page_setup.pageOrder = "overThenDown"
 
-    stream = io.BytesIO()
-    workbook.save(stream)
-    return stream.getvalue()
+    return workbook

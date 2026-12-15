@@ -7,6 +7,7 @@ import re
 import zipfile
 from unittest.mock import patch
 
+import fitz
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
@@ -1877,6 +1878,69 @@ class ExamResultExcelImportTests(TestCase):
         self.assertEqual(answers["C6"].value, "김학생")
         self.assertEqual(answers["AU5"].value, "40번")
         self.assertEqual(answers["AU6"].value, "미입력")
+
+        pdf = build_exam_analysis_export(exam=self.exam, tenant=self.tenant, pdf_sheets="answers")
+        with fitz.open(stream=pdf, filetype="pdf") as document:
+            self.assertEqual(len(document), 5)
+            for page in document:
+                self.assertIn("김학생", page.get_text())
+                self.assertIn("학생별 답안", page.get_text())
+            self.assertIn("40번", document[-1].get_text())
+
+    def test_analysis_print_combines_only_requested_sheets_in_workbook_order(self):
+        apply_exam_result_import(plan=plan_exam_result_import(
+            exam=self.exam, tenant=self.tenant, filename="print.xlsx",
+            workbook_bytes=_workbook_bytes([
+                ["수강등록ID", "이름", 1, 2], [self.enrollment.id, "김학생", "O", "X"],
+            ]),
+        ))
+        path = f"/results/admin/exams/{self.exam.id}/analysis-export/?pdf_sheets=ranking,summary,questions"
+        response = AdminExamAnalysisExcelExportView.as_view()(self._request("get", path), exam_id=self.exam.id)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertIn("analysis.pdf", response["Content-Disposition"])
+        with fitz.open(stream=response.content, filetype="pdf") as document:
+            self.assertEqual(len(document), 3)
+            for index, name in enumerate(["시험 요약", "문항 우선순위", "학생별 등수"]):
+                page = document[index]
+                self.assertIn(name, page.get_text())
+                self.assertNotIn("학생별 답안", page.get_text())
+                self.assertEqual((round(page.rect.width), round(page.rect.height)),
+                                 (595, 842) if index == 1 else (842, 595))
+            self.assertIn("40.0/100", document[0].get_text())
+            self.assertIn("0.0%", document[1].get_text())
+            self.assertIn("김학생", document[2].get_text())
+            self.assertIn("보충 대상", document[2].get_text())
+
+    def test_analysis_print_rejects_bad_selection_instead_of_sending_unselected_records(self):
+        view = AdminExamAnalysisExcelExportView.as_view()
+        for selection in ("", "unknown", "summary,", "summary,summary", "summary&pdf_sheets=answers"):
+            with self.subTest(selection=selection):
+                path = f"/results/admin/exams/{self.exam.id}/analysis-export/?pdf_sheets={selection}"
+                response = view(self._request("get", path), exam_id=self.exam.id)
+                self.assertEqual(response.status_code, 400)
+
+    def test_analysis_print_repeats_headers_and_wraps_long_values_without_losing_rows(self):
+        from apps.domains.results.services.exam_analysis_pdf import render_analysis_pdf
+
+        workbook = load_workbook(io.BytesIO(build_exam_analysis_export(exam=self.exam, tenant=self.tenant)))
+        sheet = workbook["학생별 등수"]
+        for index in range(40):
+            sheet.append([index + 1, "테스트고", f"학생{index:02}", "수학 심화반"] + [None] * 7
+                         + ["서술형 3번, " * 100 + "마지막" if index == 25 else "1번"])
+        payload = render_analysis_pdf(workbook, ["성적 추이", "학생별 등수"])
+        with fitz.open(stream=payload, filetype="pdf") as document:
+            self.assertIn("비교할 수 있는 이전 시험 성적이 없습니다.", document[0].get_text())
+            self.assertGreater(len(document), 3)
+            for page in list(document)[1:]:
+                self.assertIn("오답 문항", page.get_text())
+                for block in page.get_text("blocks"):
+                    self.assertTrue(page.rect.contains(block[:4]))
+            text = "".join(page.get_text() for page in document)
+            self.assertIn("마지막", text.replace("\n", ""))
+            for index in range(40):
+                self.assertIn(f"학생{index:02}", text)
 
     def test_wrong_note_export_omits_students_without_wrong_notes(self):
         result = Result.objects.create(

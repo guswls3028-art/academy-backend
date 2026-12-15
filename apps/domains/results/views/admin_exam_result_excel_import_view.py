@@ -111,6 +111,7 @@ class AdminExamAnalysisExcelExportView(APIView):
 
     @extend_schema(
         responses={
+            (200, "application/pdf"): OpenApiTypes.BINARY,
             (
                 200,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -122,19 +123,21 @@ class AdminExamAnalysisExcelExportView(APIView):
             exam_id=int(exam_id),
             tenant=request.tenant,
         )
+        sheets = request.query_params.getlist("pdf_sheets")
+        if len(sheets) > 1:
+            raise ValidationError({"detail": "인쇄할 시트를 한 번만 지정해 주세요."})
         try:
-            payload = build_exam_analysis_export(exam=exam, tenant=request.tenant)
+            payload = build_exam_analysis_export(
+                exam=exam, tenant=request.tenant, pdf_sheets=sheets[0] if sheets else None,
+            )
         except ExamResultWorkbookError as exc:
             raise ValidationError({"detail": str(exc)}) from exc
 
-        response = HttpResponse(
-            payload,
-            content_type=(
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            ),
-        )
+        mime = "application/pdf" if sheets else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        extension = "pdf" if sheets else "xlsx"
+        response = HttpResponse(payload, content_type=mime)
         response["Content-Disposition"] = (
-            f'attachment; filename="exam_{int(exam.id)}_analysis.xlsx"'
+            f'attachment; filename="exam_{int(exam.id)}_analysis.{extension}"'
         )
         response["Cache-Control"] = "private, no-store"
         return response
