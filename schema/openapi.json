@@ -17530,11 +17530,22 @@
             "minimum": 2000,
             "type": "integer"
           },
+          "available_periods": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportTerm"
+            },
+            "type": "array"
+          },
           "direct_scores": {
             "items": {
               "$ref": "#/components/schemas/SchoolReportScoreResponse"
             },
             "type": "array"
+          },
+          "exam_month": {
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
           },
           "exam_round": {
             "$ref": "#/components/schemas/ExamRoundEnum"
@@ -17542,6 +17553,12 @@
           "grade": {
             "nullable": true,
             "type": "integer"
+          },
+          "newer_scores": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportNewerScore"
+            },
+            "type": "array"
           },
           "requested_at": {
             "format": "date-time",
@@ -17562,6 +17579,9 @@
             "minimum": 1,
             "type": "integer"
           },
+          "source": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseSourceEnum"
+          },
           "status": {
             "$ref": "#/components/schemas/SchoolReportSubmissionStatus"
           },
@@ -17579,13 +17599,13 @@
         },
         "required": [
           "academic_year",
+          "available_periods",
           "direct_scores",
-          "exam_round",
           "grade",
+          "newer_scores",
           "requested_at",
           "school",
           "scores",
-          "semester",
           "status",
           "student_id",
           "student_name",
@@ -17607,166 +17627,66 @@
         ],
         "type": "object"
       },
-      "SchoolReportRequestRequest": {
+      "SchoolReportFilters": {
         "properties": {
-          "academic_year": {
-            "maximum": 2100,
-            "minimum": 2000,
-            "type": "integer"
-          },
-          "exam_round": {
-            "$ref": "#/components/schemas/ExamRoundEnum"
-          },
-          "semester": {
-            "maximum": 2,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "student_ids": {
+          "classes": {
             "items": {
-              "format": "int64",
-              "maximum": 9223372036854775807,
-              "minimum": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "grades": {
+            "items": {
               "type": "integer"
             },
-            "maxItems": 100,
-            "minItems": 1,
             "type": "array"
-          }
-        },
-        "required": [
-          "academic_year",
-          "exam_round",
-          "semester",
-          "student_ids"
-        ],
-        "type": "object"
-      },
-      "SchoolReportRequestResponse": {
-        "properties": {
-          "requested": {
-            "minimum": 0,
-            "type": "integer"
           },
-          "skipped": {
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "requested",
-          "skipped"
-        ],
-        "type": "object"
-      },
-      "SchoolReportRosterResponse": {
-        "properties": {
-          "alimtalk_available": {
-            "type": "boolean"
-          },
-          "count": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "missing_count": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "next": {
-            "format": "uri",
-            "nullable": true,
-            "type": "string"
-          },
-          "previous": {
-            "format": "uri",
-            "nullable": true,
-            "type": "string"
-          },
-          "results": {
+          "lectures": {
             "items": {
-              "$ref": "#/components/schemas/SchoolReportRosterStudent"
+              "$ref": "#/components/schemas/SchoolReportLecture"
             },
             "type": "array"
           },
-          "submitted_count": {
-            "minimum": 0,
-            "type": "integer"
+          "schools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
-          "total_count": {
-            "minimum": 0,
-            "type": "integer"
+          "tags": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportTag"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "alimtalk_available",
-          "count",
-          "missing_count",
-          "next",
-          "previous",
-          "results",
-          "submitted_count",
-          "total_count"
+          "classes",
+          "grades",
+          "lectures",
+          "schools",
+          "tags"
         ],
         "type": "object"
       },
-      "SchoolReportRosterStudent": {
+      "SchoolReportLecture": {
         "properties": {
-          "can_request": {
-            "type": "boolean"
-          },
-          "can_request_alimtalk": {
-            "type": "boolean"
-          },
-          "grade": {
-            "nullable": true,
+          "id": {
             "type": "integer"
           },
-          "name": {
-            "type": "string"
-          },
-          "requested_at": {
-            "format": "date-time",
-            "nullable": true,
-            "type": "string"
-          },
-          "school": {
-            "type": "string"
-          },
-          "score_count": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "status": {
-            "$ref": "#/components/schemas/SchoolReportSubmissionStatus"
-          },
-          "student_id": {
-            "type": "integer"
-          },
-          "submitted_at": {
-            "format": "date-time",
-            "nullable": true,
+          "title": {
             "type": "string"
           }
         },
         "required": [
-          "can_request",
-          "can_request_alimtalk",
-          "grade",
-          "name",
-          "requested_at",
-          "school",
-          "score_count",
-          "status",
-          "student_id",
-          "submitted_at"
+          "id",
+          "title"
         ],
         "type": "object"
       },
-      "SchoolReportScoreResponse": {
+      "SchoolReportNewerScore": {
         "properties": {
           "academic_year": {
-            "maximum": 2100,
-            "minimum": 2000,
             "type": "integer"
           },
           "achievement_level": {
@@ -17812,7 +17732,15 @@
             "type": "string"
           },
           "exam_round": {
-            "$ref": "#/components/schemas/ExamRoundEnum"
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExamRoundEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ]
           },
           "grade_rank": {
             "nullable": true,
@@ -17862,8 +17790,398 @@
             "type": "number"
           },
           "semester": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseSourceEnum"
+          },
+          "source_group": {
+            "$ref": "#/components/schemas/SourceGroupEnum"
+          },
+          "standard_deviation": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "standard_score": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseStatusEnum"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "subject_average": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "verified_score_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "academic_year",
+          "achievement_level",
+          "cohort_size",
+          "created_at",
+          "direct_entry",
+          "evidence_file_id",
+          "evidence_r2_key",
+          "exam_date",
+          "exam_month",
+          "exam_name",
+          "exam_round",
+          "grade_rank",
+          "grade_scale",
+          "id",
+          "label",
+          "max_score",
+          "percentile",
+          "review_note",
+          "reviewed_at",
+          "score",
+          "score_pct",
+          "semester",
+          "source",
+          "source_group",
+          "standard_deviation",
+          "standard_score",
+          "status",
+          "student_id",
+          "subject",
+          "subject_average",
+          "verified_score_id"
+        ],
+        "type": "object"
+      },
+      "SchoolReportOutstanding": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportTerm"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "SchoolReportRequestRequest": {
+        "properties": {
+          "academic_year": {
+            "maximum": 2100,
+            "minimum": 2000,
+            "type": "integer"
+          },
+          "exam_month": {
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "exam_round": {
+            "$ref": "#/components/schemas/ExamRoundEnum"
+          },
+          "reminder_key": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "semester": {
             "maximum": 2,
             "minimum": 1,
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseSourceEnum"
+          },
+          "student_ids": {
+            "items": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "academic_year",
+          "student_ids"
+        ],
+        "type": "object"
+      },
+      "SchoolReportRequestResponse": {
+        "properties": {
+          "requested": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requested",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "SchoolReportRosterResponse": {
+        "properties": {
+          "alimtalk_available": {
+            "type": "boolean"
+          },
+          "already_requested_count": {
+            "type": "integer"
+          },
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eligible_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "filter_options": {
+            "$ref": "#/components/schemas/SchoolReportFilters"
+          },
+          "missing_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "previous": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "remindable_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportRosterStudent"
+            },
+            "type": "array"
+          },
+          "submitted_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unavailable_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alimtalk_available",
+          "already_requested_count",
+          "count",
+          "eligible_ids",
+          "filter_options",
+          "missing_count",
+          "next",
+          "previous",
+          "remindable_ids",
+          "results",
+          "submitted_count",
+          "total_count",
+          "unavailable_count"
+        ],
+        "type": "object"
+      },
+      "SchoolReportRosterStudent": {
+        "properties": {
+          "can_remind": {
+            "type": "boolean"
+          },
+          "can_request": {
+            "type": "boolean"
+          },
+          "can_request_alimtalk": {
+            "type": "boolean"
+          },
+          "grade": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "school": {
+            "type": "string"
+          },
+          "school_class": {
+            "type": "string"
+          },
+          "score_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SchoolReportSubmissionStatus"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_remind",
+          "can_request",
+          "can_request_alimtalk",
+          "grade",
+          "name",
+          "requested_at",
+          "school",
+          "school_class",
+          "score_count",
+          "status",
+          "student_id",
+          "submitted_at"
+        ],
+        "type": "object"
+      },
+      "SchoolReportScoreResponse": {
+        "properties": {
+          "academic_year": {
+            "type": "integer"
+          },
+          "achievement_level": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AchievementLevelEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ]
+          },
+          "cohort_size": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "direct_entry": {
+            "type": "boolean"
+          },
+          "evidence_file_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "evidence_r2_key": {
+            "type": "string"
+          },
+          "exam_date": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "exam_month": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "exam_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "exam_round": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExamRoundEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ]
+          },
+          "grade_rank": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "grade_scale": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GradeScaleEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "percentile": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "review_note": {
+            "type": "string"
+          },
+          "reviewed_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "score_pct": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "semester": {
+            "nullable": true,
             "type": "integer"
           },
           "source": {
@@ -17932,9 +18250,11 @@
         "type": "object"
       },
       "SchoolReportScoreResponseSourceEnum": {
-        "description": "* `school_exam` - school_exam",
+        "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
         "enum": [
-          "school_exam"
+          "school_exam",
+          "national_mock",
+          "kice_mock"
         ],
         "type": "string"
       },
@@ -18055,6 +18375,50 @@
           "missing"
         ],
         "type": "string"
+      },
+      "SchoolReportTag": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "SchoolReportTerm": {
+        "properties": {
+          "academic_year": {
+            "maximum": 2100,
+            "minimum": 2000,
+            "type": "integer"
+          },
+          "exam_month": {
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "exam_round": {
+            "$ref": "#/components/schemas/ExamRoundEnum"
+          },
+          "semester": {
+            "maximum": 2,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseSourceEnum"
+          }
+        },
+        "required": [
+          "academic_year"
+        ],
+        "type": "object"
       },
       "SchoolTypeEnum": {
         "description": "* `ELEMENTARY` - 초등\n* `MIDDLE` - 중등\n* `HIGH` - 고등",
@@ -20033,9 +20397,10 @@
         "type": "string"
       },
       "SourceGroupEnum": {
-        "description": "* `school` - school",
+        "description": "* `school` - school\n* `mock` - mock",
         "enum": [
-          "school"
+          "school",
+          "mock"
         ],
         "type": "string"
       },
@@ -54815,10 +55180,18 @@
             }
           },
           {
+            "in": "query",
+            "name": "exam_month",
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
             "description": "* `first` - first\n* `second` - second",
             "in": "query",
             "name": "exam_round",
-            "required": true,
             "schema": {
               "enum": [
                 "first",
@@ -54830,12 +55203,27 @@
           },
           {
             "in": "query",
+            "name": "grade",
+            "schema": {
+              "items": {
+                "maximum": 32767,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
             "name": "lecture_id",
             "schema": {
-              "format": "int64",
-              "maximum": 9223372036854775807,
-              "minimum": 1,
-              "type": "integer"
+              "items": {
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
             }
           },
           {
@@ -54859,6 +55247,28 @@
           },
           {
             "in": "query",
+            "name": "school",
+            "schema": {
+              "items": {
+                "maxLength": 100,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "school_class",
+            "schema": {
+              "items": {
+                "maxLength": 100,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
             "name": "search",
             "schema": {
               "maxLength": 100,
@@ -54868,11 +55278,24 @@
           {
             "in": "query",
             "name": "semester",
-            "required": true,
             "schema": {
               "maximum": 2,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "school_exam",
+                "national_mock",
+                "kice_mock"
+              ],
+              "minLength": 1,
+              "type": "string"
             }
           },
           {
@@ -54886,6 +55309,19 @@
               ],
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag_id",
+            "schema": {
+              "items": {
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
             }
           }
         ],
@@ -54929,10 +55365,18 @@
             }
           },
           {
+            "in": "query",
+            "name": "exam_month",
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
             "description": "* `first` - first\n* `second` - second",
             "in": "query",
             "name": "exam_round",
-            "required": true,
             "schema": {
               "enum": [
                 "first",
@@ -54945,11 +55389,24 @@
           {
             "in": "query",
             "name": "semester",
-            "required": true,
             "schema": {
               "maximum": 2,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "school_exam",
+                "national_mock",
+                "kice_mock"
+              ],
+              "minLength": 1,
+              "type": "string"
             }
           }
         ],
@@ -54991,10 +55448,18 @@
             }
           },
           {
+            "in": "query",
+            "name": "exam_month",
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
             "description": "* `first` - first\n* `second` - second",
             "in": "query",
             "name": "exam_round",
-            "required": true,
             "schema": {
               "enum": [
                 "first",
@@ -55007,11 +55472,24 @@
           {
             "in": "query",
             "name": "semester",
-            "required": true,
             "schema": {
               "maximum": 2,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "school_exam",
+                "national_mock",
+                "kice_mock"
+              ],
+              "minLength": 1,
+              "type": "string"
             }
           }
         ],
@@ -55041,6 +55519,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SchoolReportDetailResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/school-reports/me/outstanding/": {
+      "get": {
+        "operationId": "school_report_student_outstanding",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchoolReportOutstanding"
                 }
               }
             },
@@ -55123,10 +55629,18 @@
             }
           },
           {
+            "in": "query",
+            "name": "exam_month",
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
             "description": "* `first` - first\n* `second` - second",
             "in": "query",
             "name": "exam_round",
-            "required": true,
             "schema": {
               "enum": [
                 "first",
@@ -55139,11 +55653,24 @@
           {
             "in": "query",
             "name": "semester",
-            "required": true,
             "schema": {
               "maximum": 2,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "school_exam",
+                "national_mock",
+                "kice_mock"
+              ],
+              "minLength": 1,
+              "type": "string"
             }
           },
           {

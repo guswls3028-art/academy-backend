@@ -50,6 +50,7 @@ from apps.domains.results.views.admin_student_reported_score_view import (
     AdminStudentReportedScoreReviewView,
 )
 from apps.domains.results.views.school_report_views import (
+    MyOutstandingSchoolReportsView,
     MySchoolReportView,
     SchoolReportDetailView,
     SchoolReportRequestView,
@@ -85,6 +86,7 @@ from apps.support.results.clinic_route_dependencies import AdminClinicBookingVie
 
 urlpatterns = [
     path("school-reports/", SchoolReportRosterView.as_view(), name="school-report-roster"),
+    path("school-reports/me/outstanding/", MyOutstandingSchoolReportsView.as_view(), name="school-report-outstanding"),
     path("school-reports/me/", MySchoolReportView.as_view(), name="school-report-me"),
     path("school-reports/requests/", SchoolReportRequestView.as_view(), name="school-report-requests"),
     path("school-reports/<int:student_id>/", SchoolReportDetailView.as_view(), name="school-report-detail"),

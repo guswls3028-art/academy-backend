@@ -1,5 +1,6 @@
 from unittest.mock import patch
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -15,6 +16,7 @@ from apps.domains.results.models import StudentReportedScore
 
 User = get_user_model()
 TERM = {"academic_year": 2026, "semester": 1, "exam_round": "first"}
+MOCK = {"academic_year": 2026, "source": "national_mock", "exam_month": 3}
 MATH = {"subject": "수학", "score": "89.25", "max_score": 100}
 KOREAN = {"subject": "국어", "score": 95, "max_score": 100}
 
@@ -49,7 +51,7 @@ class SchoolReportCollectionTests(TestCase):
 
     def call(self, route, user, *, method="get", query=None, body=None, kwargs=None, tenant=None, support=False):
         path = reverse(route, kwargs=kwargs)
-        path_with_query = f"{path}?{urlencode(query)}" if query else path
+        path_with_query = f"{path}?{urlencode(query, doseq=True)}" if query else path
         request = getattr(self.factory, method)(path_with_query, body, format="json")
         request.tenant = tenant or self.tenant
         if support:
@@ -78,17 +80,16 @@ class SchoolReportCollectionTests(TestCase):
             body={**(term or TERM), "student_ids": [student.id for student in students]},
         )
 
-    def evidence_score(self):
+    def evidence_score(self, *, term=TERM, subject="수학", score=80, status="verified", **metrics):
         evidence = apps.get_model("inventory", "InventoryFile").objects.create(
             tenant=self.tenant, scope="student", student_ps=self.student.ps_number,
-            display_name="성적표.jpg", original_name="score.jpg", r2_key="qa/school-score.jpg",
+            display_name="성적표.jpg", original_name="score.jpg", r2_key=f"qa/school-score-{uuid4()}.jpg",
             content_type="image/jpeg",
         )
         return StudentReportedScore.objects.create(
             tenant=self.tenant, student=self.student, submitted_by=self.student.user,
-            evidence_file=evidence, source=StudentReportedScore.Source.SCHOOL_EXAM,
-            subject="수학", score=80, max_score=100, status=StudentReportedScore.Status.VERIFIED,
-            **TERM,
+            evidence_file=evidence, subject=subject, score=score, max_score=100, status=status,
+            **{"source": "school_exam", **term, **metrics},
         )
 
     def test_student_save_reload_staff_detail_and_legacy_evidence_preserved(self):
@@ -204,6 +205,177 @@ class SchoolReportCollectionTests(TestCase):
         self.assertEqual(self.call(
             "community-notification-list", self.second.user, query={"kind": "wrong"},
         ).status_code, 400)
+
+    def test_verified_first_newer_difference_and_periods_exclude_inactive_rows(self):
+        self.put([MATH])
+        verified = self.evidence_score()
+        first = self.staff_detail().data
+        self.assertEqual(first["scores"][0]["id"], verified.id)
+        self.assertEqual(first["newer_scores"], [])
+        changed = self.put([{**MATH, "score": 96}]).data
+        self.assertEqual(changed["scores"][0]["id"], verified.id)
+        self.assertEqual(changed["newer_scores"][0]["verified_score_id"], verified.id)
+        self.assertTrue(changed["newer_scores"][0]["direct_entry"])
+        self.assertEqual(changed["newer_scores"][0]["score"], 96)
+        self.assertEqual(changed, self.get_own().data)
+        self.assertEqual(changed, self.staff_detail().data)
+        # The latest differing input is no longer a conflict when corrected to match.
+        self.assertEqual(self.put([{**MATH, "score": 80}]).data["newer_scores"], [])
+        self.evidence_score(term={**TERM, "semester": 2}, status="voided")
+        self.evidence_score(term={**TERM, "exam_round": "performance"})
+        self.evidence_score(term={**MOCK, "exam_month": 4}, status="rejected")
+        bad = self.evidence_score(term={**MOCK, "exam_month": 5})
+        bad.evidence_file.student_ps = self.second.ps_number
+        bad.evidence_file.save(update_fields=["student_ps"])
+        previous = {**TERM, "academic_year": 2025}
+        self.put([KOREAN], query=previous)
+        self.evidence_score(term=MOCK)
+        self.evidence_score(term=MOCK, subject="한국사")
+        self.assertEqual(self.staff_detail().data["available_periods"], [TERM, MOCK, previous])
+        self.assertEqual(self.staff_detail(self.second).data["available_periods"], [])
+
+    def test_mock_source_month_no_direct_input_or_alimtalk(self):
+        kice = {**MOCK, "source": "kice_mock"}
+        verified = self.evidence_score(term=MOCK, subject="English", standard_score=115, percentile=86)
+        self.evidence_score(term=MOCK, subject="ENGLISH", status="pending", standard_score=114, percentile=85)
+        newer = self.evidence_score(term=MOCK, subject="english", status="pending", standard_score=120, percentile=90)
+        detail = self.staff_detail(query=MOCK)
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data, self.get_own(query=MOCK).data)
+        self.assertNotIn("semester", detail.data)
+        self.assertEqual(detail.data["source"], MOCK["source"])
+        self.assertEqual(detail.data["direct_scores"], [])
+        self.assertEqual([row["id"] for row in detail.data["scores"]], [verified.id])
+        self.assertEqual([(row["id"], row["verified_score_id"]) for row in detail.data["newer_scores"]],
+                         [(newer.id, verified.id)])
+        self.assertEqual(self.get_own(query=kice).data["status"], "missing")
+        for alternate in (kice, {**MOCK, "exam_month": 4}, {**MOCK, "academic_year": 2027}):
+            self.assertEqual(self.staff_detail(query=alternate).data["scores"], [])
+        with patch("apps.domains.results.views.school_report_views.school_report_alimtalk_available") as available:
+            roster = self.call("school-report-roster", self.teacher, query=MOCK)
+            available.assert_not_called()
+        self.assertEqual(roster.data["submitted_count"], 1)
+        self.assertEqual(roster.data["results"][0]["score_count"], 1)
+        self.assertFalse(roster.data["alimtalk_available"])
+        self.assertFalse(any(row["can_request_alimtalk"] for row in roster.data["results"]))
+        self.assertEqual(self.put([MATH], query=MOCK).status_code, 400)
+        self.assertEqual(self.staff_detail(self.outside, query=MOCK).status_code, 404)
+        for invalid in (
+            {**MOCK, "source": "other"}, {**MOCK, "exam_month": 13}, {**MOCK, "exam_month": 0},
+            {**MOCK, "exam_round": "first"}, {**MOCK, "semester": 1}, {**TERM, "exam_month": 4},
+            {"academic_year": 2026, "source": "kice_mock"}, {"academic_year": 2026},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.get_own(query=invalid).status_code, 400)
+                self.assertEqual(self.request_scores(self.second, term=invalid).status_code, 400)
+
+    def test_reminders_repeat_safely_outstanding_survives_read_until_submission(self):
+        def outstanding():
+            response = self.call("school-report-outstanding", self.student.user)
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data["results"]
+
+        notification = apps.get_model("community", "CommunityNotification")
+        reminder = {**TERM, "reminder_key": str(uuid4())}
+        self.assertEqual(self.request_scores(self.student, term=reminder).data, {"requested": 0, "skipped": 1})
+        self.assertEqual(self.request_scores(self.student).data["requested"], 1)
+        self.assertEqual(self.request_scores(self.student, term=MOCK).data["requested"], 1)
+        self.assertEqual(outstanding(), [MOCK, TERM])
+        self.assertEqual(self.request_scores(self.student, self.second, term=reminder).data,
+                         {"requested": 1, "skipped": 1})
+        self.assertEqual(self.request_scores(self.student, term=reminder).data["requested"], 0)
+        self.assertEqual(self.request_scores(self.student).data["requested"], 0)
+        self.assertEqual(notification.objects.count(), 3)
+        latest = notification.objects.order_by("-id").first()
+        self.assertEqual(latest.payload, reminder)
+        self.assertEqual(self.staff_detail().data["requested_at"], latest.created_at.isoformat())
+        notification.objects.update(read_at=timezone.now())
+        self.assertEqual(outstanding(), [TERM, MOCK])
+        self.assertEqual(self.call("school-report-outstanding", self.second.user).data["results"], [])
+        self.assertEqual(self.call("school-report-outstanding", self.teacher).status_code, 403)
+        self.assertEqual(self.call("school-report-outstanding", self.outside.user).status_code, 403)
+        self.assertEqual(self.request_scores(self.student, term={**TERM, "reminder_key": "bad"}).status_code, 400)
+        self.assertEqual(self.put([MATH]).status_code, 200)
+        self.assertEqual(outstanding(), [MOCK])
+        self.assertEqual(self.request_scores(self.student, term={**TERM, "reminder_key": str(uuid4())}).data,
+                         {"requested": 0, "skipped": 1})
+        pending = self.evidence_score(term=MOCK, status="pending")
+        self.assertEqual(outstanding(), [])
+        pending.status = "rejected"
+        pending.save(update_fields=["status"])
+        self.assertEqual(outstanding(), [MOCK])
+
+    def test_outstanding_all_years_ignores_invalid_and_unrelated_requests(self):
+        notification = apps.get_model("community", "CommunityNotification")
+        kind = notification.KIND_SCHOOL_REPORT_REQUEST
+        periods = [{**MOCK, "academic_year": year, "exam_month": month}
+                   for year in range(2016, 2026) for month in range(1, 13)]
+        notification.objects.bulk_create([
+            notification(tenant=self.tenant, recipient=self.student.user, kind=kind, payload=period)
+            for period in [*periods, *periods[-3:], {"academic_year": 2026}, {**MOCK, "exam_month": 13}]
+        ])
+        notification.objects.create(tenant=self.other, recipient=self.student.user, kind=kind, payload=TERM)
+        response = self.call("school-report-outstanding", self.student.user)
+        self.assertEqual(response.data["results"], list(reversed(periods)))
+
+    def test_roster_composable_filters_missing_fields_and_whole_selection(self):
+        self.student.high_school_class = "1반"
+        self.student.save(update_fields=["high_school_class"])
+        self.second.high_school_class = "2반"
+        self.second.high_school = "나고"
+        self.second.grade = 3
+        self.second.save(update_fields=["high_school_class", "high_school", "grade"])
+        self.disabled.grade = self.disabled.high_school = None
+        self.disabled.save(update_fields=["grade", "high_school"])
+        lecture_model = apps.get_model("lectures", "Lecture")
+        enrollment = apps.get_model("enrollment", "Enrollment")
+        tag_model = apps.get_model("students", "Tag")
+        tags, lectures = [], []
+        for row in (self.student, self.second, self.outside):
+            lecture = lecture_model.objects.create(tenant=row.tenant, title=row.name, name=row.name, subject="수학")
+            enrollment.objects.create(tenant=row.tenant, lecture=lecture, student=row, status="ACTIVE")
+            lectures.append(lecture.id)
+            tag = tag_model.objects.create(tenant=row.tenant, name=row.name)
+            row.tags.add(tag)
+            tags.append(tag.id)
+
+        def roster(**filters):
+            return self.call("school-report-roster", self.teacher, query={**TERM, "page_size": 1, **filters})
+
+        both = {
+            "school": ["가고", "나고"], "grade": [2, 3], "school_class": ["1반", "2반"],
+            "lecture_id": lectures[:2], "tag_id": tags[:2],
+        }
+        first = roster(**both)
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(first.data["total_count"], 2)
+        self.assertEqual(first.data["eligible_ids"], [self.student.id, self.second.id])
+        self.assertEqual(len(first.data["results"]), 1)
+        self.assertEqual(first.data["results"][0]["school_class"], "1반")
+        options = first.data["filter_options"]
+        self.assertEqual(options["schools"], ["", "가고", "나고"])
+        self.assertEqual(options["grades"], [0, 2, 3])
+        self.assertEqual(options["classes"], ["", "1반", "2반"])
+        self.assertEqual([tag["id"] for tag in options["tags"]], tags[:2])
+        self.assertEqual([lecture["id"] for lecture in options["lectures"]], lectures[:2])
+        self.assertEqual(roster(grade=2, school="나고").data["count"], 0)
+        self.assertEqual(roster(tag_id=tags[0], lecture_id=lectures[1]).data["count"], 0)
+        self.assertEqual(roster(school_class="1반").data["eligible_ids"], [self.student.id])
+        self.assertEqual(roster(school="", school_class="", grade=0).data["unavailable_count"], 1)
+        self.assertEqual(roster(lecture_id=lectures).status_code, 404)
+        self.assertEqual(roster(tag_id=tags).status_code, 404)
+        self.assertEqual(self.request_scores(self.second).data["requested"], 1)
+        filtered = roster(**both, search="나고").data
+        self.assertEqual(filtered["missing_count"], 2)
+        self.assertEqual(filtered["already_requested_count"], 1)
+        self.assertEqual(filtered["eligible_ids"], [])
+        self.assertEqual(filtered["remindable_ids"], [self.second.id])
+        self.assertTrue(filtered["results"][0]["can_remind"])
+        self.assertFalse(filtered["results"][0]["can_request"])
+        self.assertEqual(roster(status="submitted").data["remindable_ids"], [])
+        self.evidence_score()
+        # A stale selection cannot reach a now-submitted or a previously requested student.
+        self.assertEqual(self.request_scores(self.student, self.second).data, {"requested": 0, "skipped": 2})
 
     def test_legacy_insert_without_direct_column_is_visible_to_new_reader(self):
         legacy = self.evidence_score()

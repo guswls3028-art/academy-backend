@@ -27,6 +27,8 @@ SPECTACULAR_SETTINGS = {
         "StaffBoardCategory": "apps.domains.staffs.models.StaffBoardPost.Category",
         "SurveyKind": "apps.domains.surveys.models.Survey.Kind",
         "SurveyStatus": "apps.domains.surveys.models.Survey.Status",
+        "SchoolReportScoreResponseSourceEnum": ["school_exam", "national_mock", "kice_mock"],
+        "SchoolReportScoreResponseStatusEnum": ["pending", "verified"],
         "SchoolReportSubmissionStatus": ["submitted", "missing"],
         "PublicVideoCategory": ["interview", "lesson", "news"],
         "PublicVideoFormat": ["landscape", "vertical"],
