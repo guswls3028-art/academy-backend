@@ -4,7 +4,7 @@ from django.http import HttpResponse
 
 try:
     from drf_spectacular.types import OpenApiTypes
-    from drf_spectacular.utils import extend_schema
+    from drf_spectacular.utils import OpenApiParameter, extend_schema
 except ModuleNotFoundError as exc:
     if exc.name != "drf_spectacular":
         raise
@@ -17,6 +17,14 @@ except ModuleNotFoundError as exc:
             return view
 
         return decorator
+
+    _print_parameters = []
+else:
+    _print_parameters = [OpenApiParameter(
+        "pdf_sheets", str,
+        description="Comma-separated selection of summary, questions, trends, ranking, answers for one PDF. Omit for XLSX.",
+    )]
+
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -110,6 +118,7 @@ class AdminExamAnalysisExcelExportView(APIView):
     permission_classes = [IsAuthenticated, IsTeacherOrAdmin]
 
     @extend_schema(
+        parameters=_print_parameters,
         responses={
             (200, "application/pdf"): OpenApiTypes.BINARY,
             (
