@@ -5,6 +5,16 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+### shadow 보안 업데이트 DSA-6714-1
+
+2026-12-16 [성적 취합 후보 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/49670234879)에서
+Debian trixie의 `shadow 1:4.17.4-2`가 [CVE-2026-150246](https://security-tracker.debian.org/tracker/CVE-2026-150246)로 차단됐다.
+공통 이미지의 각 빌드 단계와 Tools의 CUPS 빌드에서 `upgrade-apt.sh`가 서명된 패키지 목록으로
+`passwd`와 `login.defs`를 함께 갱신한다. 두 패키지의 소스 버전이 같고
+`1:4.17.5-0+deb13u1` 이상이어야 한다. ARM64 실행 검사에서도 두 버전과
+`appuser`의 실행 UID 1000을 확인한다. 여섯 이미지의 ECR 검사에서 High와 Critical이
+각각 0건이어야 승격한다.
+
 ### glibc 보안 업데이트 DSA-6693-1
 
 2026-12-10에 기존 AI 워커 이미지를 다시 검사한 결과 `glibc 2.41-12+deb13u5`에서

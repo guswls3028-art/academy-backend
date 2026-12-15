@@ -9,6 +9,12 @@ done
 apt-get --simulate check
 sh /usr/local/bin/verify-util-linux.sh
 
+shadow_version="$(dpkg-query -W -f='${source:Version}' passwd)"
+dpkg --compare-versions "$shadow_version" ge '1:4.17.5-0+deb13u1'
+test "$(dpkg-query -W -f='${source:Version}' login.defs)" = "$shadow_version"
+test "$(id -u)" = 1000
+test "$(id -un)" = appuser
+
 test "$(dpkg-query -W -f='${Version}' libexpat1)" = '2.9.0+academy1-1'
 test "$(dpkg-query -W -f='${Source}' libexpat1)" = 'expat'
 python /usr/local/bin/verify-expat.py --library libexpat.so.1 --python --package
