@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from apps.core.permissions import IsStudent
 from apps.support.student_app.permission_dependencies import student_for_tenant_user
 
-from .models import StudentPushDevice
+from .models import PushSubscription, StudentPushDevice
 from .serializers import PushSubscribeSerializer, PushUnsubscribeSerializer
 
 
@@ -67,9 +67,9 @@ class StudentPushView(APIView):
 class StudentPushKeyView(StudentPushView):
     @extend_schema(responses=StudentPushKeySerializer)
     def get(self, request):
-        if not settings.VAPID_PRIVATE_KEY or not settings.VAPID_PUBLIC_KEY:
+        if not settings.STUDENT_VAPID_PRIVATE_KEY or not settings.STUDENT_VAPID_PUBLIC_KEY:
             return Response({"detail": "현재 기기 알림을 설정할 수 없어요."}, status=503)
-        return Response({"public_key": settings.VAPID_PUBLIC_KEY})
+        return Response({"public_key": settings.STUDENT_VAPID_PUBLIC_KEY})
 
 
 class StudentPushStatusView(StudentPushView):
@@ -83,9 +83,11 @@ class StudentPushSubscribeView(StudentPushView):
     def post(self, request):
         data = StudentDeviceSerializer(data=request.data)
         data.is_valid(raise_exception=True)
-        if not settings.VAPID_PRIVATE_KEY or not settings.VAPID_PUBLIC_KEY:
+        if not settings.STUDENT_VAPID_PRIVATE_KEY or not settings.STUDENT_VAPID_PUBLIC_KEY:
             return Response({"detail": "현재 기기 알림을 설정할 수 없어요."}, status=503)
         attrs = data.validated_data
+        if PushSubscription.objects.filter(endpoint=attrs["endpoint"]).exists():
+            return Response({"detail": "이 기기에서 알림을 다시 등록해 주세요."}, status=409)
         try:
             with transaction.atomic():
                 StudentPushDevice.objects.update_or_create(

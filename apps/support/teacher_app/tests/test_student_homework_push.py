@@ -21,12 +21,12 @@ from apps.domains.enrollment.test_support import create_enrollment_fixture, crea
 from apps.domains.homework.test_support import create_homework_assignment_fixture
 from apps.domains.homework_results.test_support import create_homework_fixture
 from apps.domains.lectures.test_support import create_lecture_fixture, create_session_fixture
-from apps.domains.teacher_app.models import HomeworkPush, StudentPushDevice
+from apps.domains.teacher_app.models import HomeworkPush, HomeworkPushDelivery, PushSubscription, StudentPushDevice
 from apps.domains.teacher_app.push.homework_dispatch import run_due_homework_pushes
 from apps.support.teacher_app.ops_assistant_dependencies import Attendance, Student
 
 
-@override_settings(VAPID_PUBLIC_KEY="test-key", VAPID_PRIVATE_KEY="test-only")
+@override_settings(STUDENT_VAPID_PUBLIC_KEY="test-key", STUDENT_VAPID_PRIVATE_KEY="test-only")
 class StudentHomeworkPushTest(TestCase):
     def setUp(self):
         self.client_factory = APIRequestFactory()
@@ -71,8 +71,11 @@ class StudentHomeworkPushTest(TestCase):
     def device(self, action="subscribe", **kwargs):
         return self.request("post", f"/api/v1/student/push/{action}/", kwargs.pop("user", self.user), self.keys, **kwargs)
 
-    def save(self, send_at, expected_id=None):
-        return self.request("put", self.url, self.teacher, {"send_at": send_at, "expected_id": expected_id})
+    def save(self, send_at, expected_id=None, expected_state=None):
+        return self.request("put", self.url, self.teacher, {
+            "send_at": send_at, "expected_id": expected_id,
+            "expected_state": expected_state or ("scheduled" if expected_id else "none"),
+        })
 
     def due(self):
         response = self.save(self.future)
@@ -95,7 +98,7 @@ class StudentHomeworkPushTest(TestCase):
         self.assertEqual(self.device(user=self.teacher).status_code, 403)
         self.assertEqual(self.device(support=True).status_code, 403)
         self.assertEqual(self.device(tenant=self.other).status_code, 403)
-        with self.settings(VAPID_PRIVATE_KEY=""):
+        with self.settings(STUDENT_VAPID_PRIVATE_KEY=""):
             self.assertEqual(self.device().status_code, 503)
         self.assertFalse(StudentPushDevice.objects.exists())
         for _ in range(2):
@@ -106,6 +109,11 @@ class StudentHomeworkPushTest(TestCase):
         self.assertEqual(self.device("status").data, {"subscribed": False})
         self.keys["endpoint"] = "https://example.com/qa"
         self.assertEqual(self.device().status_code, 400)
+
+    def test_cannot_register_staff_endpoint_as_student(self):
+        PushSubscription.objects.create(tenant=self.tenant, user=self.teacher, **self.keys)
+        self.assertEqual(self.device().status_code, 409)
+        self.assertFalse(StudentPushDevice.objects.exists())
 
     def test_teacher_time_readback_conflicts_and_cancel(self):
         for user in (self.user, self.parent):
@@ -121,7 +129,8 @@ class StudentHomeworkPushTest(TestCase):
         new_slot = self.save(new_time, slot["id"]).data
         self.assertEqual(self.save(None, slot["id"]).status_code, 409)
         self.assertEqual(self.save(None, new_slot["id"]).data["state"], "cancelled")
-        self.assertEqual(self.save(new_time, new_slot["id"]).data["state"], "scheduled")
+        self.assertEqual(self.save(self.future, new_slot["id"]).status_code, 409)
+        self.assertEqual(self.save(new_time, new_slot["id"], "cancelled").data["state"], "scheduled")
 
     @patch("pywebpush.webpush")
     def test_scheduler_respects_time_and_device_receipts(self, send):
@@ -136,6 +145,8 @@ class StudentHomeworkPushTest(TestCase):
         self.assertNotIn(self.hw.title, send.call_args.kwargs["data"])
         result = self.request("get", self.url, self.teacher).data
         self.assertEqual((result["state"], result["accepted"]), ("finished", 1))
+        self.assertEqual(self.save(self.future, result["id"]).status_code, 409)
+        self.assertEqual(HomeworkPush.objects.count(), 1)
 
     @patch("pywebpush.webpush")
     def test_submission_between_scheduling_and_dispatch(self, send):
@@ -173,6 +184,29 @@ class StudentHomeworkPushTest(TestCase):
             self.assertEqual(run_due_homework_pushes(), 0)
         self.assertEqual(send.call_count, 3)
         self.assertEqual(self.request("get", self.url, self.teacher).data["accepted"], 2)
+
+    @patch("pywebpush.webpush")
+    def test_disabling_tenant_stops_remaining_deliveries(self, send):
+        self.device()
+        self.keys["endpoint"] += "-second"
+        self.device()
+        self.due()
+        send.side_effect = lambda **kwargs: Tenant.objects.filter(pk=self.tenant.pk).update(is_active=False)
+        self.assertEqual(run_due_homework_pushes(), 0)
+        send.assert_called_once()
+
+    @patch("pywebpush.webpush")
+    def test_does_not_repeat_in_flight_delivery_after_restart(self, send):
+        self.device()
+        pk = self.due()
+        HomeworkPush.objects.filter(pk=pk).update(state="running")
+        HomeworkPushDelivery.objects.create(
+            reminder_id=pk, device_id=StudentPushDevice.objects.get().id, state="sending", attempts=1,
+        )
+        self.assertEqual(run_due_homework_pushes(), 1)
+        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(HomeworkPushDelivery.objects.get().state, "failed")
+        send.assert_not_called()
 
     @patch("pywebpush.webpush", side_effect=TimeoutError)
     def test_unknown_receipt_signals_scheduler_without_resend(self, send):

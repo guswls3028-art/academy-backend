@@ -20,6 +20,7 @@ from .models import HomeworkPush
 class HomeworkPushChangeSerializer(serializers.Serializer):
     send_at = serializers.DateTimeField(allow_null=True)
     expected_id = serializers.IntegerField(allow_null=True, min_value=1)
+    expected_state = serializers.ChoiceField(choices=["none", *HomeworkPush.State.values])
 
 
 class HomeworkPushStatusSerializer(serializers.Serializer):
@@ -70,7 +71,10 @@ class HomeworkPushView(APIView):
         state = HomeworkPush.State
         if current and current.send_at == send_at and current.state != state.CANCELLED:
             return status_response(current)
-        if (current.pk if current else None) != data["expected_id"]:
+        if (
+            (current.pk if current else None) != data["expected_id"]
+            or (current.state if current else "none") != data["expected_state"]
+        ):
             return Response({"detail": "예약이 바뀌었어요. 다시 확인해 주세요."}, status=409)
         if current and current.state == state.RUNNING:
             return Response({"detail": "이미 발송을 시작했어요."}, status=409)
@@ -79,7 +83,7 @@ class HomeworkPushView(APIView):
                 current.state = state.CANCELLED
                 current.save(update_fields=["state", "updated_at"])
             return status_response(current)
-        if not settings.VAPID_PRIVATE_KEY or not settings.VAPID_PUBLIC_KEY:
+        if not settings.STUDENT_VAPID_PRIVATE_KEY or not settings.STUDENT_VAPID_PUBLIC_KEY:
             return Response({"detail": "기기 알림을 아직 사용할 수 없어요."}, status=503)
         if send_at <= timezone.now():
             return Response({"detail": "현재보다 늦은 시각을 선택해 주세요."}, status=400)

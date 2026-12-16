@@ -13,6 +13,8 @@ $source = [pscustomobject]@{
     R2_VIDEO_BUCKET = "academy-video"
     CDN_HLS_SIGNING_SECRET = "production-shaped-playback-secret"
     CDN_HLS_SIGNING_KEY_ID = "v1"
+    STUDENT_VAPID_PUBLIC_KEY = "qa-push-public"
+    STUDENT_VAPID_PRIVATE_KEY = "qa-push-private"
     SOLAPI_API_KEY = "live-solapi-key"
     SOLAPI_API_SECRET = "live-solapi-secret"
     TOSS_PAYMENTS_CLIENT_KEY = "live_ck_should_be_removed"
@@ -59,6 +61,7 @@ if (
     throw "Preprod sanitizer must use the dedicated read-only playback credential."
 }
 if (
+    [string]$source.STUDENT_VAPID_PRIVATE_KEY -or [string]$source.STUDENT_VAPID_PUBLIC_KEY -or
     [string]$source.SECRET_KEY -eq "production-django-secret" -or
     [string]$source.MESSAGING_TENANT_BINDING_KEY -eq "production-binding-secret" -or
     [string]$source.EMBEDDING_OPENAI_API_KEY -or [string]$source.GEMINI_API_KEY -or [string]$source.YOUTUBE_DATA_API_KEY
@@ -98,6 +101,8 @@ $developmentYoutubeKey = "isolated-youtube-test-key"
 foreach ($settings in @("apps.api.config.settings.development", "apps.api.config.settings.worker")) {
     $target = [pscustomobject]@{
         ACADEMY_OPENAI_API_KEY = "approved-existing-provider-test-key"
+        STUDENT_VAPID_PUBLIC_KEY = "qa-push-public"
+        STUDENT_VAPID_PRIVATE_KEY = "qa-push-private"
         OPENAI_API_KEY = "legacy-key-must-not-be-retained"
         GEMINI_OTHER_SECRET = "must-not-be-retained"
         YOUTUBE_DATA_API_KEY = "production-youtube-secret"
@@ -120,6 +125,7 @@ foreach ($settings in @("apps.api.config.settings.development", "apps.api.config
         [string]$target.ACADEMY_OPENAI_API_KEY -ne $expectedKey -or [string]$target.OPENAI_API_KEY -or
         [string]$target.YOUTUBE_DATA_API_KEY -cne $expectedYoutubeKey -or [string]$target.YOUTUBE_OTHER_SECRET -or
         [string]$target.EMBEDDING_OPENAI_API_KEY -or [string]$target.GEMINI_OTHER_SECRET -or [string]$target.GEMINI_API_KEY -or [string]$target.OPENAI_OTHER_SECRET -or
+        [string]$target.STUDENT_VAPID_PRIVATE_KEY -or [string]$target.STUDENT_VAPID_PUBLIC_KEY -or
         [string]$target.AWS_ACCESS_KEY_ID -or
         [string]$target.DB_NAME -ne $developmentDatabaseName -or
         [string]$target.R2_STORAGE_BUCKET -ne $r2Bucket -or

@@ -106,11 +106,12 @@ def check_shared_exam_preview(tenant, session, enrollment, actor):
 @transaction.atomic
 def check_student_homework_push(tenant, session, enrollment, actor):
     """Use this sealed fixture and the API image. Never contact a push service."""
-    from base64 import b64encode
+    from base64 import b64encode, urlsafe_b64encode
     from uuid import uuid4
 
     from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, generate_private_key
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+    from requests import Response
     from django.test import override_settings
     from django.urls import resolve
     from rest_framework.test import APIRequestFactory, force_authenticate
@@ -141,9 +142,17 @@ def check_student_homework_push(tenant, session, enrollment, actor):
     }
     student = enrollment.student.user
     path = f"/api/v1/teacher-app/push/homework/{homework.pk}/"
-    with override_settings(VAPID_PRIVATE_KEY="synthetic", VAPID_PUBLIC_KEY="synthetic"), patch(
-        "pywebpush.webpush"
-    ) as provider:
+    signing_key = generate_private_key(SECP256R1())
+    private = signing_key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+    public = signing_key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    response = Response()
+    response.status_code = 201
+    # Exercise the packaged encryption and signing libraries. Stop at HTTP transport.
+    with override_settings(
+        STUDENT_VAPID_PRIVATE_KEY=urlsafe_b64encode(private).decode().rstrip("="),
+        STUDENT_VAPID_PUBLIC_KEY=urlsafe_b64encode(public).decode().rstrip("="),
+        VAPID_CONTACT_EMAIL="qa@example.invalid",
+    ), patch("requests.sessions.Session.send", return_value=response) as provider:
         require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
                 "Unexpected synthetic subscription.")
         call("post", student, "/api/v1/student/push/subscribe/", device)
@@ -151,6 +160,7 @@ def check_student_homework_push(tenant, session, enrollment, actor):
                 "Synthetic subscription not saved.")
         saved = call("put", actor, path, {
             "send_at": (timezone.now() + timedelta(hours=1)).isoformat(), "expected_id": None,
+            "expected_state": "none",
         })
         require(saved["state"] == "scheduled", "Synthetic reminder not scheduled.")
         pk = saved["id"]
@@ -160,6 +170,14 @@ def check_student_homework_push(tenant, session, enrollment, actor):
         result = call("get", actor, path)
         require(provider.call_count == 1 and result["accepted"] == 1 and result["state"] == "finished",
                 "Synthetic reminder acceptance or replay failed.")
+        prepared = provider.call_args.args[0]
+        require(
+            prepared.url == device["endpoint"]
+            and prepared.headers.get("Content-Encoding") == "aes128gcm"
+            and prepared.headers.get("Authorization", "").startswith("vapid ")
+            and bool(prepared.body),
+            "Expected one signed encrypted browser notification.",
+        )
         call("post", student, "/api/v1/student/push/unsubscribe/", device)
         require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
                 "Synthetic subscription was not removed.")

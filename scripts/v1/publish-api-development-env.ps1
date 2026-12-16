@@ -203,6 +203,7 @@ function Set-IsolatedDevelopmentValues {
         '^DEV_ALERTS_',
         '^CDN_HLS_SIGNING_',
         '^VAPID_PRIVATE_KEY$',
+        '^STUDENT_VAPID_',
         '^OPENAI_',
         '^ACADEMY_OPENAI_',
         '^EMBEDDING_OPENAI_API_KEY$',

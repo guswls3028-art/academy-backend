@@ -4709,6 +4709,18 @@
         ],
         "type": "object"
       },
+      "ExpectedStateEnum": {
+        "description": "* `none` - none\n* `scheduled` - scheduled\n* `running` - running\n* `finished` - finished\n* `cancelled` - cancelled\n* `failed` - failed",
+        "enum": [
+          "none",
+          "scheduled",
+          "running",
+          "finished",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
       "Expense": {
         "properties": {
           "amount": {
@@ -5526,6 +5538,9 @@
             "nullable": true,
             "type": "integer"
           },
+          "expected_state": {
+            "$ref": "#/components/schemas/ExpectedStateEnum"
+          },
           "send_at": {
             "format": "date-time",
             "nullable": true,
@@ -5534,6 +5549,7 @@
         },
         "required": [
           "expected_id",
+          "expected_state",
           "send_at"
         ],
         "type": "object"

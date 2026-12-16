@@ -10,11 +10,11 @@ import time
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F
+from django.db.models import Case, F, When
 from django.utils import timezone
 
 from apps.core.models import TenantMembership
-from apps.core.services.tenant_access import STAFF_ROLES, get_authorized_tenant_role
+from apps.core.services.tenant_access import STAFF_ROLES
 from apps.support.attendance.learning_todo_eligibility import eligible_learning_todo_enrollment_ids
 from apps.support.messaging.assignment_not_submitted_dependencies import (
     missing_homework_assignments,
@@ -22,7 +22,7 @@ from apps.support.messaging.assignment_not_submitted_dependencies import (
 )
 from apps.support.student_app.learning_todo_policy import lecture_has_current_learning_todos
 
-from .models import HomeworkPush, HomeworkPushDelivery, StudentPushDevice
+from .models import HomeworkPush, HomeworkPushDelivery, PushSubscription, StudentPushDevice
 from .security import is_allowed_web_push_endpoint
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,11 @@ def _eligible_devices(reminder, device_id=None):
             tenant=tenant, role="student", is_active=True,
         ).values("user_id"),
     )
-    if not tenant.is_active or get_authorized_tenant_role(reminder.teacher, tenant) not in STAFF_ROLES:
+    # Re-read account, tenant and staff role even within a long multi-device batch.
+    if not TenantMembership.objects.filter(
+        tenant=tenant, tenant__is_active=True, user_id=reminder.teacher_id, user__is_active=True,
+        role__in=STAFF_ROLES, is_active=True,
+    ).exists():
         return devices.none()
     homework = missing_homework_target(tenant, reminder.homework_id)
     if not homework or not lecture_has_current_learning_todos(
@@ -68,7 +72,7 @@ def _send(device, reminder_id):
             "keys": {"p256dh": device.p256dh_key, "auth": device.auth_key},
         },
         data=json.dumps({"type": "homework", "tag": f"homework-{reminder_id}"}),
-        vapid_private_key=settings.VAPID_PRIVATE_KEY,
+        vapid_private_key=settings.STUDENT_VAPID_PRIVATE_KEY,
         vapid_claims={"sub": f"mailto:{settings.VAPID_CONTACT_EMAIL}"},
         timeout=5,
         ttl=300,
@@ -77,7 +81,10 @@ def _send(device, reminder_id):
 
 def _deliver(reminder, receipt):
     device = _eligible_devices(reminder, receipt.device_id).first()
-    if not device or not is_allowed_web_push_endpoint(device.endpoint):
+    if (
+        not device or not is_allowed_web_push_endpoint(device.endpoint)
+        or PushSubscription.objects.filter(endpoint=device.endpoint).exists()
+    ):
         return Delivery.SKIPPED
     receipt.attempts += 1
     receipt.state = Delivery.SENDING
@@ -100,7 +107,7 @@ def _deliver(reminder, receipt):
 @transaction.atomic
 def _claim(pk):
     reminder = HomeworkPush.objects.select_for_update(of=("self",)).select_related(
-        "tenant", "teacher",
+        "tenant",
     ).filter(pk=pk, state__in=[State.SCHEDULED, State.RUNNING], send_at__lte=timezone.now()).first()
     if not reminder:
         return None
@@ -127,6 +134,8 @@ def _run_one(pk, deadline):
         receipt.state = _deliver(reminder, receipt)
         receipt.save(update_fields=["state", "updated_at"])
     if reminder.deliveries.filter(state=Delivery.READY).exists():
+        # Give the next scheduler tick to reminders that have been waiting longer.
+        reminder.save(update_fields=["updated_at"])
         return False
     failures = reminder.deliveries.filter(state=Delivery.FAILED).exists()
     reminder.state = State.FAILED if failures else State.FINISHED
@@ -139,12 +148,18 @@ def run_due_homework_pushes():
     failures = 0
     due = HomeworkPush.objects.filter(
         state__in=[State.SCHEDULED, State.RUNNING], send_at__lte=timezone.now(),
-    ).order_by("send_at", "pk").values_list("pk", flat=True)[:50]
-    for pk in list(due):
-        if time.monotonic() >= deadline:
+    ).order_by(
+        Case(When(state=State.SCHEDULED, then="send_at"), default="updated_at"), "pk",
+    ).values_list("pk", flat=True)[:50]
+    ids = list(due)
+    for index, pk in enumerate(ids):
+        now = time.monotonic()
+        if now >= deadline:
             break
         try:
-            failures += int(_run_one(pk, deadline))
+            # Reserve a share for the remaining jobs, including unrelated tenants.
+            share = (deadline - now) / (len(ids) - index)
+            failures += int(_run_one(pk, now + share))
         except Exception as exc:
             # Never log provider payloads, URLs, device secrets or student data.
             logger.error("Student push processing failed: reminder=%s error=%s", pk, type(exc).__name__)
