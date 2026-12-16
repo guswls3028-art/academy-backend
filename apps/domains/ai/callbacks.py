@@ -63,6 +63,16 @@ def dispatch_ai_result_to_domain(
     AI Job 완료 후 도메인별 후속 처리 디스패처.
     source_domain에 따라 적절한 도메인 핸들러로 라우팅한다.
     """
+    if source_domain == "tools_ppt_batch":
+        from apps.domains.tools.contracts import settle_ppt_batch_job
+
+        try:
+            settle_ppt_batch_job(job_id, source_id)
+        except Exception:
+            logger.exception("PPT_BATCH_CALLBACK_FAILED job_id=%s", job_id)
+            return False
+        return True
+
     if source_domain == "tools_problem_studio":
         try:
             from apps.domains.tools.contracts import (

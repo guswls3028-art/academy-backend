@@ -439,6 +439,7 @@ def run_ai_sqs_worker(
     worker_kind: str = "ai",
     supported_job_types: set[str] | frozenset[str] | None = None,
     inference_handler: InferenceHandler | None = None,
+    maintenance: Callable[[], None] | None = None,
 ) -> int:
     """메인 루프. 0 정상 종료, 1 오류."""
     signal.signal(signal.SIGTERM, _handle_signal)
@@ -457,6 +458,7 @@ def run_ai_sqs_worker(
     consecutive_errors = 0
     max_consecutive_errors = 10
     last_job_finished_at = 0.0
+    next_maintenance = 0.0
     empty_polls = 0
 
     try:
@@ -464,6 +466,12 @@ def run_ai_sqs_worker(
             try:
                 # 워커 루프 경계에서 stale DB 커넥션 정리 (누수/반납 지연 보호)
                 close_old_connections()
+                if maintenance is not None and time.monotonic() >= next_maintenance:
+                    next_maintenance = time.monotonic() + 20
+                    try:
+                        maintenance()
+                    except Exception:
+                        logger.exception("WORKER_MAINTENANCE_FAILED worker=%s", worker_kind)
                 # Heartbeat — worker family별 이름으로 기록. 실패는 silent.
                 try:
                     import os as _os
