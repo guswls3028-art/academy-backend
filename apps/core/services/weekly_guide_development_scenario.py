@@ -104,7 +104,7 @@ def check_shared_exam_preview(tenant, session, enrollment, actor):
 
 
 @transaction.atomic
-def check_student_homework_push(tenant, session, enrollment, actor):
+def check_student_reminder(tenant, session, enrollment, actor):
     """Use this sealed fixture and the API image. Never contact a push service."""
     from base64 import b64encode, urlsafe_b64encode
     from uuid import uuid4
@@ -116,10 +116,13 @@ def check_student_homework_push(tenant, session, enrollment, actor):
     from django.urls import resolve
     from rest_framework.test import APIRequestFactory, force_authenticate
 
+    from apps.domains.community.models import CommunityNotification
+    from apps.domains.exams.models import ExamEnrollment
+    from apps.domains.surveys.models import Survey, SurveyRecipient
     from apps.domains.homework.models import HomeworkAssignment
     from apps.domains.homework_results.models import Homework
-    from apps.domains.teacher_app.models import HomeworkPush
-    from apps.domains.teacher_app.push.homework_dispatch import _run_one
+    from apps.domains.teacher_app.models import StudentReminder
+    from apps.domains.teacher_app.push.reminder_dispatch import _run_one
 
     factory = APIRequestFactory()
 
@@ -127,9 +130,9 @@ def check_student_homework_push(tenant, session, enrollment, actor):
         request = getattr(factory, method)(path, data=body, format="json")
         request.tenant = tenant
         force_authenticate(request, user=user)
-        match = resolve(path)
+        match = resolve(path.split("?", 1)[0])
         response = match.func(request, **match.kwargs)
-        require(response.status_code == 200, "Student homework push API failed.")
+        require(response.status_code == 200, "Student reminder API failed.")
         return response.data
 
     homework = Homework.objects.create(tenant=tenant, session=session, title="푸시 확인용 과제")
@@ -141,7 +144,19 @@ def check_student_homework_push(tenant, session, enrollment, actor):
         "auth_key": b64encode(bytes(16)).decode(),
     }
     student = enrollment.student.user
-    path = f"/api/v1/teacher-app/push/homework/{homework.pk}/"
+    exam = Exam.objects.create(tenant=tenant, title="푸시 확인용 시험")
+    exam.sessions.add(session)
+    ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
+    survey = Survey.objects.create(tenant=tenant, title="푸시 확인용 설문", status=Survey.Status.OPEN)
+    SurveyRecipient.objects.create(tenant=tenant, survey=survey, student=enrollment.student)
+    CommunityNotification.objects.create(
+        tenant=tenant, recipient=student, kind=CommunityNotification.KIND_SCHOOL_REPORT_REQUEST,
+        payload={"academic_year": 2026, "semester": 1, "exam_round": "second"},
+    )
+    targets = (
+        f"homework/{homework.pk}/", f"exam/{exam.pk}/", f"survey/{survey.pk}/",
+        "school-report/?academic_year=2026&semester=1&exam_round=second",
+    )
     signing_key = generate_private_key(SECP256R1())
     private = signing_key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
     public = signing_key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
@@ -158,26 +173,28 @@ def check_student_homework_push(tenant, session, enrollment, actor):
         call("post", student, "/api/v1/student/push/subscribe/", device)
         require(call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
                 "Synthetic subscription not saved.")
-        saved = call("put", actor, path, {
-            "send_at": (timezone.now() + timedelta(hours=1)).isoformat(), "expected_id": None,
-            "expected_state": "none",
-        })
-        require(saved["state"] == "scheduled", "Synthetic reminder not scheduled.")
-        pk = saved["id"]
-        HomeworkPush.objects.filter(tenant=tenant, pk=pk).update(send_at=timezone.now() - timedelta(seconds=1))
-        for _ in range(2):
-            _run_one(pk, float("inf"))
-        result = call("get", actor, path)
-        require(provider.call_count == 1 and result["accepted"] == 1 and result["state"] == "finished",
-                "Synthetic reminder acceptance or replay failed.")
-        prepared = provider.call_args.args[0]
-        require(
-            prepared.url == device["endpoint"]
-            and prepared.headers.get("Content-Encoding") == "aes128gcm"
-            and prepared.headers.get("Authorization", "").startswith("vapid ")
-            and bool(prepared.body),
-            "Expected one signed encrypted browser notification.",
-        )
+        for number, target in enumerate(targets, start=1):
+            path = "/api/v1/teacher-app/push/" + target
+            saved = call("put", actor, path, {
+                "send_at": (timezone.now() + timedelta(hours=1)).isoformat(), "expected_id": None,
+                "expected_state": "none",
+            })
+            require(saved["state"] == "scheduled", "Synthetic reminder not scheduled.")
+            pk = saved["id"]
+            StudentReminder.objects.filter(tenant=tenant, pk=pk).update(send_at=timezone.now() - timedelta(seconds=1))
+            for _ in range(2):
+                _run_one(pk, float("inf"))
+            result = call("get", actor, path)
+            require(provider.call_count == number and result["accepted"] == 1 and result["state"] == "finished",
+                    "Synthetic reminder acceptance or replay failed.")
+            prepared = provider.call_args.args[0]
+            require(
+                prepared.url == device["endpoint"]
+                and prepared.headers.get("Content-Encoding") == "aes128gcm"
+                and prepared.headers.get("Authorization", "").startswith("vapid ")
+                and bool(prepared.body),
+                "Expected one signed encrypted browser notification.",
+            )
         call("post", student, "/api/v1/student/push/unsubscribe/", device)
         require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
                 "Synthetic subscription was not removed.")
@@ -266,7 +283,7 @@ def run(tenant, password, *, release, production_database):
         api(employee, "GET", base + "grants/", 403)
         api(admin, "PUT", base + "grants/", 410, json={"membership_id": membership.pk, "granted": False})
         check_shared_exam_preview(tenant, session, first, membership.user)
-        check_student_homework_push(tenant, session, first, membership.user)
+        check_student_reminder(tenant, session, first, membership.user)
         before = api(employee, "GET", base)
         common = dict.fromkeys(COMMON_FIELDS, "이번 주 학습 사항 " * 30)
         feedback = {first.pk: "첫째 개별 피드백", second.pk: "둘째 개별 피드백"}

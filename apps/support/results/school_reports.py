@@ -6,6 +6,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import Case, CharField, Count, Exists, F, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Coalesce, NullIf
+from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from apps.core.models import TenantMembership
@@ -74,6 +75,22 @@ class SchoolReportTerm:
         if self.source == SCHOOL:
             return {"academic_year": self.academic_year, "semester": self.semester, "exam_round": self.exam_round}
         return {"academic_year": self.academic_year, "source": self.source, "exam_month": self.exam_month}
+
+
+class SchoolReportTermSerializer(serializers.Serializer):
+    academic_year = serializers.IntegerField(min_value=2000, max_value=2100)
+    semester = serializers.IntegerField(min_value=1, max_value=2, required=False)
+    exam_round = serializers.ChoiceField(choices=("first", "second"), required=False)
+    source = serializers.ChoiceField(choices=(SCHOOL, *MOCK_SOURCES), required=False)
+    exam_month = serializers.IntegerField(min_value=1, max_value=12, required=False)
+
+    def validate(self, attrs):
+        if not SchoolReportTerm.from_values(attrs):
+            raise serializers.ValidationError("내신은 학기와 회차, 모의고사는 종류와 시행 월을 선택해 주세요.")
+        return attrs
+
+    def term(self):
+        return SchoolReportTerm.from_values(self.validated_data)
 
 
 def _active_students(tenant):
@@ -146,6 +163,13 @@ def _term_requests(tenant, term):
         kind=CommunityNotification.KIND_SCHOOL_REPORT_REQUEST,
         **{f"payload__{key}": value for key, value in term.as_dict().items()},
     )
+
+
+def outstanding_student_ids(tenant, term):
+    """Batch shortlist for one reminder. Recheck the exact outstanding period before sending."""
+    return _active_students(tenant).filter(
+        user_id__in=_term_requests(tenant, term).values("recipient_id"),
+    ).exclude(pk__in=_term_scores(tenant, term).values("student_id")).values("pk")
 
 
 def _submission_order(row):

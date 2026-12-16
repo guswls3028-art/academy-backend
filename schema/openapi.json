@@ -5531,59 +5531,6 @@
         },
         "type": "object"
       },
-      "HomeworkPushChangeRequest": {
-        "properties": {
-          "expected_id": {
-            "minimum": 1,
-            "nullable": true,
-            "type": "integer"
-          },
-          "expected_state": {
-            "$ref": "#/components/schemas/ExpectedStateEnum"
-          },
-          "send_at": {
-            "format": "date-time",
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "expected_id",
-          "expected_state",
-          "send_at"
-        ],
-        "type": "object"
-      },
-      "HomeworkPushStatus": {
-        "properties": {
-          "accepted": {
-            "type": "integer"
-          },
-          "failed": {
-            "type": "integer"
-          },
-          "id": {
-            "nullable": true,
-            "type": "integer"
-          },
-          "send_at": {
-            "format": "date-time",
-            "nullable": true,
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "accepted",
-          "failed",
-          "id",
-          "send_at",
-          "state"
-        ],
-        "type": "object"
-      },
       "HomeworkRequest": {
         "properties": {
           "cutline_mode": {
@@ -24509,6 +24456,59 @@
         },
         "required": [
           "public_key"
+        ],
+        "type": "object"
+      },
+      "StudentReminderChangeRequest": {
+        "properties": {
+          "expected_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "expected_state": {
+            "$ref": "#/components/schemas/ExpectedStateEnum"
+          },
+          "send_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_id",
+          "expected_state",
+          "send_at"
+        ],
+        "type": "object"
+      },
+      "StudentReminderStatus": {
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "send_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "failed",
+          "id",
+          "send_at",
+          "state"
         ],
         "type": "object"
       },
@@ -66179,13 +66179,13 @@
         ]
       }
     },
-    "/api/v1/teacher-app/push/homework/{homework_id}/": {
+    "/api/v1/teacher-app/push/exam/{target_id}/": {
       "get": {
-        "operationId": "teacher_app_push_homework_retrieve",
+        "operationId": "teacher_app_push_exam_retrieve",
         "parameters": [
           {
             "in": "path",
-            "name": "homework_id",
+            "name": "target_id",
             "required": true,
             "schema": {
               "type": "integer"
@@ -66197,7 +66197,101 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HomeworkPushStatus"
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      },
+      "put": {
+        "operationId": "teacher_app_push_exam_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
+    "/api/v1/teacher-app/push/homework/{target_id}/": {
+      "get": {
+        "operationId": "teacher_app_push_homework_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
                 }
               }
             },
@@ -66221,7 +66315,7 @@
         "parameters": [
           {
             "in": "path",
-            "name": "homework_id",
+            "name": "target_id",
             "required": true,
             "schema": {
               "type": "integer"
@@ -66232,17 +66326,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/HomeworkPushChangeRequest"
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/HomeworkPushChangeRequest"
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/HomeworkPushChangeRequest"
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
               }
             }
           },
@@ -66253,7 +66347,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HomeworkPushStatus"
+                  "$ref": "#/components/schemas/StudentReminderStatus"
                 }
               }
             },
@@ -66339,6 +66433,194 @@
         ]
       }
     },
+    "/api/v1/teacher-app/push/school-report/": {
+      "get": {
+        "operationId": "teacher_app_push_school_report_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "academic_year",
+            "required": true,
+            "schema": {
+              "maximum": 2100,
+              "minimum": 2000,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exam_month",
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `first` - first\n* `second` - second",
+            "in": "query",
+            "name": "exam_round",
+            "schema": {
+              "enum": [
+                "first",
+                "second"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "semester",
+            "schema": {
+              "maximum": 2,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "school_exam",
+                "national_mock",
+                "kice_mock"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      },
+      "put": {
+        "operationId": "teacher_app_push_school_report_update",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "academic_year",
+            "required": true,
+            "schema": {
+              "maximum": 2100,
+              "minimum": 2000,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exam_month",
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `first` - first\n* `second` - second",
+            "in": "query",
+            "name": "exam_round",
+            "schema": {
+              "enum": [
+                "first",
+                "second"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "semester",
+            "schema": {
+              "maximum": 2,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `school_exam` - school_exam\n* `national_mock` - national_mock\n* `kice_mock` - kice_mock",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "school_exam",
+                "national_mock",
+                "kice_mock"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
     "/api/v1/teacher-app/push/subscribe/": {
       "post": {
         "description": "POST: 인증된 테넌트 스태프의 브라우저 Push 구독 등록.",
@@ -66346,6 +66628,100 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
+    "/api/v1/teacher-app/push/survey/{target_id}/": {
+      "get": {
+        "operationId": "teacher_app_push_survey_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      },
+      "put": {
+        "operationId": "teacher_app_push_survey_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

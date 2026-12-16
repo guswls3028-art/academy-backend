@@ -25,7 +25,7 @@ The production-approved product-usage pilot control may update only the three
 role has `ssm:PutParameter` only on the exact `/academy/api/env` ARN; it does not
 grant a wildcard SSM write.
 
-### Student homework notifications
+### Student learning notifications
 
 The production API and its scheduled notification command use a dedicated P-256
 pair in this SecureString. `STUDENT_VAPID_PUBLIC_KEY` is the uncompressed public
@@ -33,7 +33,7 @@ point and `STUDENT_VAPID_PRIVATE_KEY` is the PKCS#8 DER private key, both
 base64url without padding. Provision together with the locked preserve-and-readback
 procedure. Never replace an existing pair during release. A key rotation requires
 student device resubscription. Both keys are removed in development and preprod.
-Without the pair new [homework notifications](../domain/homework-grading.md)
+Without the pair new [student notifications](../domain/student-core.md#학생-기기-알림)
 cannot be enabled. Teacher and platform push settings are independent.
 
 ### Common Solapi runtime identity

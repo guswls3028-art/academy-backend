@@ -21,13 +21,13 @@ from apps.domains.enrollment.test_support import create_enrollment_fixture, crea
 from apps.domains.homework.test_support import create_homework_assignment_fixture
 from apps.domains.homework_results.test_support import create_homework_fixture
 from apps.domains.lectures.test_support import create_lecture_fixture, create_session_fixture
-from apps.domains.teacher_app.models import HomeworkPush, HomeworkPushDelivery, PushSubscription, StudentPushDevice
-from apps.domains.teacher_app.push.homework_dispatch import run_due_homework_pushes
+from apps.domains.teacher_app.models import StudentReminder, StudentReminderDelivery, PushSubscription, StudentPushDevice
+from apps.domains.teacher_app.push.reminder_dispatch import run_due_student_reminders
 from apps.support.teacher_app.ops_assistant_dependencies import Attendance, Student
 
 
 @override_settings(STUDENT_VAPID_PUBLIC_KEY="test-key", STUDENT_VAPID_PRIVATE_KEY="test-only")
-class StudentHomeworkPushTest(TestCase):
+class StudentReminderTest(TestCase):
     def setUp(self):
         self.client_factory = APIRequestFactory()
         self.tenant = Tenant.objects.create(code="qa-push", name="qa-push", is_active=True)
@@ -65,7 +65,7 @@ class StudentHomeworkPushTest(TestCase):
         if support:
             request.student_support_session_id = "qa-support"
         force_authenticate(request, user=user)
-        match = resolve(path)
+        match = resolve(path.split("?", 1)[0])
         return match.func(request, **match.kwargs)
 
     def device(self, action="subscribe", **kwargs):
@@ -80,16 +80,16 @@ class StudentHomeworkPushTest(TestCase):
     def due(self):
         response = self.save(self.future)
         self.assertEqual(response.status_code, 200, response.data)
-        HomeworkPush.objects.filter(tenant=self.tenant, id=response.data["id"]).update(
+        StudentReminder.objects.filter(tenant=self.tenant, id=response.data["id"]).update(
             send_at=timezone.now() - timedelta(seconds=1),
         )
         return response.data["id"]
 
     def test_isolated_development_check_rolls_back(self):
-        from apps.core.services.weekly_guide_development_scenario import check_student_homework_push
+        from apps.core.services.weekly_guide_development_scenario import check_student_reminder
 
-        check_student_homework_push(self.tenant, self.session, self.enrollment, self.teacher)
-        self.assertFalse(HomeworkPush.objects.exists())
+        check_student_reminder(self.tenant, self.session, self.enrollment, self.teacher)
+        self.assertFalse(StudentReminder.objects.exists())
         self.assertFalse(StudentPushDevice.objects.exists())
 
     def test_student_only_explicit_consent(self):
@@ -136,9 +136,9 @@ class StudentHomeworkPushTest(TestCase):
     def test_scheduler_respects_time_and_device_receipts(self, send):
         self.device()
         slot = self.save(self.future).data
-        run_due_homework_pushes()
+        run_due_student_reminders()
         send.assert_not_called()
-        HomeworkPush.objects.filter(pk=slot["id"]).update(send_at=timezone.now() - timedelta(seconds=1))
+        StudentReminder.objects.filter(pk=slot["id"]).update(send_at=timezone.now() - timedelta(seconds=1))
         for _ in range(2):
             call_command("process_scheduled_notifications", stdout=StringIO())
         send.assert_called_once()
@@ -146,7 +146,7 @@ class StudentHomeworkPushTest(TestCase):
         result = self.request("get", self.url, self.teacher).data
         self.assertEqual((result["state"], result["accepted"]), ("finished", 1))
         self.assertEqual(self.save(self.future, result["id"]).status_code, 409)
-        self.assertEqual(HomeworkPush.objects.count(), 1)
+        self.assertEqual(StudentReminder.objects.count(), 1)
 
     @patch("pywebpush.webpush")
     def test_submission_between_scheduling_and_dispatch(self, send):
@@ -160,7 +160,7 @@ class StudentHomeworkPushTest(TestCase):
                 "file": SimpleUploadedFile("qa.jpg", bytes.fromhex("ffd8ffe0") + b"sample", content_type="image/jpeg"),
             }, fmt="multipart")
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
         send.assert_not_called()
 
     @patch("pywebpush.webpush")
@@ -168,7 +168,7 @@ class StudentHomeworkPushTest(TestCase):
         self.device()
         self.due()
         Attendance.objects.create(tenant=self.tenant, session=self.session, enrollment=self.enrollment, status="ABSENT")
-        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
         send.assert_not_called()
 
     @patch("pywebpush.webpush")
@@ -181,7 +181,7 @@ class StudentHomeworkPushTest(TestCase):
         error.response = SimpleNamespace(status_code=503)
         send.side_effect = [None, error, None]
         for _ in range(3):
-            self.assertEqual(run_due_homework_pushes(), 0)
+            self.assertEqual(run_due_student_reminders(), 0)
         self.assertEqual(send.call_count, 3)
         self.assertEqual(self.request("get", self.url, self.teacher).data["accepted"], 2)
 
@@ -192,29 +192,29 @@ class StudentHomeworkPushTest(TestCase):
         self.device()
         self.due()
         send.side_effect = lambda **kwargs: Tenant.objects.filter(pk=self.tenant.pk).update(is_active=False)
-        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
         send.assert_called_once()
 
     @patch("pywebpush.webpush")
     def test_does_not_repeat_in_flight_delivery_after_restart(self, send):
         self.device()
         pk = self.due()
-        HomeworkPush.objects.filter(pk=pk).update(state="running")
-        HomeworkPushDelivery.objects.create(
+        StudentReminder.objects.filter(pk=pk).update(state="running")
+        StudentReminderDelivery.objects.create(
             reminder_id=pk, device_id=StudentPushDevice.objects.get().id, state="sending", attempts=1,
         )
-        self.assertEqual(run_due_homework_pushes(), 1)
-        self.assertEqual(run_due_homework_pushes(), 0)
-        self.assertEqual(HomeworkPushDelivery.objects.get().state, "failed")
+        self.assertEqual(run_due_student_reminders(), 1)
+        self.assertEqual(run_due_student_reminders(), 0)
+        self.assertEqual(StudentReminderDelivery.objects.get().state, "failed")
         send.assert_not_called()
 
     @patch("pywebpush.webpush", side_effect=TimeoutError)
     def test_unknown_receipt_signals_scheduler_without_resend(self, send):
         self.device()
         self.due()
-        with self.assertRaisesRegex(CommandError, "Student homework push failed"):
+        with self.assertRaisesRegex(CommandError, "Student reminder failed"):
             call_command("process_scheduled_notifications", stdout=StringIO())
-        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
         self.assertEqual(self.request("get", self.url, self.teacher).data["failed"], 1)
         send.assert_called_once()
 
@@ -228,7 +228,7 @@ class StudentHomeworkPushTest(TestCase):
         error = RuntimeError("expired")
         error.response = SimpleNamespace(status_code=410)
         send.side_effect = error
-        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
         send.assert_called_once()
         self.assertFalse(StudentPushDevice.objects.exists())
 
@@ -237,5 +237,130 @@ class StudentHomeworkPushTest(TestCase):
         self.device()
         self.due()
         TenantMembership.objects.filter(tenant=self.tenant, user=self.teacher).update(is_active=False)
-        self.assertEqual(run_due_homework_pushes(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
         send.assert_not_called()
+
+    def exam(self):
+        from apps.domains.exams.models import Exam, ExamEnrollment
+
+        exam = Exam.objects.create(tenant=self.tenant, title="시험")
+        exam.sessions.add(self.session)
+        ExamEnrollment.objects.create(exam=exam, enrollment=self.enrollment)
+        self.url = f"/api/v1/teacher-app/push/exam/{exam.pk}/"
+        return exam
+
+    def survey(self):
+        from apps.domains.surveys.models import Survey, SurveyRecipient
+
+        survey = Survey.objects.create(tenant=self.tenant, title="설문", status="open")
+        SurveyRecipient.objects.create(tenant=self.tenant, survey=survey, student=self.student)
+        self.url = f"/api/v1/teacher-app/push/survey/{survey.pk}/"
+        return survey
+
+    def report(self, notify=True, **period):
+        from urllib.parse import urlencode
+        from apps.domains.community.models import CommunityNotification
+
+        self.url = "/api/v1/teacher-app/push/school-report/?" + urlencode(period)
+        if notify:
+            CommunityNotification.objects.create(
+                tenant=self.tenant, recipient=self.user,
+                kind=CommunityNotification.KIND_SCHOOL_REPORT_REQUEST, payload=period,
+            )
+
+    @patch("pywebpush.webpush")
+    def test_independent_scopes_same_schedule_time(self, send):
+        self.device()
+        paths = [self.url]
+        self.exam()
+        paths.append(self.url)
+        self.survey()
+        paths.append(self.url)
+        self.report(academic_year=2026, semester=1, exam_round="first")
+        paths.append(self.url)
+        for self.url in paths:
+            self.assertEqual(self.request("get", self.url, self.user).status_code, 403)
+            self.assertEqual(self.request("get", self.url, self.teacher).data["state"], "none")
+            self.assertEqual(self.save(self.future).status_code, 200)
+        StudentReminder.objects.filter(tenant=self.tenant).update(send_at=timezone.now() - timedelta(seconds=2))
+        self.assertEqual(run_due_student_reminders(), 0)
+        self.assertEqual(run_due_student_reminders(), 0)
+        self.assertEqual(send.call_count, 4)
+        for url in paths:
+            self.assertEqual(self.request("get", url, self.teacher).data["accepted"], 1)
+        for call in send.call_args_list:
+            self.assertNotIn(self.student.name, call.kwargs["data"])
+
+    @patch("pywebpush.webpush")
+    def test_pending_exam_submission_and_recorded_result_excluded(self, send):
+        from apps.domains.results.models import Result
+        from apps.domains.submissions.models import Submission
+
+        self.device()
+        exam = self.exam()
+        self.due()
+        Submission.objects.create(
+            tenant=self.tenant, user=self.user, enrollment=self.enrollment,
+            target_type="exam", target_id=exam.pk, source="online", status=Submission.Status.SUBMITTED,
+        )
+        graded = self.exam()
+        self.due()
+        Result.objects.create(
+            target_type="exam", target_id=graded.pk, enrollment=self.enrollment, total_score=90, max_score=100,
+        )
+        self.assertEqual(run_due_student_reminders(), 0)
+        send.assert_not_called()
+
+    @patch("pywebpush.webpush")
+    def test_survey_answer_and_closed_survey_excluded(self, send):
+        from apps.domains.surveys.models import SurveyResponse
+
+        self.device()
+        survey = self.survey()
+        self.due()
+        SurveyResponse.objects.create(tenant=self.tenant, survey=survey, student=self.student, submitted_by=self.parent)
+        closed = self.survey()
+        self.due()
+        closed.status = "closed"
+        closed.save(update_fields=["status"])
+        self.assertEqual(run_due_student_reminders(), 0)
+        send.assert_not_called()
+
+    @patch("pywebpush.webpush")
+    def test_report_only_requested_outstanding_exact_period(self, send):
+        from apps.domains.results.models import StudentReportedScore
+
+        self.device()
+        term = {"academic_year": 2026, "semester": 1, "exam_round": "second"}
+        self.report(**term)
+        self.due()
+        StudentReportedScore.objects.create(
+            tenant=self.tenant, student=self.student, direct_entry=True, source="school_exam",
+            subject="수학", status="self_entered", score=90, max_score=100, **term,
+        )
+        self.report(notify=False, academic_year=2026, semester=2, exam_round="second")
+        self.due()
+        self.report(academic_year=2026, source="national_mock", exam_month=3)
+        pending = self.due()
+        self.assertEqual(run_due_student_reminders(), 0)
+        send.assert_called_once()
+        self.assertEqual(StudentReminderDelivery.objects.get(state="accepted").reminder_id, pending)
+
+    def test_denies_outside_period_invalid_term_and_foreign_target(self):
+        exam = self.exam()
+        exam.close_at = timezone.now() + timedelta(minutes=20)
+        exam.save(update_fields=["close_at"])
+        self.assertEqual(self.save(self.future).status_code, 400)
+        exam.tenant = self.other
+        exam.save(update_fields=["tenant"])
+        self.assertEqual(self.request("get", self.url, self.teacher).status_code, 404)
+        survey = self.survey()
+        survey.opens_at = timezone.now() + timedelta(days=1)
+        survey.save(update_fields=["opens_at"])
+        self.assertEqual(self.save(self.future).status_code, 400)
+        survey.tenant = self.other
+        survey.save(update_fields=["tenant"])
+        self.assertEqual(self.request("get", self.url, self.teacher).status_code, 404)
+        self.report(notify=False, academic_year=2026)
+        self.assertEqual(self.save(self.future).status_code, 400)
+        self.assertFalse(StudentReminder.objects.exists())

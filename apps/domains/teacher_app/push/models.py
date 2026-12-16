@@ -100,7 +100,7 @@ class StudentPushDevice(TimestampModel):
     auth_key = models.CharField(max_length=200)
 
 
-class HomeworkPush(TimestampModel):
+class StudentReminder(TimestampModel):
     class State(models.TextChoices):
         SCHEDULED = "scheduled"
         RUNNING = "running"
@@ -108,8 +108,16 @@ class HomeworkPush(TimestampModel):
         CANCELLED = "cancelled"
         FAILED = "failed"
 
+    class Kind(models.TextChoices):
+        HOMEWORK = "homework"
+        EXAM = "exam"
+        SURVEY = "survey"
+        REPORT = "school-report"
+
     tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
-    homework = models.ForeignKey("homework_results.Homework", on_delete=models.CASCADE)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    # Server-derived object ID or canonical school report period. Never store the recipient roster here.
+    target_key = models.CharField(max_length=128)
     teacher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     send_at = models.DateTimeField(db_index=True)
     state = models.CharField(max_length=16, choices=State.choices, default=State.SCHEDULED)
@@ -118,17 +126,17 @@ class HomeworkPush(TimestampModel):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["tenant", "homework", "send_at"], condition=~models.Q(state="cancelled"),
-                name="homework_push_once",
+                fields=["tenant", "kind", "target_key", "send_at"], condition=~models.Q(state="cancelled"),
+                name="student_reminder_once",
             ),
             models.UniqueConstraint(
-                fields=["tenant", "homework"], condition=models.Q(state__in=["scheduled", "running"]),
-                name="homework_push_one_pending",
+                fields=["tenant", "kind", "target_key"], condition=models.Q(state__in=["scheduled", "running"]),
+                name="student_reminder_one_pending",
             ),
         ]
 
 
-class HomeworkPushDelivery(TimestampModel):
+class StudentReminderDelivery(TimestampModel):
     """A receipt survives opt-out, without retaining the endpoint or encryption keys."""
 
     class State(models.TextChoices):
@@ -138,12 +146,12 @@ class HomeworkPushDelivery(TimestampModel):
         SKIPPED = "skipped"
         FAILED = "failed"
 
-    reminder = models.ForeignKey(HomeworkPush, on_delete=models.CASCADE, related_name="deliveries")
+    reminder = models.ForeignKey(StudentReminder, on_delete=models.CASCADE, related_name="deliveries")
     device_id = models.PositiveBigIntegerField()
     state = models.CharField(max_length=12, choices=State.choices, default=State.READY)
     attempts = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["reminder", "device_id"], name="homework_push_per_device"),
+            models.UniqueConstraint(fields=["reminder", "device_id"], name="student_reminder_per_device"),
         ]
