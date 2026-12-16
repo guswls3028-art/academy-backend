@@ -773,5 +773,5 @@ practice_inspection으로 제공한다. 기존 검사 기록은 배정 해제 �
   조회와 예약 명령 실패로 확인하고 기기 상태와 과제를 확인한 뒤 새 시각으로 예약할 수 있다.
   푸시에는 학생·학원·과제 이름이나 성적이 없으며, 열면 로그인한 계정의 현재 할 일을 조회한다.
 - API 환경의 VAPID 키 쌍은 보안 저장소에서만 관리한다. 개발·테스트는 합성 데이터와
-  모의 공급사를 사용한다. `apps/domains/teacher_app/tests/test_student_homework_push.py`에서
+  모의 공급사를 사용한다. `apps/support/teacher_app/tests/test_student_homework_push.py`에서
   수신 동의, 시간 변경·취소·중복, 권한, 발송 전 제출, 출결, 기기별 재시도와 오류 신호를 확인한다.

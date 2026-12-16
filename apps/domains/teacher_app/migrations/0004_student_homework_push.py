@@ -6,7 +6,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("core", "0064_clinic_booking_cutoff_and_recipient"),
         ("homework_results", "0014_homeworkscore_reviewed_submission_revision"),
@@ -63,11 +62,23 @@ class Migration(migrations.Migration):
                 ),
                 (
                     "tenant",
-                    models.ForeignKey(
-                        on_delete=django.db.models.deletion.CASCADE, to="core.tenant"
-                    ),
+                    models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to="core.tenant"),
                 ),
             ],
+            options={
+                "constraints": [
+                    models.UniqueConstraint(
+                        condition=models.Q(("state", "cancelled"), _negated=True),
+                        fields=("tenant", "homework", "send_at"),
+                        name="homework_push_once",
+                    ),
+                    models.UniqueConstraint(
+                        condition=models.Q(("state__in", ["scheduled", "running"])),
+                        fields=("tenant", "homework"),
+                        name="homework_push_one_pending",
+                    ),
+                ],
+            },
         ),
         migrations.CreateModel(
             name="HomeworkPushDelivery",
@@ -108,6 +119,11 @@ class Migration(migrations.Migration):
                     ),
                 ),
             ],
+            options={
+                "constraints": [
+                    models.UniqueConstraint(fields=("reminder", "device_id"), name="homework_push_per_device"),
+                ],
+            },
         ),
         migrations.CreateModel(
             name="StudentPushDevice",
@@ -135,9 +151,7 @@ class Migration(migrations.Migration):
                 ),
                 (
                     "tenant",
-                    models.ForeignKey(
-                        on_delete=django.db.models.deletion.CASCADE, to="core.tenant"
-                    ),
+                    models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to="core.tenant"),
                 ),
                 (
                     "user",
@@ -150,27 +164,5 @@ class Migration(migrations.Migration):
             options={
                 "abstract": False,
             },
-        ),
-        migrations.AddConstraint(
-            model_name="homeworkpush",
-            constraint=models.UniqueConstraint(
-                condition=models.Q(("state", "cancelled"), _negated=True),
-                fields=("tenant", "homework", "send_at"),
-                name="homework_push_once",
-            ),
-        ),
-        migrations.AddConstraint(
-            model_name="homeworkpush",
-            constraint=models.UniqueConstraint(
-                condition=models.Q(("state__in", ["scheduled", "running"])),
-                fields=("tenant", "homework"),
-                name="homework_push_one_pending",
-            ),
-        ),
-        migrations.AddConstraint(
-            model_name="homeworkpushdelivery",
-            constraint=models.UniqueConstraint(
-                fields=("reminder", "device_id"), name="homework_push_per_device"
-            ),
         ),
     ]
