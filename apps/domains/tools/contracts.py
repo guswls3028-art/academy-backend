@@ -43,3 +43,9 @@ def render_problem_review_report(*args: Any, **kwargs: Any):
     from .problem_review.renderers import render_problem_review_report as _impl
 
     return _impl(*args, **kwargs)
+
+
+def settle_ppt_batch_job(job_id, batch_id):
+    from .ppt.batches import settle_job
+
+    settle_job(job_id, batch_id)

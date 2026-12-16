@@ -24,11 +24,14 @@ if __name__ == "__main__":
     from academy.framework.workers.ai_sqs_worker import run_ai_sqs_worker
     from apps.domains.ai.queueing.worker_job_types import TOOL_WORKER_JOB_TYPES
 
+    from apps.domains.tools.ppt.batches import maintain_batches
+
     sys.exit(
         run_ai_sqs_worker(
             queue=SQSToolsQueueAdapter(),
             worker_kind="tools",
             supported_job_types=TOOL_WORKER_JOB_TYPES,
             inference_handler=handle_tools_job,
+            maintenance=maintain_batches,
         )
     )
