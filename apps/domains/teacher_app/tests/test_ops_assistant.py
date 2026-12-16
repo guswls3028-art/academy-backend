@@ -11,12 +11,22 @@ from django.db import close_old_connections, connection, transaction
 from django.db.models.query import QuerySet
 from django.test import TestCase, TransactionTestCase
 from PIL import Image
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import OpsAuditLog, Tenant, TenantMembership
 from apps.domains.teacher_app.assistant.extraction import parse_teacher_ops_text
-from apps.domains.teacher_app.assistant.service import _lock_proposal_accounts
-from apps.domains.teacher_app.assistant.views import TeacherOpsAnalyzeView, TeacherOpsConfirmView
+from apps.domains.teacher_app.assistant.service import (
+    _lock_proposal_accounts,
+    execute_proposal,
+    load_proposal,
+    proposal_digest,
+)
+from apps.domains.teacher_app.assistant.views import (
+    TeacherOpsAnalyzeView,
+    TeacherOpsConfirmView,
+    TeacherOpsExecutionStatusView,
+)
 from apps.domains.teacher_app.models import TeacherOpsExecution
 from apps.support.teacher_app.ops_assistant_dependencies import (
     AccessMode,
@@ -219,6 +229,9 @@ class TeacherOpsAssistantApiTests(TestCase):
         response = self._analyze()
 
         self.assertEqual(response.status_code, 200)
+        proposal = load_proposal(token=response.data["proposal_token"], tenant=self.tenant, actor=self.teacher)
+        self.assertEqual(response.data["execution_id"], proposal["nonce"])
+        self.assertFalse(TeacherOpsExecution.objects.filter(pk=proposal["nonce"]).exists())
         self.assertEqual(response.data["privacy"], "원본 사진은 저장하지 않았습니다.")
         self.assertEqual(response.data["lecture_options"], [{"id": self.lecture.id, "title": self.lecture.title}])
         row = response.data["rows"][0]
@@ -233,6 +246,7 @@ class TeacherOpsAssistantApiTests(TestCase):
         response = self._confirm(analyze_response)
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["execution_id"], analyze_response.data["execution_id"])
         student = Student.objects.get(tenant=self.tenant, name="가온별")
         self.assertTrue(student.user.check_password("teacher-choice-0982"))
         self.assertTrue(student.parent.user.check_password(student.parent_phone[-4:]))
@@ -256,6 +270,100 @@ class TeacherOpsAssistantApiTests(TestCase):
         self.assertTrue(replay.data["idempotent_replay"])
         self.assertEqual(Student.objects.filter(tenant=self.tenant, name="가온별").count(), 1)
         self.assertEqual(Enrollment.objects.filter(student=student, lecture=self.lecture).count(), 1)
+
+    def _check_late_confirm_failure(self, *, interrupted: bool):
+        class ProcessInterrupted(BaseException):
+            pass
+
+        proposal = self._analyze()
+        payload = load_proposal(token=proposal.data["proposal_token"], tenant=self.tenant, actor=self.teacher)
+        users_before = set(User.objects.filter(tenant=self.tenant).values_list("pk", flat=True))
+        receipts = TeacherOpsExecution.objects.filter(tenant=self.tenant, actor_user=self.teacher)
+        audits = OpsAuditLog.objects.filter(target_tenant=self.tenant, action="teacher_ops_assistant.execute")
+
+        def fail_after_writes(**kwargs):
+            result = execute_proposal(**kwargs)
+            student = Student.objects.get(tenant=self.tenant, pk=result.student_ids[0])
+            enrollment = Enrollment.objects.get(student=student, lecture=self.lecture)
+            self.assertEqual(Attendance.objects.get(enrollment=enrollment, session=self.session).status, "ONLINE")
+            if interrupted:
+                raise ProcessInterrupted()
+            raise ValidationError("실행 결과 저장 직전 실패")
+
+        # Observe the enrollment's on_commit callbacks without dispatching account notices.
+        with self.captureOnCommitCallbacks(execute=False) as callbacks, patch(
+            "apps.domains.teacher_app.assistant.views.execute_proposal", side_effect=fail_after_writes,
+        ) as execute:
+            if interrupted:
+                with self.assertRaises(ProcessInterrupted):
+                    self._confirm(proposal)
+            else:
+                self.assertEqual(self._confirm(proposal).status_code, 400)
+            execute.assert_called_once()
+
+        self.assertEqual(callbacks, [])
+        self.assertEqual(set(User.objects.filter(tenant=self.tenant).values_list("pk", flat=True)), users_before)
+        self.assertFalse(Student.objects.filter(tenant=self.tenant).exists())
+        self.assertFalse(Enrollment.objects.filter(lecture=self.lecture).exists())
+        self.assertFalse(SessionEnrollment.objects.filter(session=self.session).exists())
+        self.assertFalse(Attendance.objects.filter(session=self.session).exists())
+        self.assertFalse(audits.filter(result=OpsAuditLog.Result.SUCCESS).exists())
+        if interrupted:
+            self.assertFalse(receipts.exists())
+        else:
+            failed = receipts.get(pk=payload["nonce"])
+            self.assertEqual(failed.status, TeacherOpsExecution.Status.FAILED)
+            self.assertEqual(failed.result, {})
+            self.assertEqual(audits.filter(result=OpsAuditLog.Result.FAILED).count(), 1)
+
+        with patch("apps.domains.teacher_app.assistant.views.execute_proposal", wraps=execute_proposal) as execute:
+            retried = self._confirm(proposal)
+            replayed = self._confirm(proposal)
+            execute.assert_called_once()
+        self.assertEqual(retried.status_code, 200)
+        self.assertFalse(retried.data["idempotent_replay"])
+        self.assertEqual(retried.data["execution_id"], payload["nonce"])
+        self.assertEqual(replayed.status_code, 200)
+        self.assertEqual(replayed.data, {**retried.data, "idempotent_replay": True})
+        receipt = receipts.get()
+        self.assertEqual(receipt.status, TeacherOpsExecution.Status.SUCCEEDED)
+        self.assertEqual(receipt.result, retried.data)
+        self.assertEqual(audits.filter(result=OpsAuditLog.Result.SUCCESS).count(), 1)
+        student = Student.objects.get(tenant=self.tenant, name="가온별")
+        enrollment = Enrollment.objects.get(student=student, lecture=self.lecture)
+        self.assertEqual(Attendance.objects.get(enrollment=enrollment, session=self.session).status, "ONLINE")
+        self.assertEqual(SessionEnrollment.objects.filter(enrollment=enrollment, session=self.session).count(), 1)
+
+    def test_confirm_late_error_rolls_back_and_retries_signed_proposal_once(self):
+        self._check_late_confirm_failure(interrupted=False)
+
+    def test_confirm_interruption_leaves_no_processing_receipt_or_business_rows(self):
+        self._check_late_confirm_failure(interrupted=True)
+
+    def test_legacy_processing_receipt_replays_without_executing_again(self):
+        proposal = self._analyze()
+        payload = load_proposal(token=proposal.data["proposal_token"], tenant=self.tenant, actor=self.teacher)
+        receipt = TeacherOpsExecution.objects.create(
+            pk=payload["nonce"], tenant=self.tenant, actor_user=self.teacher,
+            proposal_digest=proposal_digest(payload), status=TeacherOpsExecution.Status.PROCESSING,
+        )
+        with patch("apps.domains.teacher_app.assistant.views.execute_proposal") as execute:
+            replay = self._confirm(proposal)
+            execute.assert_not_called()
+        self.assertEqual(replay.status_code, 202)
+        self.assertTrue(replay.data["idempotent_replay"])
+        self.assertEqual(replay.data["execution_id"], payload["nonce"])
+        self.assertEqual(replay.data["status"], "processing")
+
+        request = self.factory.get(f"/api/v1/teacher-app/ops-assistant/executions/{receipt.pk}/")
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.teacher)
+        status = TeacherOpsExecutionStatusView.as_view()(request, execution_id=receipt.pk)
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.data["execution_id"], payload["nonce"])
+        self.assertEqual(status.data["status"], "processing")
+        self.assertEqual(status.data["rows"], [])
+        self.assertFalse(Student.objects.filter(tenant=self.tenant).exists())
 
     def test_confirm_requires_explicit_password_for_new_account(self):
         analyze_response = self._analyze()
@@ -476,6 +584,30 @@ class TeacherOpsAssistantApiTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertFalse(Student.objects.filter(tenant=other_tenant).exists())
+
+    def test_execution_reference_is_private_to_the_confirming_teacher_and_tenant(self):
+        proposal = self._analyze()
+        execution_id = proposal.data["execution_id"]
+        path = f"/api/v1/teacher-app/ops-assistant/executions/{execution_id}/"
+
+        def lookup(tenant, teacher):
+            request = self.factory.get(path)
+            request.tenant = tenant
+            force_authenticate(request, user=teacher)
+            return TeacherOpsExecutionStatusView.as_view()(request, execution_id=execution_id)
+
+        absent = lookup(self.tenant, self.teacher)
+        self.assertEqual(absent.status_code, 404)
+        self.assertEqual(self._confirm(proposal).status_code, 200)
+        self.assertEqual(lookup(self.tenant, self.teacher).data["status"], "succeeded")
+        other = Tenant.objects.create(name="Other school", code="ops_receipt_other", is_active=True)
+        for tenant in (self.tenant, other):
+            with self.subTest(tenant=tenant.code):
+                colleague = User.objects.create_user(username=f"teacher_{tenant.pk}", tenant=tenant)
+                TenantMembership.ensure_active(tenant=tenant, user=colleague, role="teacher")
+                denied = lookup(tenant, colleague)
+                self.assertEqual(denied.status_code, 404)
+                self.assertEqual(denied.data, absent.data)
 
     def test_confirm_stops_on_preview_drift_before_mutation(self):
         analyze_response = self._analyze()
