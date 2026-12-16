@@ -1171,3 +1171,11 @@ The Home rows projection also preserves explicitly shared `practice_inspection`,
 including real `0/15` values and inspection-only visibility for absent assignments.
 It uses the same live-assignment and selected-child checks as the full board;
 the independent analytics projection does not acquire this board publication data.
+
+## 학생 알림 기기와 삭제
+
+삭제 상태인 학생에게는 [미제출 과제 알림](homework-grading.md#학생-기기의-미제출-과제-알림)을 보내지 않는다.
+영구 삭제는 선택한 학원·학생의 구독 주소와 기기 암호화 키를 학생 행보다 먼저 정리한다.
+학생과 연결된 구독의 학원이 다르면 기존 일괄 영구 삭제 절차를 중단하고 전체 변경을 되돌린다.
+다른 학생의 기기나 다른 학원 계정은 유지한다. 기기별 발송 결과에는 구독 주소와 키가 남지 않는다.
+`test_bulk_permanent_delete_tenant_isolation.py`에서 불일치 차단과 다른 학생의 구독 보존을 확인한다.
