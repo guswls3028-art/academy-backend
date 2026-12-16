@@ -87,7 +87,7 @@ class TeacherOpsAnalyzeView(APIView):
                 )
                 source_rows.append(extracted.as_dict())
                 previous_row = source_rows[-1]
-            token, _ = make_proposal(
+            token, proposal = make_proposal(
                 tenant=request.tenant,
                 actor=request.user,
                 image_sha256=image_sha256,
@@ -108,6 +108,7 @@ class TeacherOpsAnalyzeView(APIView):
             return Response(
                 {
                     "proposal_token": token,
+                    "execution_id": proposal["nonce"],
                     "expires_in_seconds": 1800,
                     "rows": preview_rows,
                     "lecture_options": active_lecture_options(tenant=request.tenant),
@@ -147,6 +148,7 @@ class TeacherOpsConfirmView(APIView):
         except (ValueError, TypeError, KeyError) as exc:
             raise ValidationError({"proposal_token": "확인 정보가 올바르지 않습니다."}) from exc
 
+        failure = None
         with transaction.atomic():
             receipt, created = TeacherOpsExecution.objects.select_for_update().get_or_create(
                 id=nonce,
@@ -181,45 +183,49 @@ class TeacherOpsConfirmView(APIView):
                 receipt.completed_at = None
                 receipt.save(update_fields=["status", "error_code", "result", "completed_at", "updated_at"])
 
-        try:
-            result = execute_proposal(
-                tenant=request.tenant,
-                actor=request.user,
-                payload=payload,
-                overrides=serializer.validated_data["rows"],
-            )
-        except Exception as exc:
-            TeacherOpsExecution.objects.filter(pk=nonce).update(
-                status=TeacherOpsExecution.Status.FAILED,
-                error_code=exc.__class__.__name__[:64],
-                completed_at=timezone.now(),
-            )
-            OpsAuditLog.objects.create(
-                **_audit_context(request),
-                action="teacher_ops_assistant.execute",
-                summary="교사 업무 요청 실행 실패",
-                payload={"execution_id": str(nonce)},
-                result=OpsAuditLog.Result.FAILED,
-                error=exc.__class__.__name__[:255],
-            )
-            raise
+            # The receipt and all student changes must commit together. A savepoint
+            # lets us persist a failed receipt without committing any partial work.
+            try:
+                with transaction.atomic():
+                    result = execute_proposal(
+                        tenant=request.tenant,
+                        actor=request.user,
+                        payload=payload,
+                        overrides=serializer.validated_data["rows"],
+                    )
+                    receipt.status = TeacherOpsExecution.Status.SUCCEEDED
+                    receipt.result = result.payload
+                    receipt.completed_at = timezone.now()
+                    receipt.save(update_fields=["status", "result", "completed_at", "updated_at"])
+                    OpsAuditLog.objects.create(
+                        **_audit_context(request),
+                        action="teacher_ops_assistant.execute",
+                        summary="교사 업무 요청 실행",
+                        payload={
+                            "execution_id": str(nonce),
+                            "student_ids": list(result.student_ids),
+                            "lecture_ids": list(result.lecture_ids),
+                            "video_ids": list(result.video_ids),
+                        },
+                    )
+            except Exception as exc:
+                failure = exc
+                receipt.status = TeacherOpsExecution.Status.FAILED
+                receipt.error_code = exc.__class__.__name__[:64]
+                receipt.result = {}
+                receipt.completed_at = timezone.now()
+                receipt.save(update_fields=["status", "error_code", "result", "completed_at", "updated_at"])
+                OpsAuditLog.objects.create(
+                    **_audit_context(request),
+                    action="teacher_ops_assistant.execute",
+                    summary="교사 업무 요청 실행 실패",
+                    payload={"execution_id": str(nonce)},
+                    result=OpsAuditLog.Result.FAILED,
+                    error=exc.__class__.__name__[:255],
+                )
 
-        TeacherOpsExecution.objects.filter(pk=nonce).update(
-            status=TeacherOpsExecution.Status.SUCCEEDED,
-            result=result.payload,
-            completed_at=timezone.now(),
-        )
-        OpsAuditLog.objects.create(
-            **_audit_context(request),
-            action="teacher_ops_assistant.execute",
-            summary="교사 업무 요청 실행",
-            payload={
-                "execution_id": str(nonce),
-                "student_ids": list(result.student_ids),
-                "lecture_ids": list(result.lecture_ids),
-                "video_ids": list(result.video_ids),
-            },
-        )
+        if failure is not None:
+            raise failure
         return Response(result.payload)
 
 
@@ -304,5 +310,6 @@ class TeacherOpsExecutionStatusView(APIView):
             row["account_notice"] = notice
             rows.append(row)
         result["rows"] = rows
+        result["execution_id"] = str(receipt.id)
         result["status"] = receipt.status
         return Response(result)
