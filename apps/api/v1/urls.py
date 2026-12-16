@@ -3,6 +3,9 @@
 
 from django.urls import path, include
 from apps.domains.student_app.media.views import LegacyStudentSessionVideoListView
+from apps.domains.teacher_app.push.student_views import (
+    StudentPushKeyView, StudentPushStatusView, StudentPushSubscribeView, StudentPushUnsubscribeView,
+)
 from apps.domains.video.views.internal_views import (
     VideoProcessingCompleteView,
     VideoBacklogCountView,
@@ -171,6 +174,10 @@ urlpatterns = [
     # =========================
     # Student App
     # =========================
+    path("student/push/vapid-key/", StudentPushKeyView.as_view()),
+    path("student/push/status/", StudentPushStatusView.as_view()),
+    path("student/push/subscribe/", StudentPushSubscribeView.as_view()),
+    path("student/push/unsubscribe/", StudentPushUnsubscribeView.as_view()),
     path("student/", include("apps.domains.student_app.urls")),
 
     # =========================

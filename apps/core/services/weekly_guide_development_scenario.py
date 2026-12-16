@@ -103,6 +103,69 @@ def check_shared_exam_preview(tenant, session, enrollment, actor):
     transaction.set_rollback(True)
 
 
+@transaction.atomic
+def check_student_homework_push(tenant, session, enrollment, actor):
+    """Use this sealed fixture and the API image. Never contact a push service."""
+    from base64 import b64encode
+    from uuid import uuid4
+
+    from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, generate_private_key
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from django.test import override_settings
+    from django.urls import resolve
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from apps.domains.homework.models import HomeworkAssignment
+    from apps.domains.homework_results.models import Homework
+    from apps.domains.teacher_app.models import HomeworkPush
+    from apps.domains.teacher_app.push.homework_dispatch import _run_one
+
+    factory = APIRequestFactory()
+
+    def call(method, user, path, body=None):
+        request = getattr(factory, method)(path, data=body, format="json")
+        request.tenant = tenant
+        force_authenticate(request, user=user)
+        match = resolve(path)
+        response = match.func(request, **match.kwargs)
+        require(response.status_code == 200, "Student homework push API failed.")
+        return response.data
+
+    homework = Homework.objects.create(tenant=tenant, session=session, title="푸시 확인용 과제")
+    HomeworkAssignment.objects.create(tenant=tenant, session=session, homework=homework, enrollment=enrollment)
+    point = generate_private_key(SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    device = {
+        "endpoint": "https://web.push.apple.com/qa-" + uuid4().hex,
+        "p256dh_key": b64encode(point).decode(),
+        "auth_key": b64encode(bytes(16)).decode(),
+    }
+    student = enrollment.student.user
+    path = f"/api/v1/teacher-app/push/homework/{homework.pk}/"
+    with override_settings(VAPID_PRIVATE_KEY="synthetic", VAPID_PUBLIC_KEY="synthetic"), patch(
+        "pywebpush.webpush"
+    ) as provider:
+        require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
+                "Unexpected synthetic subscription.")
+        call("post", student, "/api/v1/student/push/subscribe/", device)
+        require(call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
+                "Synthetic subscription not saved.")
+        saved = call("put", actor, path, {
+            "send_at": (timezone.now() + timedelta(hours=1)).isoformat(), "expected_id": None,
+        })
+        require(saved["state"] == "scheduled", "Synthetic reminder not scheduled.")
+        pk = saved["id"]
+        HomeworkPush.objects.filter(tenant=tenant, pk=pk).update(send_at=timezone.now() - timedelta(seconds=1))
+        for _ in range(2):
+            _run_one(pk, float("inf"))
+        result = call("get", actor, path)
+        require(provider.call_count == 1 and result["accepted"] == 1 and result["state"] == "finished",
+                "Synthetic reminder acceptance or replay failed.")
+        call("post", student, "/api/v1/student/push/unsubscribe/", device)
+        require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
+                "Synthetic subscription was not removed.")
+    transaction.set_rollback(True)
+
+
 def run(tenant, password, *, release, production_database):
     from apps.core.management.commands.verify_development_wrong_notes import check_boundary
 
@@ -185,6 +248,7 @@ def run(tenant, password, *, release, production_database):
         api(employee, "GET", base + "grants/", 403)
         api(admin, "PUT", base + "grants/", 410, json={"membership_id": membership.pk, "granted": False})
         check_shared_exam_preview(tenant, session, first, membership.user)
+        check_student_homework_push(tenant, session, first, membership.user)
         before = api(employee, "GET", base)
         common = dict.fromkeys(COMMON_FIELDS, "이번 주 학습 사항 " * 30)
         feedback = {first.pk: "첫째 개별 피드백", second.pk: "둘째 개별 피드백"}

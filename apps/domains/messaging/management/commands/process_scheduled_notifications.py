@@ -45,6 +45,12 @@ class Command(BaseCommand):
 
             failed_class_alerts = run_due_class_alerts()
 
+        # Keep provider latency out of the Alimtalk admission lock.
+        from apps.support.teacher_app.student_push import dispatch_student_pushes
+
+        with advisory_lock("student.homework_push") as acquired:
+            failed_pushes = dispatch_student_pushes() if acquired else 0
+
         if stats["processed"]:
             self.stdout.write(
                 f"Processed {stats['processed']}: sent={stats['sent']}, "
@@ -60,3 +66,5 @@ class Command(BaseCommand):
             raise CommandError(f"Enrollment account notice admission failed for {failed_notices} recipient(s).")
         if failed_class_alerts:
             raise CommandError(f"Class attendance alert admission failed for {failed_class_alerts} teaching date(s).")
+        if failed_pushes:
+            raise CommandError(f"Student homework push failed for {failed_pushes} reminder(s).")

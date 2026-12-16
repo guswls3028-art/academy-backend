@@ -63,10 +63,13 @@ def missing_homework_assignments(*, tenant, homework, student_ids=None, lock=Fal
     return [row for row in rows if row.enrollment_id not in excluded]
 
 
-def missing_homework_target(tenant, homework_id):
+def missing_homework_target(tenant, homework_id, *, lock=False):
     from apps.support.submissions.dependencies import staff_homework_file_targets
 
-    return staff_homework_file_targets(tenant=tenant).select_related("session__lecture").filter(pk=homework_id).first()
+    targets = staff_homework_file_targets(tenant=tenant).select_related("session__lecture")
+    if lock:
+        targets = targets.select_for_update(of=("self",))
+    return targets.filter(pk=homework_id).first()
 
 
 def missing_homework_confirmation_valid(tenant, payload, *, confirmed_guards=None):

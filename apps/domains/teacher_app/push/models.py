@@ -87,3 +87,63 @@ class PushNotificationConfig(TimestampModel):
 
     def __str__(self):
         return f"PushConfig({self.user_id})"
+
+
+class StudentPushDevice(TimestampModel):
+    """Opt-in is specific to a student, tenant and browser subscription."""
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    student = models.ForeignKey("students.Student", on_delete=models.CASCADE)
+    endpoint = models.URLField(max_length=500, unique=True)
+    p256dh_key = models.CharField(max_length=200)
+    auth_key = models.CharField(max_length=200)
+
+
+class HomeworkPush(TimestampModel):
+    class State(models.TextChoices):
+        SCHEDULED = "scheduled"
+        RUNNING = "running"
+        FINISHED = "finished"
+        CANCELLED = "cancelled"
+        FAILED = "failed"
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    homework = models.ForeignKey("homework_results.Homework", on_delete=models.CASCADE)
+    teacher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    send_at = models.DateTimeField(db_index=True)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.SCHEDULED)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "homework", "send_at"], condition=~models.Q(state="cancelled"),
+                name="homework_push_once",
+            ),
+            models.UniqueConstraint(
+                fields=["tenant", "homework"], condition=models.Q(state__in=["scheduled", "running"]),
+                name="homework_push_one_pending",
+            ),
+        ]
+
+
+class HomeworkPushDelivery(TimestampModel):
+    """A receipt survives opt-out, without retaining the endpoint or encryption keys."""
+
+    class State(models.TextChoices):
+        READY = "ready"
+        SENDING = "sending"
+        ACCEPTED = "accepted"
+        SKIPPED = "skipped"
+        FAILED = "failed"
+
+    reminder = models.ForeignKey(HomeworkPush, on_delete=models.CASCADE, related_name="deliveries")
+    device_id = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=12, choices=State.choices, default=State.READY)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["reminder", "device_id"], name="homework_push_per_device"),
+        ]

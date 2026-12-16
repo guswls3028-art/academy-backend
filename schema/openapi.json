@@ -5519,6 +5519,55 @@
         },
         "type": "object"
       },
+      "HomeworkPushChangeRequest": {
+        "properties": {
+          "expected_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "send_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_id",
+          "send_at"
+        ],
+        "type": "object"
+      },
+      "HomeworkPushStatus": {
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "send_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "failed",
+          "id",
+          "send_at",
+          "state"
+        ],
+        "type": "object"
+      },
       "HomeworkRequest": {
         "properties": {
           "cutline_mode": {
@@ -15765,6 +15814,20 @@
         ],
         "type": "object"
       },
+      "PushUnsubscribeRequest": {
+        "properties": {
+          "endpoint": {
+            "format": "uri",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint"
+        ],
+        "type": "object"
+      },
       "QnaPhotoReplyRequest": {
         "properties": {
           "content": {
@@ -23439,6 +23502,49 @@
         ],
         "type": "object"
       },
+      "StudentDeviceRequest": {
+        "properties": {
+          "auth_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "endpoint": {
+            "format": "uri",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "p256dh_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "user_agent": {
+            "default": "",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_key",
+          "endpoint",
+          "p256dh_key"
+        ],
+        "type": "object"
+      },
+      "StudentDeviceStatus": {
+        "properties": {
+          "subscribed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subscribed"
+        ],
+        "type": "object"
+      },
       "StudentEnrollment": {
         "properties": {
           "created_at": {
@@ -24376,6 +24482,17 @@
           "tenant",
           "updated_at",
           "user"
+        ],
+        "type": "object"
+      },
+      "StudentPushKey": {
+        "properties": {
+          "public_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key"
         ],
         "type": "object"
       },
@@ -59593,6 +59710,178 @@
         ]
       }
     },
+    "/api/v1/student/push/status/": {
+      "post": {
+        "operationId": "student_push_status_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushUnsubscribeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PushUnsubscribeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PushUnsubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentDeviceStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "student"
+        ]
+      }
+    },
+    "/api/v1/student/push/subscribe/": {
+      "post": {
+        "operationId": "student_push_subscribe_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentDeviceRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentDeviceRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentDeviceStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "student"
+        ]
+      }
+    },
+    "/api/v1/student/push/unsubscribe/": {
+      "post": {
+        "operationId": "student_push_unsubscribe_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushUnsubscribeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PushUnsubscribeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PushUnsubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentDeviceStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "student"
+        ]
+      }
+    },
+    "/api/v1/student/push/vapid-key/": {
+      "get": {
+        "operationId": "student_push_vapid_key_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentPushKey"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "student"
+        ]
+      }
+    },
     "/api/v1/student/results/me/exams/{exam_id}/": {
       "get": {
         "description": "GET /student/results/me/exams/{exam_id}/\n결과 도메인 Result 기준 실제 채점 데이터 반환.",
@@ -65859,6 +66148,100 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
+    "/api/v1/teacher-app/push/homework/{homework_id}/": {
+      "get": {
+        "operationId": "teacher_app_push_homework_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkPushStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      },
+      "put": {
+        "operationId": "teacher_app_push_homework_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkPushChangeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkPushChangeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkPushChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkPushStatus"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
