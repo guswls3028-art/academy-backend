@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     "apps.domains.clinic",
     "apps.domains.progress",
     "apps.domains.ai.apps.AIDomainConfig",
+    "apps.domains.tools.ppt.apps.PptConfig",
     "apps.domains.assets",
     "apps.domains.tools.problem_studio.apps.ProblemStudioConfig",
     "apps.domains.inventory",  # MatchupDocument.inventory_file FK NOT NULL (Storage-Matchup 통합)

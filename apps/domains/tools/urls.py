@@ -2,6 +2,7 @@
 # 도구 API — PPT 생성, OMR 답안지, 타이머 다운로드 등 선생님 편의 도구
 
 from django.urls import path
+from .ppt import batch_views
 from .ppt.views import PptGenerateView
 from .problem_studio.conversion_views import ConversionCollectionView, ConversionDetailView, ConversionActionView
 from .problem_studio.views import (
@@ -47,6 +48,12 @@ urlpatterns = [
     path("problem-studio/conversions/", ConversionCollectionView.as_view(), name="tools-conversion-list"),
     path("problem-studio/conversions/<uuid:conversion_id>/", ConversionDetailView.as_view(), name="tools-conversion-detail"),
     path("problem-studio/conversions/<uuid:conversion_id>/actions/", ConversionActionView.as_view(), name="tools-conversion-action"),
+    path("ppt/batches/uploads/", batch_views.UploadView.as_view()),
+    path("ppt/batches/", batch_views.BatchesView.as_view()),
+    path("ppt/batches/<uuid:batch_id>/", batch_views.BatchDetailView.as_view()),
+    path("ppt/batches/<uuid:batch_id>/download/", batch_views.ArchiveView.as_view()),
+    path("ppt/batches/<uuid:batch_id>/items/<uuid:item_id>/download/", batch_views.DownloadView.as_view()),
+    path("ppt/batches/<uuid:batch_id>/items/<uuid:item_id>/<str:action>/", batch_views.ItemActionView.as_view()),
     path("ppt/generate/", PptGenerateView.as_view(), name="tools-ppt-generate"),
     path("problem-review/reports/", ProblemReviewReportCollectionView.as_view(), name="tools-problem-review-report-collection"),
     path("problem-review/reports/<uuid:report_id>/", ProblemReviewReportDetailView.as_view(), name="tools-problem-review-report-detail"),
