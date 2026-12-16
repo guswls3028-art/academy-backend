@@ -11,14 +11,32 @@ The teacher mobile app accepts one to five images plus a current natural-languag
 - Lecture candidates are limited to the active date range. An exact regular session is required.
 - Video-class requests ensure Enrollment, SessionEnrollment, and exact `Attendance=ONLINE`. Completion requires the access resolver to return `PROCTORED_CLASS`; roster rows alone are not success and no `FREE_REVIEW` override is created.
 - Wrong-enrollment correction is explicit and removes only a locked enrollment whose attendances are pristine `UNSET` rows and which has no learning, payment, or user-authored dependency.
-- Analyze returns a signed 30-minute proposal. Confirm re-locks exact targets, rejects drift before mutation, and uses the proposal nonce as the idempotency receipt.
+- Analyze returns a signed 30-minute proposal and its random nonce as `execution_id`. This lets the originating teacher look up a lost confirmation response without storing the proposal or resending credentials. It creates no receipt and confers no access. An immediate lookup may return 404 until confirmation commits. Confirm re-locks exact targets, rejects drift before mutation, and uses the proposal nonce as the idempotency receipt.
 - Confirm takes the tenant reference gate, locks the union of existing student and parent accounts in User ID order, then locks Student IDs before enrollment targets. This matches profile, restore and deletion ordering. Parent relinking and new/restored rows must use that same account set; changed identities fail before mutation and require a fresh proposal. Account locks remain inside the existing atomic confirmation, so failure preserves the original graph and credentials.
 - Account creation/linking, enrollment, attendance, notice enqueue, provider receipt, and real playback verification remain separate result states.
 - A Parent/User repaired for an existing student receives only the parent credential notice in the same atomic confirm operation; delivery failure rolls back the repair. A newly created student still stages the normal student/parent notices until the first active enrollment.
 - Initial notices use only approved `registration_approved_student` and `registration_approved_parent` Alimtalk templates. Missing templates block; there is no SMS/LMS fallback. Provider acceptance requires successful `NotificationLog` rows in `alimtalk` mode with provider IDs and no failure, and does not prove Kakao read.
 
+## Confirmation and recovery
+
+`POST /teacher-app/ops-assistant/confirm/` locks the signed proposal's receipt.
+The receipt, student and enrollment changes, attendance, transactional notices and
+success audit are committed together. A handled exception rolls back the changes
+to a savepoint before recording failure. An interrupted transaction rolls back
+the claim as well, so the same valid proposal can be retried. A retry after a
+successful commit returns the original result, including when the response was lost.
+A legacy processing receipt still returns 202. Its effects are unknown until the
+original request finishes, so a client must never automatically start a second
+execution. Existing receipts and student data require no migration.
+
+The original staff member can read `GET /teacher-app/ops-assistant/executions/{id}/`
+within the same tenant. Processing, failed and successful responses all include
+the execution ID. Empty processing rows are not a successful student operation.
+[Teacher tools](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/TEACHER-TOOLS.md)
+describes status recovery after interruption and the limits of delivery evidence.
+
 ## Audit and verification
 
 `OpsAuditLog` stores only execution/scoped database IDs, action flags, row counts, and image hash prefixes. Never store raw phone numbers, passwords, JWTs, playback tokens, signed URLs, provider payloads, OCR text, or image bytes.
 
-Focused tests live in `apps/domains/teacher_app/tests/test_ops_assistant.py`. Release verification uses a disposable QA tenant for login -> video home -> exact lecture/session -> playback -> CDN GET, ends only the canary proctored session, and confirms zero residue.
+Focused tests in `apps/domains/teacher_app/tests/test_ops_assistant.py` cover rollback after student updates, replay, target drift and tenant isolation. Release verification uses a disposable QA tenant for login -> video home -> exact lecture/session -> playback -> CDN GET, ends only the canary proctored session, and confirms zero residue.
