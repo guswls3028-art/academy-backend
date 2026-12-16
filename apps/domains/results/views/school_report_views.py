@@ -15,7 +15,7 @@ from apps.support.messaging.school_report_requests import school_report_alimtalk
 from apps.support.results.school_reports import (
     MOCK_SOURCES,
     SCHOOL,
-    SchoolReportTerm,
+    SchoolReportTermSerializer,
     outstanding_requests,
     own_student,
     request_missing_scores,
@@ -33,22 +33,6 @@ from apps.support.results.school_reports import (
 @extend_schema_field({"oneOf": [{"type": "number"}, {"type": "string"}]})
 class SchoolReportDecimalField(serializers.DecimalField):
     """Score inputs accept JSON numbers and decimal strings."""
-
-
-class SchoolReportTermSerializer(serializers.Serializer):
-    academic_year = serializers.IntegerField(min_value=2000, max_value=2100)
-    semester = serializers.IntegerField(min_value=1, max_value=2, required=False)
-    exam_round = serializers.ChoiceField(choices=("first", "second"), required=False)
-    source = serializers.ChoiceField(choices=(SCHOOL, *MOCK_SOURCES), required=False)
-    exam_month = serializers.IntegerField(min_value=1, max_value=12, required=False)
-
-    def validate(self, attrs):
-        if not SchoolReportTerm.from_values(attrs):
-            raise serializers.ValidationError("내신은 학기와 회차, 모의고사는 종류와 시행 월을 선택해 주세요.")
-        return attrs
-
-    def term(self):
-        return SchoolReportTerm.from_values(self.validated_data)
 
 
 class SchoolReportOutstandingSerializer(serializers.Serializer):

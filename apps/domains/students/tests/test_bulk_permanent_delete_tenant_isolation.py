@@ -2339,6 +2339,30 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertFalse(VideoComment.objects.filter(id=parent_comment.id).exists())
         self.assertFalse(VideoComment.objects.filter(parent_id=parent_comment.id).exists())
 
+    def test_student_push_cleanup_rejects_foreign_relations_and_preserves_other_devices(self):
+        device = django_apps.get_model("teacher_app", "StudentPushDevice")
+        target = device.objects.create(
+            tenant=self.tenant_a, user=self.user_x, student=self.student_a, endpoint="https://web.push.apple.com/qa-a",
+        )
+        other_user = User.objects.create_user(username="qa-push-b", tenant=self.tenant_b, name="학생B")
+        other_student = Student.objects.create(
+            tenant=self.tenant_b, user=other_user, name="학생B", ps_number="B-PUSH",
+            phone="01012345678", parent_phone="01000001001", omr_code="88888888",
+        )
+        other = device.objects.create(
+            tenant=self.tenant_b, user=other_user, student=other_student, endpoint="https://web.push.apple.com/qa-b",
+        )
+        device.objects.filter(pk=other.pk).update(student=self.student_a)
+        with self.assertRaises(StudentLifecycleError) as ctx:
+            permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.id])
+        self.assertEqual(ctx.exception.code, "cross_tenant_reference")
+        self.assertTrue(device.objects.filter(pk=target.pk).exists())
+        device.objects.filter(pk=other.pk).update(student=other_student)
+        response = self._call(self.tenant_a, self.admin_a, [self.student_a.id])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(device.objects.filter(pk=target.pk).exists())
+        self.assertTrue(device.objects.filter(pk=other.pk, student=other_student, tenant=self.tenant_b).exists())
+
     def test_cross_tenant_student_reference_blocks_permanent_delete(self):
         """테넌트가 틀어진 child row는 조용히 삭제하지 않고 중단."""
         SessionParticipant.objects.create(

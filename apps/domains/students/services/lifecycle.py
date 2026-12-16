@@ -45,6 +45,7 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("fee_payment", "student_id"),
     ("video_inactivevideoentitlement", "student_id"),
     ("video_directvideoentitlement", "student_id"),
+    ("teacher_app_studentpushdevice", "student_id"),
     ("video_videoreviewwatchusage", "student_id"),
     ("video_videolike", "student_id"),
     ("video_videocomment", "author_student_id"),
@@ -792,6 +793,7 @@ def _permanently_delete_selected_students(
         "attendance_attendance", "enrollment_sessionenrollment",
         "exams_exam_enrollment", "video_videopermission", "video_videoprogress",
         "video_inactivevideoentitlement", "video_directvideoentitlement",
+        "teacher_app_studentpushdevice",
         "video_videoplaybacksession", "video_videoplaybackevent",
         "progress_sessionprogress", "progress_lectureprogress",
         "progress_cliniclink", "progress_risklog",
@@ -857,6 +859,7 @@ def _permanently_delete_selected_students(
                 ("student_support_session", "student_id"),
                 ("video_inactivevideoentitlement", "student_id"),
                 ("video_directvideoentitlement", "student_id"),
+                ("teacher_app_studentpushdevice", "student_id"),
             ]:
                 if not _table_exists(_safe_tbl(tbl)):
                     continue
@@ -1113,6 +1116,7 @@ def _permanently_delete_selected_students(
             "student_support_session",
             "video_inactivevideoentitlement",
             "video_directvideoentitlement",
+            "teacher_app_studentpushdevice",
         ]:
             if _table_exists(_safe_tbl(tbl)):
                 cursor.execute(

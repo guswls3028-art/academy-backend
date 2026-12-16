@@ -87,3 +87,71 @@ class PushNotificationConfig(TimestampModel):
 
     def __str__(self):
         return f"PushConfig({self.user_id})"
+
+
+class StudentPushDevice(TimestampModel):
+    """Opt-in is specific to a student, tenant and browser subscription."""
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    student = models.ForeignKey("students.Student", on_delete=models.CASCADE)
+    endpoint = models.URLField(max_length=500, unique=True)
+    p256dh_key = models.CharField(max_length=200)
+    auth_key = models.CharField(max_length=200)
+
+
+class StudentReminder(TimestampModel):
+    class State(models.TextChoices):
+        SCHEDULED = "scheduled"
+        RUNNING = "running"
+        FINISHED = "finished"
+        CANCELLED = "cancelled"
+        FAILED = "failed"
+
+    class Kind(models.TextChoices):
+        HOMEWORK = "homework"
+        EXAM = "exam"
+        SURVEY = "survey"
+        REPORT = "school-report"
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    # Server-derived object ID or canonical school report period. Never store the recipient roster here.
+    target_key = models.CharField(max_length=128)
+    teacher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    send_at = models.DateTimeField(db_index=True)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.SCHEDULED)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "kind", "target_key", "send_at"], condition=~models.Q(state="cancelled"),
+                name="student_reminder_once",
+            ),
+            models.UniqueConstraint(
+                fields=["tenant", "kind", "target_key"], condition=models.Q(state__in=["scheduled", "running"]),
+                name="student_reminder_one_pending",
+            ),
+        ]
+
+
+class StudentReminderDelivery(TimestampModel):
+    """A receipt survives opt-out, without retaining the endpoint or encryption keys."""
+
+    class State(models.TextChoices):
+        READY = "ready"
+        SENDING = "sending"
+        ACCEPTED = "accepted"
+        SKIPPED = "skipped"
+        FAILED = "failed"
+
+    reminder = models.ForeignKey(StudentReminder, on_delete=models.CASCADE, related_name="deliveries")
+    device_id = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=12, choices=State.choices, default=State.READY)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["reminder", "device_id"], name="student_reminder_per_device"),
+        ]

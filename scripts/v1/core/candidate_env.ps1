@@ -94,6 +94,7 @@ function Set-IsolatedPreprodApiValues {
         '^BILLING_',
         '^DEV_ALERTS_',
         '^VAPID_PRIVATE_KEY$',
+        '^STUDENT_VAPID_',
         '^OPENAI_',
         '^ACADEMY_OPENAI_',
         '^EMBEDDING_OPENAI_API_KEY$',
@@ -152,6 +153,8 @@ function Set-IsolatedPreprodApiValues {
         BILLING_KEY_ENCRYPTION_PRIMARY_KEY = ""
         BILLING_KEY_ENCRYPTION_FALLBACK_KEYS = ""
         VAPID_PRIVATE_KEY = ""
+        STUDENT_VAPID_PRIVATE_KEY = ""
+        STUDENT_VAPID_PUBLIC_KEY = ""
         OPENAI_API_KEY = ""
         ACADEMY_OPENAI_API_KEY = ""
         ANTHROPIC_API_KEY = ""
@@ -192,6 +195,8 @@ function Assert-IsolatedPreprodApiValues {
         "BILLING_KEY_ENCRYPTION_PRIMARY_KEY",
         "BILLING_KEY_ENCRYPTION_FALLBACK_KEYS",
         "VAPID_PRIVATE_KEY",
+        "STUDENT_VAPID_PRIVATE_KEY",
+        "STUDENT_VAPID_PUBLIC_KEY",
         "OPENAI_API_KEY",
         "ACADEMY_OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",

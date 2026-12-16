@@ -437,6 +437,9 @@ SOLAPI_KAKAO_TEMPLATE_ID = os.getenv("SOLAPI_KAKAO_TEMPLATE_ID", "")
 
 VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "")
 VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "")
+# Student reminders use their own application server identity and consent.
+STUDENT_VAPID_PUBLIC_KEY = os.getenv("STUDENT_VAPID_PUBLIC_KEY", "")
+STUDENT_VAPID_PRIVATE_KEY = os.getenv("STUDENT_VAPID_PRIVATE_KEY", "")
 VAPID_CONTACT_EMAIL = os.getenv("VAPID_CONTACT_EMAIL", "devhyun7466@gmail.com")
 
 # 공용 알림톡 owner tenant. SMS/LMS 실발송 허용 용도가 아니다.
