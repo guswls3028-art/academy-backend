@@ -1,6 +1,8 @@
 # PATH: apps/domains/attendance/views.py
 
 import logging
+from uuid import UUID, uuid4
+
 from django.core import signing
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
@@ -474,16 +476,21 @@ class AttendanceViewSet(ModelViewSet):
         target_rows = [(row.id, row.status) for row in locked]
         target_ids = [attendance_id for attendance_id, _ in target_rows]
 
-        updated = Attendance.objects.filter(id__in=target_ids).update(status="PRESENT")
+        batch = uuid4()
+        updated = Attendance.objects.filter(tenant=tenant, session=session, id__in=target_ids).update(
+            status="PRESENT", bulk_present_batch=batch,
+        )
         for attendance in locked:
             attendance.status = "PRESENT"
+            attendance.bulk_present_batch = batch
         reconcile_roster_learning_todo_targets(locked)
 
         undo_token = None
         if target_rows:
             undo_token = signing.dumps(
                 {
-                    "version": 1,
+                    "version": 2,
+                    "batch": str(batch),
                     "tenant_id": tenant.id,
                     "session_id": session.id,
                     "changes": target_rows,
@@ -536,13 +543,26 @@ class AttendanceViewSet(ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not isinstance(payload, dict) or payload.get("version") != 1:
+        if not isinstance(payload, dict) or payload.get("version") not in (1, 2):
             return Response(
                 {"detail": "지원하지 않는 되돌리기 요청입니다."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if payload.get("tenant_id") != tenant.id:
             raise NotFound("되돌릴 출결 기록을 찾을 수 없습니다.")
+
+        if payload["version"] == 1:
+            return Response(
+                {"detail": "이전 일괄 출석 이후의 변경을 확인할 수 없습니다. 현재 출결을 확인해 주세요."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        try:
+            batch = UUID(str(payload.get("batch")))
+        except ValueError:
+            return Response(
+                {"detail": "유효하지 않은 되돌리기 요청입니다."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         session_id = payload.get("session_id")
         changes = payload.get("changes")
@@ -592,7 +612,10 @@ class AttendanceViewSet(ModelViewSet):
         )
         if (
             len(rows) != len(previous_status_by_id)
-            or any(row.status != "PRESENT" or row.enrollment.status == "INACTIVE" for row in rows)
+            or any(
+                row.status != "PRESENT" or row.bulk_present_batch != batch or row.enrollment.status == "INACTIVE"
+                for row in rows
+            )
         ):
             return Response(
                 {"detail": "일부 출결이 이미 변경되어 안전하게 되돌릴 수 없습니다. 현재 상태를 확인해 주세요."},
@@ -601,7 +624,8 @@ class AttendanceViewSet(ModelViewSet):
 
         for row in rows:
             row.status = previous_status_by_id[row.id]
-        Attendance.objects.bulk_update(rows, ["status"])
+            row.bulk_present_batch = None
+        Attendance.objects.bulk_update(rows, ["status", "bulk_present_batch"])
         reconcile_roster_learning_todo_targets(rows)
 
         return Response(

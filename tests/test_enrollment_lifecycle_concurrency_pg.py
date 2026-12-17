@@ -463,11 +463,14 @@ class EnrollmentLifecycleConcurrencyPostgresTests(TransactionTestCase):
     def test_bulk_present_enrollment_inactivated_after_snapshot_changes_no_attendance(self):
         self._assert_attendance_snapshot_change(change="enrollment_inactive", expected_response=409)
 
+    def test_bulk_undo_rejects_status_changed_back_to_present_after_snapshot(self):
+        self._assert_attendance_snapshot_change(change="undo_reconfirmed", expected_response=409)
+
     def _assert_attendance_snapshot_change(self, *, change, expected_response):
         lecture = self._lecture("Attendance snapshot")
         other_lecture = self._lecture("Different lecture")
         session = Session.objects.create(lecture=lecture, order=1, title="Snapshot session")
-        targets = self.students if change == "enrollment_inactive" else self.students[:1]
+        targets = self.students if change in {"enrollment_inactive", "undo_reconfirmed"} else self.students[:1]
         enrollments = []
         attendances = []
         for student in targets:
@@ -485,6 +488,16 @@ class EnrollmentLifecycleConcurrencyPostgresTests(TransactionTestCase):
         )
         TenantMembership.ensure_active(tenant=self.tenant, user=staff, role="admin")
         headers = {"HTTP_HOST": "localhost", "HTTP_X_TENANT_CODE": self.tenant.code}
+        if change == "undo_reconfirmed":
+            client = APIClient()
+            client.force_authenticate(staff)
+            present = client.post(
+                "/api/v1/lectures/attendance/bulk_set_present/",
+                {"session": session.id}, format="json", **headers,
+            )
+            self.assertEqual(present.status_code, 200, present.data)
+            self.assertEqual(present.data["updated"], 2)
+
         snapshot_ready = threading.Event()
         resume_parent_locks = threading.Event()
         request_pids: list[int] = []
@@ -507,7 +520,12 @@ class EnrollmentLifecycleConcurrencyPostgresTests(TransactionTestCase):
             try:
                 client = APIClient()
                 client.force_authenticate(staff)
-                if change == "enrollment_inactive":
+                if change == "undo_reconfirmed":
+                    response = client.post(
+                        "/api/v1/lectures/attendance/bulk_undo_present/",
+                        {"undo_token": present.data["undo_token"]}, format="json", **headers,
+                    )
+                elif change == "enrollment_inactive":
                     response = client.post(
                         "/api/v1/lectures/attendance/bulk_set_present/",
                         {"session": session.id}, format="json", **headers,
@@ -550,6 +568,11 @@ class EnrollmentLifecycleConcurrencyPostgresTests(TransactionTestCase):
                             Student.objects.filter(pk=targets[0].id).update(deleted_at=timezone.now())
                         elif change == "status_filter":
                             Attendance.objects.filter(pk=attendances[0].id).update(status="LATE")
+                        elif change == "undo_reconfirmed":
+                            # An older process writes only the status column on another connection.
+                            target = Attendance.objects.filter(pk=attendances[0].id)
+                            target.update(status="LATE")
+                            target.update(status="PRESENT")
                         else:
                             # Public enrollment edits forbid lecture moves; exercise DB relationship drift explicitly.
                             Enrollment.objects.filter(pk=enrollments[0].id).update(lecture=other_lecture)
@@ -564,7 +587,7 @@ class EnrollmentLifecycleConcurrencyPostgresTests(TransactionTestCase):
         self.assertEqual(responses[0].status_code, expected_response, getattr(responses[0], "data", {}))
         for attendance in attendances:
             attendance.refresh_from_db()
-            expected_status = "LATE" if change == "status_filter" else "ONLINE"
+            expected_status = {"status_filter": "LATE", "undo_reconfirmed": "PRESENT"}.get(change, "ONLINE")
             self.assertEqual(attendance.status, expected_status)
             self.assertEqual(attendance.memo, "Keep snapshot history")
             self.assertTrue(SessionEnrollment.objects.filter(
