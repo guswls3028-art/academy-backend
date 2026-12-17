@@ -109,6 +109,8 @@ class Attendance(models.Model):
     )
     recorded_at = models.DateTimeField(auto_now_add=True)
     qr_checked_in_at = models.DateTimeField(null=True, blank=True)
+    # Only bulk_set_present assigns a batch. Migration 0008 also guards older writers.
+    bulk_present_batch = models.UUIDField(null=True, editable=False)
 
     class Meta:
         indexes = [

@@ -109,6 +109,10 @@ class AttendanceSerializer(serializers.ModelSerializer):
         validated_data.pop("confirm_secession", None)
         validated_data.pop("restore_scope", None)
         validated_data.pop("secession_scope", None)
+        # An explicit confirmation of PRESENT also supersedes bulk attendance.
+        # A memo/arrival-only update keeps the current undo eligibility.
+        if "status" in validated_data:
+            instance.bulk_present_batch = None
         return super().update(instance, validated_data)
 
     def validate(self, attrs):

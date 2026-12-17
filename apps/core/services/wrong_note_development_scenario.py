@@ -175,8 +175,21 @@ def verify_roster_and_homework(http, tenant, lesson, enrollment):
     marked = api(http, "POST", path + "bulk_set_present/", json={"session": lesson.pk})
     restored = api(http, "POST", path + "bulk_undo_present/", json={"undo_token": marked["undo_token"]})
     require(marked["updated"] == restored["restored"] == 1, "Unexpected attendance undo")
-    reread = api(http, "GET", path + f"{created[0]['id']}/")
-    require(reread["status"] == "UNSET", "Original attendance not restored")
+    detail = path + f"{created[0]['id']}/"
+    require(api(http, "GET", detail)["status"] == "UNSET", "Original attendance not restored")
+
+    repeated = api(http, "POST", path + "bulk_set_present/", json={"session": lesson.pk})
+    require(repeated["updated"] == 1 and repeated["undo_token"], "Second attendance update missing")
+    api(http, "POST", path + "bulk_undo_present/", 409, json={"undo_token": marked["undo_token"]})
+    require(api(http, "GET", detail)["status"] == "PRESENT", "Old undo changed a newer batch")
+    for status in ("LATE", "PRESENT"):
+        saved = api(http, "PATCH", detail, json={"status": status})
+        require(saved["status"] == status, "Manual attendance not saved")
+    api(http, "POST", path + "bulk_undo_present/", 409, json={"undo_token": repeated["undo_token"]})
+    require(api(http, "GET", detail)["status"] == "PRESENT", "Stale undo changed manual attendance")
+    api(http, "PATCH", detail, json={"status": "UNSET"})
+    require(api(http, "GET", detail)["status"] == "UNSET", "Fixture attendance not reset")
+
     assignments = f"homework/assignments/?homework_id={homework.pk}"
     original = homework.assignments.get(enrollment=enrollment)
     for step, ids in enumerate(([enrollment.pk], [], [enrollment.pk])):

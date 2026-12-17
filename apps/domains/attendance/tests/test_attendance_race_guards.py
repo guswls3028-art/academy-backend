@@ -37,7 +37,11 @@ class AttendanceRaceGuardTests(SimpleTestCase):
         self.assertIn('select_for_update(of=("self",))', enrollment_source)
         self.assertIn('status="SECESSION"', bulk_source)
         self.assertIn('enrollment__status="INACTIVE"', bulk_source)
-        self.assertLess(bulk_source.index("self._lock_attendance_rows"), bulk_source.index('.update(status="PRESENT")'))
+        update = '.update(status="PRESENT",bulk_present_batch=batch,)'
+        compact = "".join(bulk_source.split())
+        self.assertLess(compact.index("self._lock_attendance_rows"), compact.index(update))
+        self.assertLess(undo_source.index("self._lock_attendance_rows"), undo_source.index("row.bulk_present_batch != batch"))
+        self.assertLess(undo_source.index("row.bulk_present_batch != batch"), undo_source.index("Attendance.objects.bulk_update"))
         self.assertLess(undo_source.index("self._lock_attendance_rows"), undo_source.index('row.status != "PRESENT"'))
         self.assertLess(undo_source.index('row.status != "PRESENT"'), undo_source.index("Attendance.objects.bulk_update"))
         self.assertIn("_secession_status_conflict", inspect.getsource(AttendanceViewSet.update))

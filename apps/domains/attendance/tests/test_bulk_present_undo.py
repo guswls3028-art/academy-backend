@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -7,7 +8,7 @@ from unittest.mock import patch
 from academy.adapters.db.django import repositories_enrollment as enroll_repo
 from apps.core.models import Tenant, TenantMembership
 from apps.domains.attendance.models import Attendance
-from apps.domains.attendance.views import AttendanceViewSet
+from apps.domains.attendance.views import AttendanceViewSet, BULK_PRESENT_UNDO_SALT
 from apps.domains.enrollment.test_support import create_enrollment_fixture
 from apps.domains.lectures.test_support import (
     create_lecture_fixture,
@@ -106,6 +107,87 @@ class AttendanceBulkPresentUndoTests(TestCase):
     def _set_present(self):
         return self._post("bulk_set_present", {"session": self.session.id})
 
+    def _edit(self, row, *, method="patch", **data):
+        if method == "put":
+            data.update(session=row.session_id, enrollment_id=row.enrollment_id)
+        request = getattr(self.factory, method)(
+            f"/api/v1/lectures/attendance/{row.pk}/", data=data, format="json",
+        )
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        action = "update" if method == "put" else "partial_update"
+        response = AttendanceViewSet.as_view({method: action})(request, pk=row.pk)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("bulk_present_batch", response.data)
+
+    def _undo(self, token, expected):
+        response = self._post("bulk_undo_present", {"undo_token": token})
+        self.assertEqual(response.status_code, expected, response.data)
+        self.unset.refresh_from_db()
+        self.absent.refresh_from_db()
+        if expected == 409:
+            self.assertEqual((self.unset.status, self.absent.status), ("PRESENT", "PRESENT"))
+        else:
+            self.assertIsNone(self.unset.bulk_present_batch)
+
+    def test_manual_edit_back_to_present_invalidates_the_whole_batch(self):
+        token = self._set_present().data["undo_token"]
+        self._edit(self.unset, status="LATE")
+        self._edit(self.unset, method="put", status="PRESENT")
+        self._undo(token, 409)
+
+    def test_explicit_present_confirmation_invalidates_undo_even_if_status_is_unchanged(self):
+        token = self._set_present().data["undo_token"]
+        self._edit(self.absent, status="PRESENT")
+        self._undo(token, 409)
+
+    def test_memo_edit_and_noop_bulk_preserve_undo(self):
+        token = self._set_present().data["undo_token"]
+        self._edit(self.absent, memo="메모 보존")
+        self.assertIsNone(self._set_present().data["undo_token"])
+        self._undo(token, 200)
+        self.assertEqual((self.unset.status, self.absent.status), ("UNSET", "ABSENT"))
+        self.assertEqual(self.absent.memo, "메모 보존")
+
+    def test_later_overlapping_batch_supersedes_older_batch(self):
+        first = self._set_present().data["undo_token"]
+        self._edit(self.unset, status="LATE")
+        second = self._set_present().data["undo_token"]
+        self._undo(first, 409)
+        self._undo(second, 200)
+        self.assertEqual((self.unset.status, self.absent.status), ("LATE", "PRESENT"))
+
+    def test_used_token_cannot_replay_after_identical_batch(self):
+        first = self._set_present().data["undo_token"]
+        self._undo(first, 200)
+        second = self._set_present().data["undo_token"]
+        self._undo(first, 409)
+        self._undo(second, 200)
+        self.assertEqual((self.unset.status, self.absent.status), ("UNSET", "ABSENT"))
+
+    def test_legacy_token_cannot_establish_ownership(self):
+        current = self._set_present().data["undo_token"]
+        old = signing.dumps({
+            "version": 1, "tenant_id": self.tenant.pk, "session_id": self.session.pk,
+            "changes": [(self.unset.pk, "UNSET"), (self.absent.pk, "ABSENT")],
+        }, salt=BULK_PRESENT_UNDO_SALT)
+        self._undo(old, 409)
+        self._undo(current, 200)
+
+    def test_undo_checks_latest_locked_batch_after_legacy_status_writes(self):
+        token = self._set_present().data["undo_token"]
+        original_lock = enroll_repo.lock_attendance_parent_rows
+
+        def change_before_parent_lock(**kwargs):
+            # An older worker or bulk update may only write the status column.
+            rows = Attendance.objects.filter(pk=self.unset.pk)
+            rows.update(status="LATE")
+            rows.update(status="PRESENT")
+            return original_lock(**kwargs)
+
+        with patch.object(enroll_repo, "lock_attendance_parent_rows", side_effect=change_before_parent_lock):
+            self._undo(token, 409)
+
     def test_lossy_session_cannot_mark_a_different_session_present(self):
         for value in (self.session.pk + 0.5, True, 2**63):
             response = self._post("bulk_set_present", {"session": value})
@@ -139,6 +221,8 @@ class AttendanceBulkPresentUndoTests(TestCase):
             attendance.refresh_from_db()
         self.assertEqual(self.unset.status, "UNSET")
         self.assertEqual(self.absent.status, "ABSENT")
+        self.assertIsNone(self.unset.bulk_present_batch)
+        self.assertIsNone(self.absent.bulk_present_batch)
         self.assertEqual(self.present.status, "PRESENT")
         self.assertEqual(self.inactive.status, "SECESSION")
 
