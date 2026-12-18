@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.exams.models import Exam
 from apps.domains.progress.models import ClinicLink
 from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService

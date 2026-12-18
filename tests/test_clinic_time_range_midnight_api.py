@@ -7,7 +7,7 @@ from rest_framework.test import APITestCase
 from apps.domains.clinic.contracts import is_clinic_booking_reminder_active
 from apps.domains.clinic.models import SessionParticipant
 from apps.domains.clinic.services.lifecycle import booking_availability_for_session
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 @override_settings(

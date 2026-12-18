@@ -9,7 +9,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import TransactionTestCase
 
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 @skipUnless(connection.vendor == "postgresql", "PostgreSQL migration contract")

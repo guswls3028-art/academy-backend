@@ -7,7 +7,7 @@ from django.core.management import call_command
 from django.test import TestCase
 
 from apps.core.models import Tenant
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.exams.models import Exam
 from apps.domains.results.models import ExamAttempt, ExamResult
 from apps.domains.submissions.models import Submission

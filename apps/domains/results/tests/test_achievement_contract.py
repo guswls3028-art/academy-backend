@@ -22,7 +22,7 @@ from django.test.utils import CaptureQueriesContext
 from unittest.mock import patch
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.core.models import Tenant, TenantMembership
 from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestion, Sheet
 from apps.domains.progress.models import ClinicLink

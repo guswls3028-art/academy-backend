@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.exams.models import Exam
 from apps.domains.homework_results.models import Homework
 from apps.domains.messaging.alimtalk_content_builders import build_unified_replacements

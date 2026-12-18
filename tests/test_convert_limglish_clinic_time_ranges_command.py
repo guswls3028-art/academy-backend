@@ -16,7 +16,7 @@ from apps.domains.clinic.management.commands import convert_limglish_clinic_time
 from apps.domains.clinic.models import Session, SessionParticipant
 from apps.domains.clinic.serializers import ClinicSessionSerializer
 from apps.domains.clinic.services import lifecycle as clinic_lifecycle
-from apps.domains.clinic.tests import ClinicAPITestMixin, ClinicTestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin, ClinicTestMixin
 
 
 @override_settings(CLINIC_MIDNIGHT_TIME_RANGE_WRITES_ENABLED=True)

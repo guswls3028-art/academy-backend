@@ -12,7 +12,7 @@ from apps.core.models import TenantMembership
 from apps.domains.clinic.models import SessionParticipant
 from apps.domains.clinic.services.lifecycle import booking_availability_for_session, create_participant
 from apps.domains.messaging.models import NotificationLog, ScheduledNotification
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 User = get_user_model()

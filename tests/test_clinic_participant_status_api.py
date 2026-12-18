@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.core.models import TenantMembership
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 class ParticipantPendingStatusTransitionAPITest(APITestCase, ClinicAPITestMixin):

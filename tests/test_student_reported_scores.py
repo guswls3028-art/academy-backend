@@ -14,7 +14,7 @@ from django.test import TestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import TenantMembership
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.inventory.models import InventoryFile, InventoryFolder
 from apps.domains.inventory.services import move_file, move_folder
 from apps.domains.inventory.views import (

@@ -5,8 +5,10 @@ default because the current tree has known legacy coupling. Use --strict only
 after a specific baseline policy is in place.
 
 Use --strict-touched during Phase 0 refactors. It still reports the full
-baseline, but only fails when files changed in the current worktree, explicit
---touched-file paths, or a --base-ref diff contain findings.
+baseline, but only fails on new strict findings relative to HEAD (working
+tree) or the merge base (branch diff). Explicit --touched-file paths alone
+are checked without a baseline. Moves count as additions at the new path
+because the destination domain determines which imports are internal.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
@@ -26,9 +29,9 @@ ACADEMY_DOMAIN_DIR = BACKEND_DIR / "academy" / "domain"
 ACADEMY_ADAPTERS_DIR = BACKEND_DIR / "academy" / "adapters"
 SCAN_ROOTS = (APPS_DOMAINS_DIR, ACADEMY_DOMAIN_DIR, ACADEMY_ADAPTERS_DIR)
 BASELINE_SUMMARY = {
-    "cross_domain_import": 117,
-    "cross_domain_internal_import": 631,
-    "domain_infra_import": 82,
+    "cross_domain_import": 97,
+    "cross_domain_internal_import": 195,
+    "domain_infra_import": 0,
 }
 
 SKIP_PARTS = {"__pycache__", ".git", ".venv", "venv", "migrations"}
@@ -109,24 +112,31 @@ def normalize_repo_path(path_text: str) -> Path | None:
     path = Path(path_text)
     if not path.is_absolute():
         path = BACKEND_DIR / path
-    path = path.resolve(strict=False)
+    # Keep the scanned path as the identity even if it links to another domain.
+    path = Path(os.path.abspath(path))
     try:
         path.relative_to(BACKEND_DIR)
+        path.resolve(strict=False).relative_to(BACKEND_DIR)
     except ValueError:
         return None
     return path
 
 
-def run_git_name_only(args: list[str]) -> list[str]:
+def git_output(*args: str) -> bytes:
     result = subprocess.run(
         ["git", "-C", str(BACKEND_DIR), *args],
         check=False,
         capture_output=True,
-        text=True,
     )
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "git command failed")
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        message = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(message.decode(errors="replace") or "git command failed")
+    return result.stdout
+
+
+def git_paths(*args: str) -> set[str]:
+    # NUL output keeps Git from quoting non-ASCII names or splitting embedded newlines.
+    return {os.fsdecode(name) for name in git_output(*args, "-z", "--").split(b"\0") if name}
 
 
 def collect_touched_files(
@@ -136,14 +146,15 @@ def collect_touched_files(
     include_working_tree: bool,
 ) -> set[str]:
     changed: set[str] = set(explicit_files)
+    diff = ("diff", "--name-only", "--no-renames", "--diff-filter=AMT")
 
     if base_ref:
-        changed.update(run_git_name_only(["diff", "--name-only", "--diff-filter=AM", f"{base_ref}...HEAD"]))
+        changed.update(git_paths(*diff, base_ref, "HEAD"))
 
     if include_working_tree:
-        changed.update(run_git_name_only(["diff", "--name-only", "--diff-filter=AM"]))
-        changed.update(run_git_name_only(["diff", "--cached", "--name-only", "--diff-filter=AM"]))
-        changed.update(run_git_name_only(["ls-files", "--others", "--exclude-standard"]))
+        changed.update(git_paths(*diff))
+        changed.update(git_paths(*diff, "--cached"))
+        changed.update(git_paths("ls-files", "--others", "--exclude-standard"))
 
     touched: set[str] = set()
     for item in changed:
@@ -307,7 +318,7 @@ def main() -> int:
     parser.add_argument(
         "--strict-touched",
         action="store_true",
-        help="Exit 1 only when a touched scanned Python file has findings",
+        help="Exit 1 for new strict findings in changed Python files",
     )
     parser.add_argument(
         "--base-ref",
@@ -345,15 +356,13 @@ def main() -> int:
     strict_touched = args.strict_touched
     if strict_touched:
         include_working_tree = args.include_working_tree or not args.base_ref and not args.touched_file
-        comparison_ref = args.base_ref
-        if comparison_ref is None and include_working_tree:
-            # The default command audits unstaged/staged/untracked changes. A
-            # safe edit to a legacy file must not inherit its unchanged debt;
-            # only identities newly introduced relative to HEAD are strict.
-            comparison_ref = "HEAD"
         try:
+            # Match BASE...HEAD for both the path list and its historical contents.
+            base = None
+            if args.base_ref:
+                base = git_output("merge-base", args.base_ref, "HEAD").decode().strip()
             touched_files = collect_touched_files(
-                base_ref=args.base_ref,
+                base_ref=base,
                 explicit_files=args.touched_file,
                 include_working_tree=include_working_tree,
             )
@@ -361,8 +370,9 @@ def main() -> int:
             print(f"error: could not resolve touched files: {exc}", file=sys.stderr)
             return 2
         strict_findings = strict_findings_for_paths(findings, touched_files)
-        if comparison_ref:
-            base_findings = collect_base_findings(comparison_ref, touched_files)
+        comparison_ref = base or ("HEAD" if include_working_tree else None)
+        if comparison_ref and strict_findings:
+            base_findings = collect_base_findings(comparison_ref, {item.path for item in strict_findings})
             strict_findings = exclude_base_findings(
                 strict_findings,
                 base_findings,

@@ -8,7 +8,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.domains.attendance.models import Attendance
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.enrollment.models import SessionEnrollment
 from apps.domains.exams.models import Exam, ExamLecturePolicy
 from apps.domains.homework.models import HomeworkAssignment, HomeworkPolicy
