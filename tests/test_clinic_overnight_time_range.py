@@ -12,7 +12,7 @@ from apps.domains.clinic.services.lifecycle import (
     booking_availability_for_session,
 )
 from apps.domains.clinic.services.passcard_state import passcard_confirmed_student_ids
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 class ClinicOvernightTimeRangeTests(APITestCase, ClinicAPITestMixin):

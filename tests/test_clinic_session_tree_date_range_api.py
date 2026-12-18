@@ -2,7 +2,7 @@ import datetime
 
 from rest_framework.test import APITestCase
 
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 class ClinicSessionTreeDateRangeAPITest(APITestCase, ClinicAPITestMixin):

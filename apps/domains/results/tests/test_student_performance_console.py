@@ -9,7 +9,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import TenantMembership
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.results.models import ExamAttempt, Result, StudentReportedScore
 from apps.domains.results.views.admin_student_performance_view import (
     AdminStudentPerformanceView,

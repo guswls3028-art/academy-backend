@@ -14,7 +14,7 @@ from apps.domains.clinic.services.lifecycle import (
     create_participant,
 )
 from apps.domains.clinic.models import SessionParticipant
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 from apps.domains.messaging.models import ScheduledNotification
 from apps.domains.messaging.scheduled import _claim_due_notifications
 from apps.domains.messaging.models import AutoSendConfig

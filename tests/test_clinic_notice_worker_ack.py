@@ -20,7 +20,7 @@ from apps.core.services import clinic_notice_development_scenario as clinic
 from apps.core.services.development_qa_ownership import WRONG_NOTE_SETUP_SCHEMA
 from apps.core.tests.test_development_qa_ai_cleanup import MemoryRedis
 from apps.domains.clinic.models import SessionParticipant
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 from apps.domains.messaging.alimtalk_content_builders import SOLAPI_CLINIC_INFO
 from apps.domains.messaging.models import AutoSendConfig, MessageTemplate, NotificationLog, ScheduledNotification
 from apps.worker.messaging_worker import qa_ack, sqs_main

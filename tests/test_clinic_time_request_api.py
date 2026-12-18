@@ -3,7 +3,7 @@ import datetime
 from rest_framework.test import APITestCase
 
 from apps.domains.clinic.models import SessionParticipant
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 class ClinicTimeRequestAPITest(APITestCase, ClinicAPITestMixin):

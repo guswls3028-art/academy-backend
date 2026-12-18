@@ -9,121 +9,28 @@ import datetime
 import threading
 from unittest.mock import patch
 
-from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connection, connections, transaction
-from django.test import TestCase, TransactionTestCase, RequestFactory
+from django.test import RequestFactory, TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework.test import APITestCase
 
-from apps.core.models import Tenant
+from apps.core.models import TenantMembership
 from apps.domains.clinic.models import Session as ClinicSession, SessionParticipant
-from apps.domains.enrollment.models import Enrollment
+from apps.domains.clinic.services import COMPLETE_ALLOWED_STATUSES
+from apps.domains.enrollment.models import Enrollment, SessionEnrollment
 from apps.domains.enrollment.selectors import enrollments_for_tenant
 from apps.domains.exams.models import Exam
-from apps.domains.lectures.models import Lecture, Session as LectureSession
-from apps.domains.progress.models import ClinicLink
-from apps.domains.students.models import Student
-
-User = get_user_model()
-
-
-# ═══════════════════════════════════════════════════
-# Test Fixture Helper
-# ═══════════════════════════════════════════════════
-
-class ClinicTestMixin:
-    """테스트 데이터 생성 helper. 각 테스트 클래스에서 mixin으로 사용."""
-
-    def make_tenant(self, code="t_test", name="Test Academy"):
-        return Tenant.objects.create(code=code, name=name)
-
-    def make_user(self, username):
-        return User.objects.create_user(username=username, password="test1234")
-
-    def make_student(self, tenant, username_suffix, name="학생"):
-        user = self.make_user(f"student_{username_suffix}_{tenant.code}")
-        return Student.objects.create(
-            tenant=tenant, user=user,
-            ps_number=f"PS{username_suffix}",
-            omr_code=f"OMR{username_suffix:0>4}"[:8],
-            name=f"{name}_{username_suffix}",
-            parent_phone=f"010-0000-{username_suffix:0>4}"[:13],
-        )
-
-    def make_lecture(self, tenant, title="수학", name="수학반", subject="math"):
-        return Lecture.objects.create(
-            tenant=tenant, title=f"{title}_{tenant.code}",
-            name=name, subject=subject,
-        )
-
-    def make_lecture_session(self, lecture, order=1, title="1차시"):
-        return LectureSession.objects.create(
-            lecture=lecture, order=order, title=title,
-        )
-
-    def make_enrollment(self, tenant, student, lecture, status="ACTIVE"):
-        return Enrollment.objects.create(
-            tenant=tenant, student=student, lecture=lecture, status=status,
-        )
-
-    def make_clinic_session(self, tenant, date=None, start_time=None,
-                            location="101호", max_participants=10):
-        return ClinicSession.objects.create(
-            tenant=tenant,
-            date=date or datetime.date.today(),
-            start_time=start_time or datetime.time(14, 0),
-            location=location,
-            max_participants=max_participants,
-        )
-
-    def make_clinic_link(self, enrollment, lecture_session, tenant=None,
-                         reason="AUTO_FAILED", source_type="exam", source_id=1,
-                         is_auto=True, cycle_no=1):
-        return ClinicLink.objects.create(
-            tenant=tenant or enrollment.tenant,
-            enrollment=enrollment,
-            session=lecture_session,
-            reason=reason,
-            source_type=source_type,
-            source_id=source_id,
-            is_auto=is_auto,
-            cycle_no=cycle_no,
-        )
-
-    def make_participant(self, tenant, clinic_session, student,
-                         enrollment=None, status="booked", source="manual"):
-        return SessionParticipant.objects.create(
-            tenant=tenant,
-            session=clinic_session,
-            student=student,
-            enrollment=enrollment,
-            status=status,
-            source=source,
-        )
-
-    def setup_full_tenant(self, code, student_count=1):
-        """tenant + lecture + session + students + enrollments 한 번에 생성"""
-        tenant = self.make_tenant(code=code, name=f"Academy {code}")
-        lecture = self.make_lecture(tenant, title=f"수학_{code}")
-        lec_session = self.make_lecture_session(lecture, order=1)
-        clinic_session = self.make_clinic_session(tenant)
-
-        students = []
-        enrollments = []
-        for i in range(1, student_count + 1):
-            s = self.make_student(tenant, f"{code}_{i}")
-            e = self.make_enrollment(tenant, s, lecture)
-            students.append(s)
-            enrollments.append(e)
-
-        return {
-            "tenant": tenant,
-            "lecture": lecture,
-            "lec_session": lec_session,
-            "clinic_session": clinic_session,
-            "students": students,
-            "enrollments": enrollments,
-        }
+from apps.domains.lectures.models import Session as LectureSession, SessionSchedule, SessionScheduleMembership
+from apps.domains.progress.models import AssessmentCorrection, ClinicLink, SessionProgress
+from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
+from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
+from apps.domains.progress.services.clinic_trigger_service import ClinicTriggerService, _idempotent_create_clinic_link
+from apps.domains.results.models import ExamAttempt
+from apps.domains.results.services.clinic_target_service import ClinicTargetService
+from apps.domains.results.utils.clinic import get_clinic_enrollment_ids_for_session
+from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
+from tests.clinic_fixtures import ClinicAPITestMixin, ClinicTestMixin
 
 
 # ═══════════════════════════════════════════════════
@@ -164,7 +71,6 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
 
     def test_clinic_highlight_map_isolates_tenants(self):
         """compute_clinic_highlight_map은 다른 테넌트 ClinicLink를 반환하지 않음"""
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
 
         # tenant A 기준 조회 — tenant B enrollment은 포함되면 안 됨
         all_ids = {
@@ -188,7 +94,6 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
 
     def test_clinic_highlight_matches_student_passcard_booking_lifecycle(self):
         """노란 하이라이트는 학생 패스카드가 CLINIC_REQUIRED일 때만 켜진다."""
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
 
         tenant = self.a["tenant"]
         student = self.a["students"][0]
@@ -332,7 +237,6 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
 
     def test_clinic_enrollment_ids_for_session_isolates(self):
         """get_clinic_enrollment_ids_for_session이 tenant별 결과만 반환"""
-        from apps.domains.results.utils.clinic import get_clinic_enrollment_ids_for_session
 
         ids_a = get_clinic_enrollment_ids_for_session(session=self.a["lec_session"])
         ids_b = get_clinic_enrollment_ids_for_session(session=self.b["lec_session"])
@@ -345,7 +249,6 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
 
     def test_clinic_target_service_isolates_tenants(self):
         """ClinicTargetService.list_admin_targets가 다른 테넌트 데이터를 반환하지 않음"""
-        from apps.domains.results.services.clinic_target_service import ClinicTargetService
 
         targets_a = ClinicTargetService.list_admin_targets(tenant=self.a["tenant"])
         targets_b = ClinicTargetService.list_admin_targets(tenant=self.b["tenant"])
@@ -357,7 +260,6 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
         self.assertTrue(enrollment_ids_a.isdisjoint(enrollment_ids_b))
 
     def test_admin_clinic_targets_are_newest_first_with_source_semantics(self):
-        from apps.domains.results.services.clinic_target_service import ClinicTargetService
 
         newer_exam = Exam.objects.create(
             tenant=self.a["tenant"],
@@ -392,13 +294,6 @@ class MultiTenantIsolationTest(TestCase, ClinicTestMixin):
 
     def test_clinic_target_service_rejects_mismatched_link_relations(self):
         """링크의 tenant만 맞고 수강생 tenant가 다른 손상 데이터는 노출하지 않음."""
-        from apps.domains.results.utils.clinic import (
-            get_clinic_enrollment_ids_for_session,
-        )
-        from apps.domains.results.utils.clinic_highlight import (
-            compute_clinic_highlight_map,
-        )
-        from apps.domains.results.services.clinic_target_service import ClinicTargetService
 
         mismatched = self.make_clinic_link(
             self.b["enrollments"][1],
@@ -502,14 +397,12 @@ class StatusTransitionDBTest(TestCase, ClinicTestMixin):
 
     def test_complete_requires_attended_status(self):
         """complete()는 참석 상태와 완료 상태를 합치지 않는다."""
-        from apps.domains.clinic.services import COMPLETE_ALLOWED_STATUSES
 
         self.assertEqual(COMPLETE_ALLOWED_STATUSES, {SessionParticipant.Status.ATTENDED})
 
     def test_complete_blocked_for_cancelled(self):
         """cancelled 상태에서 complete 불가"""
         p = self._create_participant(status="cancelled")
-        from apps.domains.clinic.services import COMPLETE_ALLOWED_STATUSES
         terminal = {SessionParticipant.Status.CANCELLED, SessionParticipant.Status.REJECTED}
         self.assertIn(p.status, terminal)
         # complete 시 상태 변경하지 않아야 함
@@ -518,7 +411,6 @@ class StatusTransitionDBTest(TestCase, ClinicTestMixin):
     def test_complete_blocked_for_rejected(self):
         """rejected 상태에서 complete 불가"""
         p = self._create_participant(status="rejected")
-        from apps.domains.clinic.services import COMPLETE_ALLOWED_STATUSES
         self.assertNotIn(p.status, COMPLETE_ALLOWED_STATUSES)
 
 
@@ -542,7 +434,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_resolve_by_exam_pass(self):
         """시험 통과 시 해소됨"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         count = ClinicResolutionService.resolve_by_exam_pass(
             enrollment_id=self.enrollment.id,
@@ -560,7 +451,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_resolve_idempotent(self):
         """이미 해소된 link 재해소 시 중복 적용 안 됨"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         ClinicResolutionService.resolve_by_exam_pass(
             enrollment_id=self.enrollment.id,
@@ -577,7 +467,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_unresolve(self):
         """해소 취소 시 resolved_at 복원"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         ClinicResolutionService.resolve_by_exam_pass(
             enrollment_id=self.enrollment.id,
@@ -600,7 +489,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_resolve_manually(self):
         """수동 해소"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         admin_user = self.make_user("admin_resol")
         result = ClinicResolutionService.resolve_manually(
@@ -615,7 +503,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_waive(self):
         """면제 처리"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         result = ClinicResolutionService.waive(
             clinic_link_id=self.link.id,
@@ -627,7 +514,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_carry_over_creates_new_cycle(self):
         """이월 시 기존 link CARRIED_OVER + 새 link cycle_no+1"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         new_link = ClinicResolutionService.carry_over(clinic_link_id=self.link.id)
         self.assertIsNotNone(new_link)
@@ -644,7 +530,6 @@ class ResolutionLifecycleTest(TestCase, ClinicTestMixin):
 
     def test_homework_resolve(self):
         """과제 통과 시 해소"""
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         hw_link = self.make_clinic_link(
             self.enrollment, self.lec_session,
@@ -731,8 +616,6 @@ class ScoreValidationDBTest(TestCase, ClinicTestMixin):
 
     def test_exam_retake_rejects_exceeding_max_score(self):
         """시험 재시험에서 만점 초과 → ValueError"""
-        from apps.domains.exams.models import Exam
-        from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="테스트시험",
@@ -753,8 +636,6 @@ class ScoreValidationDBTest(TestCase, ClinicTestMixin):
 
     def test_exam_retake_accepts_valid_score(self):
         """정상 점수 → 성공"""
-        from apps.domains.exams.models import Exam
-        from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="테스트시험2",
@@ -781,8 +662,6 @@ class ScoreValidationDBTest(TestCase, ClinicTestMixin):
 
     def test_exam_retake_fail_does_not_resolve(self):
         """불합격 점수 → 미해소"""
-        from apps.domains.exams.models import Exam
-        from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="테스트시험3",
@@ -817,7 +696,6 @@ class TriggerIdempotencyDBTest(TestCase, ClinicTestMixin):
 
     def test_idempotent_create_no_duplicate(self):
         """같은 인자로 두 번 호출해도 1건만 생성"""
-        from apps.domains.progress.services.clinic_trigger_service import _idempotent_create_clinic_link
 
         link1 = _idempotent_create_clinic_link(
             enrollment_id=self.enrollment.id,
@@ -845,7 +723,6 @@ class TriggerIdempotencyDBTest(TestCase, ClinicTestMixin):
 
     def test_different_source_creates_separate_links(self):
         """다른 source_id는 별도 ClinicLink 생성"""
-        from apps.domains.progress.services.clinic_trigger_service import _idempotent_create_clinic_link
 
         link1 = _idempotent_create_clinic_link(
             enrollment_id=self.enrollment.id,
@@ -865,8 +742,6 @@ class TriggerIdempotencyDBTest(TestCase, ClinicTestMixin):
 
     def test_resolved_link_allows_new_creation(self):
         """해소된 link가 있어도 미해소 link가 없으면 새로 생성"""
-        from apps.domains.progress.services.clinic_trigger_service import _idempotent_create_clinic_link
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
 
         link1 = _idempotent_create_clinic_link(
             enrollment_id=self.enrollment.id,
@@ -914,8 +789,6 @@ class ConcurrencyTest(TransactionTestCase, ClinicTestMixin):
         lec_session = data["lec_session"]
         exam = Exam.objects.create(tenant=data["tenant"], title="Concurrent scored exam")
         exam.sessions.add(lec_session)
-        from apps.domains.progress.models import SessionProgress
-        from apps.domains.progress.services.clinic_trigger_service import ClinicTriggerService
 
         progress = SessionProgress.objects.create(
             enrollment=enrollment, session=lec_session,
@@ -1012,7 +885,6 @@ class ClinicLinkTenantTest(TestCase, ClinicTestMixin):
         enrollment = data["enrollments"][0]
         lec_session = data["lec_session"]
 
-        from apps.domains.progress.services.clinic_trigger_service import _idempotent_create_clinic_link
         link = _idempotent_create_clinic_link(
             enrollment_id=enrollment.id,
             session=lec_session,
@@ -1028,7 +900,6 @@ class ClinicLinkTenantTest(TestCase, ClinicTestMixin):
         enrollment = data["enrollments"][0]
         lec_session = data["lec_session"]
 
-        from apps.domains.progress.services.clinic_trigger_service import ClinicTriggerService
         link = ClinicTriggerService.manual_create(
             enrollment_id=enrollment.id,
             session_id=lec_session.id,
@@ -1043,7 +914,6 @@ class ClinicLinkTenantTest(TestCase, ClinicTestMixin):
         lec_session = data["lec_session"]
 
         link = self.make_clinic_link(enrollment, lec_session)
-        from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService
         new_link = ClinicResolutionService.carry_over(clinic_link_id=link.id)
         self.assertIsNotNone(new_link)
         self.assertEqual(new_link.tenant_id, data["tenant"].id)
@@ -1167,39 +1037,6 @@ class EnrollmentSelectionDBTest(TestCase, ClinicTestMixin):
 # ═══════════════════════════════════════════════════
 # 11. API 레벨 검증 (DRF APIClient 실 호출)
 # ═══════════════════════════════════════════════════
-
-from rest_framework.test import APITestCase
-from apps.core.models import TenantMembership
-
-
-class ClinicAPITestMixin(ClinicTestMixin):
-    """API 테스트용 helper — 인증+tenant 설정."""
-
-    def setup_api_tenant(self, code, student_count=1):
-        """tenant + admin user + TenantMembership + force_authenticate."""
-        data = self.setup_full_tenant(code, student_count=student_count)
-        for student in data["students"]:
-            student.user.tenant = data["tenant"]
-            student.user.save(update_fields=["tenant"])
-            TenantMembership.ensure_active(
-                tenant=data["tenant"],
-                user=student.user,
-                role="student",
-            )
-        admin_user = self.make_user(f"admin_{code}")
-        admin_user.is_staff = True
-        admin_user.tenant = data["tenant"]
-        admin_user.save()
-        TenantMembership.objects.create(
-            user=admin_user, tenant=data["tenant"],
-            role="admin", is_active=True,
-        )
-        data["admin_user"] = admin_user
-        return data
-
-    def _headers(self, tenant):
-        return {"HTTP_HOST": "localhost", "HTTP_X_TENANT_CODE": tenant.code}
-
 
 class TenantIsolationAPITest(APITestCase, ClinicAPITestMixin):
     """API 엔드포인트 레벨에서 tenant A/B 교차 접근 차단 확인."""
@@ -2660,7 +2497,6 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(resp.data["current_booking"]["participant_id"], pending.id)
 
     def test_new_assessment_does_not_reuse_older_attendance_or_earlier_booking(self):
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
 
         enrollment = self.data["enrollments"][0]
         today = timezone.localdate()
@@ -2730,8 +2566,6 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         self.assertFalse(highlighted)
 
     def test_assigned_class_day_sets_the_same_booking_cutoff_for_child_parent_and_staff(self):
-        from apps.domains.enrollment.models import SessionEnrollment
-        from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
         from apps.support.clinic.session_dependencies import clinic_highlight_map_for_enrollments
 
         enrollment = self.data["enrollments"][0]
@@ -2764,7 +2598,6 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
 
     @timezone.override("Asia/Seoul")
     def test_undated_assessment_uses_local_requirement_date_not_utc_date(self):
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
 
         enrollment = self.data["enrollments"][0]
         today = timezone.localdate()
@@ -2790,7 +2623,6 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
             clinic.save(update_fields=["date", "updated_at"])
 
     def test_passcard_booking_cutoff_includes_new_requirement_in_other_active_lecture(self):
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
 
         enrollment = self.data["enrollments"][0]
         today = timezone.localdate()
@@ -2826,7 +2658,6 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(response.data["passcard_state"], "BOOKING_CONFIRMED")
 
     def test_idcard_reservation_holds_until_completion_then_requires_next_booking(self):
-        from apps.domains.results.utils.clinic_highlight import compute_clinic_highlight_map
 
         enrollment = self.data["enrollments"][0]
         assessment_session = self.data["lec_session"]
@@ -3002,10 +2833,6 @@ class StudentClinicPermissionAPITest(APITestCase, ClinicAPITestMixin):
 
     def test_today_pass_is_visible_alongside_older_target_and_student_booking(self):
         from django.apps import apps as django_apps
-
-        from apps.domains.enrollment.models import SessionEnrollment
-        from apps.domains.lectures.models import SessionSchedule, SessionScheduleMembership
-        from apps.domains.progress.models import AssessmentCorrection, SessionProgress
 
         today = timezone.localdate()
         enrollment = self.data["enrollments"][0]
@@ -3449,9 +3276,6 @@ class ScoreValidationAPITest(TestCase, ClinicTestMixin):
 
     def test_negative_score_not_passed(self):
         """음수 점수 → 재시도 기록 없이 입력 차단."""
-        from apps.domains.exams.models import Exam
-        from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
-        from apps.domains.results.models import ExamAttempt
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="음수시험",
@@ -3473,8 +3297,6 @@ class ScoreValidationAPITest(TestCase, ClinicTestMixin):
 
     def test_zero_score_accepted(self):
         """0점 → 불합격이지만 제출 자체는 성공."""
-        from apps.domains.exams.models import Exam
-        from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="영점시험",
@@ -3495,8 +3317,6 @@ class ScoreValidationAPITest(TestCase, ClinicTestMixin):
 
     def test_exact_max_score_accepted(self):
         """만점 정확히 → 합격 + 해소."""
-        from apps.domains.exams.models import Exam
-        from apps.domains.progress.services.clinic_remediation_service import ClinicRemediationService
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="만점시험",
