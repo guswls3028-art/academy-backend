@@ -34,6 +34,7 @@ from apps.domains.landing_public.services.resource_reader import (
 )
 
 LINK_TTL = 300
+RESOURCE_CATEGORIES = [key for key, _ in PublicResourcePost.CATEGORIES]
 
 
 class ResourceFileSerializer(serializers.ModelSerializer):
@@ -90,7 +91,7 @@ class ResourceWriteSerializer(serializers.Serializer):
     request_id = serializers.UUIDField(required=False)
     expected_updated_at = serializers.DateTimeField(required=False)
     title = serializers.CharField(max_length=200, trim_whitespace=True)
-    category = serializers.ChoiceField(choices=PublicResourcePost.CATEGORIES)
+    category = serializers.ChoiceField(choices=RESOURCE_CATEGORIES)
     article_url = serializers.CharField(
         max_length=2048, trim_whitespace=False, allow_null=True, default=None, validators=[validate_article_url],
     )
@@ -135,12 +136,12 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
             Prefetch("files", queryset=PublicResourceFile.objects.defer("reader_data", "reader_object_keys"))
         )
 
-    @extend_schema(auth=[], parameters=[OpenApiParameter("category", enum=[key for key, _ in PublicResourcePost.CATEGORIES])])
+    @extend_schema(auth=[], parameters=[OpenApiParameter("category", enum=RESOURCE_CATEGORIES)])
     def list(self, request):
         queryset = self.get_queryset()
         category = request.query_params.get("category")
         if category:
-            if category not in dict(PublicResourcePost.CATEGORIES) or (category == "press" and not press_enabled(request.tenant)):
+            if category not in RESOURCE_CATEGORIES or (category == "press" and not press_enabled(request.tenant)):
                 raise ValidationError({"category": "게시판 분류를 확인해주세요."})
             queryset = queryset.filter(category=category)
         elif press_enabled(request.tenant):

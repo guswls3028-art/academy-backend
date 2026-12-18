@@ -12379,6 +12379,12 @@
       },
       "PatchedResourceWriteRequest": {
         "properties": {
+          "article_url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
           "category": {
             "$ref": "#/components/schemas/ResourceWriteCategoryEnum"
           },
@@ -16937,6 +16943,20 @@
       },
       "ResourcePost": {
         "properties": {
+          "article_url": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "format": "uri",
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          },
           "author_display_name": {
             "maxLength": 100,
             "type": "string"
@@ -16985,10 +17005,11 @@
         "type": "object"
       },
       "ResourcePostCategoryEnum": {
-        "description": "* `matchup` - 매치업\n* `analysis` - 분석자료",
+        "description": "* `matchup` - 매치업\n* `analysis` - 분석자료\n* `press` - 언론 기사",
         "enum": [
           "matchup",
-          "analysis"
+          "analysis",
+          "press"
         ],
         "type": "string"
       },
@@ -17056,15 +17077,22 @@
         "type": "object"
       },
       "ResourceWriteCategoryEnum": {
-        "description": "* `matchup` - matchup\n* `analysis` - analysis",
+        "description": "* `matchup` - matchup\n* `analysis` - analysis\n* `press` - press",
         "enum": [
           "matchup",
-          "analysis"
+          "analysis",
+          "press"
         ],
         "type": "string"
       },
       "ResourceWriteRequest": {
         "properties": {
+          "article_url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
           "category": {
             "$ref": "#/components/schemas/ResourceWriteCategoryEnum"
           },
@@ -17098,7 +17126,6 @@
         },
         "required": [
           "category",
-          "file_ids",
           "title"
         ],
         "type": "object"
@@ -42152,7 +42179,8 @@
             "schema": {
               "enum": [
                 "analysis",
-                "matchup"
+                "matchup",
+                "press"
               ],
               "type": "string"
             }
