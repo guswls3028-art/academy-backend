@@ -1,4 +1,4 @@
-# Public report board and inline reader
+# Public reports, press articles and inline reader
 
 Godmin and the shared homepage menu link to `/landing/resources`. Each resolved
 tenant has an isolated, public-facing publication board for matchup and analysis
@@ -7,6 +7,51 @@ body immediately. Original downloads remain a secondary, collapsed option. This
 replaces the download-first board because its purpose is also public explanation
 and promotion. It does not replace landing configuration, publish a homepage draft
 or change the older family community and generated-report boards.
+
+## Godmin press articles
+
+Visitors to godmin.kr can browse press coverage of the teacher and open the
+original article on the publisher's website. The same two designated board
+publishers can create, edit and remove articles. This category is available
+only on active godmin (ID 11, code `godmin`) and isolated development tenants
+whose code starts with `qa-` and whose runtime has
+`ACADEMY_RUNTIME_ENV=development`. The same boundary applies to detail,
+download and reader access. No homepage configuration or other tenant changes.
+
+- `GET /landing-public/resources/?category=press` lists articles. The default
+  list and report filters continue to list reports only. Detail uses the same
+  resource ID route. Other tenants reject the press filter and cannot read
+  press details or publish press posts.
+- For `category=press`, send a title and `article_url` (up to 2048 characters).
+  Only an absolute HTTPS website URL is accepted. Credentials, IP literals,
+  whitespace, control characters, backslashes and invalid ports are rejected.
+  The API stores the link verbatim without requesting it or copying the story.
+  The optional summary and attachments use the existing content and reader
+  limits. An invalid link returns 400 and the publisher can correct and retry.
+- The link participates in POST replay and PATCH revision checks. The original
+  author's 409 on a changed create retry includes `published_article_url`.
+  Press edits require `expected_updated_at`. A stale or missing revision returns
+  409 unless the stale edit replays an identical save. Omitted content and
+  file IDs keep their current values on edit. Moving a report to press or an
+  article to reports is rejected, protecting links from older clients.
+- Migration `0015_publicresourcepost_press` adds a nullable URL column and
+  category choice. Existing rows remain unchanged and reports do not expose
+  the URL field. Publish after all API replicas support this category.
+
+For the requested Sports Donga article, run
+`seed_godmin_press_article --actor-id <designated-publisher-id>` to inspect the
+exact target, title and URL. Add `--apply` only for the missing item after
+reviewing the plan. This command checks both publishers and targets only
+active godmin ID 11. It labels the initial post 신과함께. An existing request
+UUID, matching title or matching URL preserves the row, including edited and
+soft-deleted posts. Rerun the plan and check the anonymous list and detail
+for the saved article. A deliberate removal stays removed.
+
+Verify with `apps/domains/landing_public/tests/test_press.py` plus the existing
+resource and reader suites. In isolated development publish a synthetic article,
+reload as a visitor, edit as the other publisher, check the original link,
+exercise invalid input and delete. Verify the article disappears from list
+and detail and the report tabs remain unchanged.
 
 ## Publishing and isolation
 
@@ -30,7 +75,7 @@ confirmed godmin owner/admin accounts; similarly named student accounts are not
 publishers. Read back configuration after applying. Other tenants require their
 own exact publisher configuration; there is no godmin fallback.
 
-The writer supplies a title, category, optional authored body and 0–5 originals.
+For reports the writer supplies a title, category, optional authored body and 0–5 originals.
 A text-only article requires a nonempty body. An article with only auxiliary
 formats also requires a body; a ZIP or unknown file must not masquerade as a
 readable report. Every supported report attachment must finish preparation before
@@ -55,7 +100,7 @@ when author, category, title, body and **ordered** file IDs match. PATCH uses
 `expected_updated_at` under publisher/post locks. A changed revision returns 409
 without changing the post or restoring files removed by another publisher. An
 identical successful replay returns the current post without touching its
-revision. The revision field remains optional for already-open older clients
+revision. For reports the revision field remains optional for already-open older clients
 during rolling release; those retain last-write behavior until refreshed.
 Each successful edit advances the locked post's revision, including when the wall
 clock has not advanced or moves backward. Equal-clock edits therefore still reject
