@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "status": "successful",
   "complete": true,
-  "generatedAt": "2026-12-18T11:02:43+00:00",
-  "gitSha": "445faa8ded2e421eb94c61894be74ccf2516290c",
-  "releaseImageTag": "sha-445faa8ded2e421eb94c61894be74ccf2516290c-run-50280439911-1",
+  "generatedAt": "2026-12-18T13:35:12+00:00",
+  "gitSha": "67524dde90c6805cf635665dc91d0cab87ff71b6",
+  "releaseImageTag": "sha-67524dde90c6805cf635665dc91d0cab87ff71b6-run-50302542461-1",
   "images": {
     "academy-base": {
       "digest": "sha256:c7d99933c845da1f6577b3785c5c2120399a6b2ebf9ab767315dcd239a74806b",
@@ -12,8 +12,8 @@
       "source": "prior-success"
     },
     "academy-api": {
-      "digest": "sha256:a5cf812a5ccf89332989b125325c346c9968cae0fc27f75d7eef7af168c51b0a",
-      "tag": "sha-445faa8ded2e421eb94c61894be74ccf2516290c-run-50280439911-1",
+      "digest": "sha256:e6b2eb6f2b89ddbc4578782430ba9c112356966a492b67d7b03136bd69f89f90",
+      "tag": "sha-67524dde90c6805cf635665dc91d0cab87ff71b6-run-50302542461-1",
       "source": "built"
     },
     "academy-video-worker": {
@@ -27,15 +27,15 @@
       "source": "prior-success"
     },
     "academy-ai-worker-cpu": {
-      "digest": "sha256:872d33ea868a99d63893a86c3b5e6474434af9bf1ed1fd28ff3a9ce92184d517",
-      "tag": "sha-445faa8ded2e421eb94c61894be74ccf2516290c-run-50280439911-1",
+      "digest": "sha256:e8c0704ac456c5feb7a9262bd30ae9808175874f0f84eacf99667c6fc573fa79",
+      "tag": "sha-67524dde90c6805cf635665dc91d0cab87ff71b6-run-50302542461-1",
       "source": "built"
     },
     "academy-tools-worker": {
-      "digest": "sha256:f1d253ced2ebe80ab193ecaf36a788b17ee877f021d6c711711a2158b9e7d845",
-      "tag": "sha-540ceeff1ecb0e1c38976314fc595d1250bf782a-run-50263559256-1",
-      "source": "prior-success"
+      "digest": "sha256:7f6ebf354bddac40232fce1d31dab1f2edea13b99c4cb8500838d7d63502a9d5",
+      "tag": "sha-67524dde90c6805cf635665dc91d0cab87ff71b6-run-50302542461-1",
+      "source": "built"
     }
   },
-  "verifiedAt": "2026-12-18T11:27:47+00:00"
+  "verifiedAt": "2026-12-18T14:03:20+00:00"
 }
