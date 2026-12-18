@@ -287,3 +287,19 @@ Before changing this feature:
   - backend problem studio service tests if backend extraction/worker code changes
   - real fixture transfer with `backend/scripts/problem_studio_transfer_fixtures.py` when package output changes
   - visual QA over the generated ZIP when HTML/document layout changes
+
+
+### Recovering an interrupted explanation request
+
+The Beta access response includes up to ten recent named PDF runs scoped to
+the requesting staff user and tenant. It contains display metadata and run IDs
+only. Reopening a run uses the existing owner-checked status endpoint and a new
+short-lived download link. The balance stays tenant-wide.
+
+With `reuse_existing: true`, the create endpoint hashes the original PDF bytes and effective subject and instructions. Under the tenant reservation lock
+it returns the same user's matching pending or completed run before checking the
+remaining allowance. It never re-uploads, redispatches or releases that run.
+Failed runs retain their existing explicit resume path. Older clients and earlier
+records without a fingerprint remain compatible. Nothing is backfilled or deleted.
+The explanation workflow tests cover lost responses, changed inputs, independent
+staff accounts and the three-run boundary.

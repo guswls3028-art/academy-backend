@@ -21,6 +21,7 @@ from apps.domains.tools.problem_studio.explanation_workflow import (
 )
 from apps.domains.tools.problem_studio.models import ProblemStudioBetaRun
 from apps.domains.tools.problem_studio.views import (
+    ProblemStudioBetaAccessView,
     ProblemStudioExplanationRunCreateView,
     ProblemStudioExplanationRunStatusView,
 )
@@ -84,6 +85,48 @@ def test_explanation_run_create_reserves_one_tenant_credit(explanation_tenant_us
     assert run.request_payload == {"subject": "통합과학", "note_policy": "짧게 설명"}
     assert response.data["beta_access"]["remaining_runs"] == 2
     assert response["Cache-Control"] == "no-store"
+
+
+def test_lost_create_response_reuses_run_and_history_is_personal(explanation_tenant_user):
+    tenant, teacher = explanation_tenant_user
+    colleague = get_user_model().objects.create_user(username="other_teacher", tenant=tenant)
+    TenantMembership.ensure_active(tenant=tenant, user=colleague, role="teacher")
+
+    def create(user, subject="수학", filename="exam.pdf"):
+        request = APIRequestFactory().post(
+            "/api/v1/tools/problem-studio/explanation-runs/",
+            {
+                "payload": json.dumps({"subject": subject, "reuse_existing": True}),
+                "source_files": SimpleUploadedFile(filename, b"%PDF-1.4", content_type="application/pdf"),
+            }, format="multipart",
+        )
+        request.tenant = tenant
+        force_authenticate(request, user=user)
+        return ProblemStudioExplanationRunCreateView.as_view()(request)
+
+    with (
+        patch("apps.infrastructure.storage.r2.upload_fileobj_to_r2_storage") as upload,
+        patch("apps.domains.tools.problem_studio.views.start_explanation_workflow") as start,
+    ):
+        first = create(teacher)
+        assert first.status_code == 202
+        repeated = create(teacher, filename="exam-copy.pdf")
+        assert repeated.data["run_id"] == first.data["run_id"]
+        assert repeated.data["reused"] is True
+        assert repeated.data["beta_access"]["remaining_runs"] == 2
+        assert start.call_count == upload.call_count == 1
+        other = create(colleague)
+        assert other.data["run_id"] != first.data["run_id"]
+        assert create(teacher, "영어").status_code == 202
+        assert create(teacher).data["run_id"] == first.data["run_id"]
+        assert start.call_count == upload.call_count == 3
+        assert create(teacher, "과학").status_code == 403
+    request = APIRequestFactory().get("/api/v1/tools/problem-studio/beta-access/")
+    request.tenant = tenant
+    force_authenticate(request, user=colleague)
+    history = ProblemStudioBetaAccessView.as_view()(request).data["beta_access"]["recent_runs"]
+    assert [row["run_id"] for row in history] == [other.data["run_id"]]
+    assert set(history[0]) == {"run_id", "source_name", "status", "created_at"}
 
 
 def test_explanation_run_status_is_scoped_to_requesting_teacher(explanation_tenant_user):

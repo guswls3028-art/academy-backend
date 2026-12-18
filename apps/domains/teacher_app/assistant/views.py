@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from collections import Counter
 
 from django.db import transaction
 from django.utils import timezone
@@ -27,6 +28,7 @@ from .service import (
     execute_proposal,
     load_proposal,
     make_proposal,
+    preview_proposal,
     proposal_digest,
 )
 
@@ -128,6 +130,30 @@ class TeacherOpsAnalyzeView(APIView):
                 error=exc.__class__.__name__[:255],
             )
             raise TeacherOpsAssistantUnavailable() from exc
+
+
+class TeacherOpsPreviewView(APIView):
+    """Re-evaluate corrections against the signed actions without consuming the proposal."""
+
+    permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
+
+    @extend_schema(request=TeacherOpsConfirmSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = TeacherOpsConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payload = load_proposal(
+            token=serializer.validated_data["proposal_token"],
+            tenant=request.tenant,
+            actor=request.user,
+        )
+        rows = preview_proposal(tenant=request.tenant, payload=payload, overrides=serializer.validated_data["rows"])
+        response = Response({
+            "execution_id": payload["nonce"],
+            "rows": rows,
+            "lecture_options": active_lecture_options(tenant=request.tenant),
+        })
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class TeacherOpsConfirmView(APIView):
@@ -252,12 +278,18 @@ class TeacherOpsExecutionStatusView(APIView):
             return Response({"detail": "실행 결과를 찾지 못했습니다."}, status=status.HTTP_404_NOT_FOUND)
         result = dict(receipt.result or {})
         rows = []
+        # Older batches shared a single origin. Their provider receipts cannot be
+        # attributed to individual students and must not be reported as delivered.
+        origins = Counter((row.get("account_notice") or {}).get("origin_id") for row in result.get("rows", []))
         for source in result.get("rows", []):
             row = dict(source)
             notice = dict(row.get("account_notice") or {})
             origin_id = str(notice.get("origin_id") or "")
             expected = int(notice.get("expected_recipients") or 0)
-            if origin_id and expected:
+            if origin_id and expected and origins[origin_id] > 1:
+                notice["state"] = "unverified"
+                notice.pop("provider_evidence", None)
+            elif origin_id and expected:
                 logs = list(
                     NotificationLog.objects.filter(
                         tenant=request.tenant,
@@ -277,32 +309,21 @@ class TeacherOpsExecutionStatusView(APIView):
                     ],
                 )
                 failed = any(log.status in {"failed", "ambiguous"} or log.failure_reason for log in logs)
-                accepted = len(logs) >= expected and all(
-                    log.status == "sent"
-                    and log.success
-                    and log.message_mode == "alimtalk"
-                    and bool(log.provider_message_id)
-                    and not log.failure_reason
-                    for log in logs[:expected]
-                )
-                if accepted:
-                    notice["state"] = "provider_received"
-                elif failed or outboxes.filter(status=ScheduledNotification.Status.FAILED).exists():
+                accepted_types = {
+                    log.notification_type for log in logs
+                    if log.status == "sent" and log.success and log.message_mode == "alimtalk"
+                    and log.provider_message_id and not log.failure_reason
+                }
+                if failed or outboxes.filter(status=ScheduledNotification.Status.FAILED).exists():
                     notice["state"] = "failed"
+                elif len(accepted_types) >= expected:
+                    notice["state"] = "provider_received"
                 elif outboxes.exists() or logs:
                     notice["state"] = "processing"
-                else:
+                elif notice.get("state") != "pending_first_enrollment":
                     notice["state"] = "queued"
                 notice["provider_evidence"] = {
-                    "accepted_count": sum(
-                        1
-                        for log in logs
-                        if log.status == "sent"
-                        and log.success
-                        and log.message_mode == "alimtalk"
-                        and bool(log.provider_message_id)
-                        and not log.failure_reason
-                    ),
+                    "accepted_count": min(expected, len(accepted_types)),
                     "expected_count": expected,
                     "mode": "alimtalk",
                     "kakao_read_confirmed": False,

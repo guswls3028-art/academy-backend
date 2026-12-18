@@ -26,6 +26,7 @@ from apps.domains.teacher_app.assistant.views import (
     TeacherOpsAnalyzeView,
     TeacherOpsConfirmView,
     TeacherOpsExecutionStatusView,
+    TeacherOpsPreviewView,
 )
 from apps.domains.teacher_app.models import TeacherOpsExecution
 from apps.support.teacher_app.ops_assistant_dependencies import (
@@ -164,6 +165,57 @@ class TeacherOpsAssistantApiTests(TestCase):
         request.tenant = tenant or self.tenant
         force_authenticate(request, user=teacher or self.teacher)
         return TeacherOpsConfirmView.as_view()(request)
+
+    def test_corrected_preview_does_not_claim_proposal_or_change_actions(self):
+        proposal = self._analyze(image_count=2).data
+        first, second = proposal["rows"]
+        body = {
+            "proposal_token": proposal["proposal_token"],
+            "rows": [
+                {**first, "name": "교정학생", "open_video": False, "session_order": 99},
+                {**second, "enabled": False},
+            ],
+        }
+
+        def preview(actor):
+            request = self.factory.post("/api/v1/teacher-app/ops-assistant/preview/", body, format="json")
+            request.tenant = self.tenant
+            force_authenticate(request, user=actor)
+            return TeacherOpsPreviewView.as_view()(request)
+
+        response = preview(self.teacher)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["execution_id"], proposal["execution_id"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        row, = response.data["rows"]
+        self.assertTrue(row["actions"]["open_video"])
+        self.assertEqual(row["name"], "교정학생")
+        self.assertFalse(row["can_confirm"])
+        self.assertIsNone(row["session_target"])
+        colleague = User.objects.create_user(username="review_colleague", tenant=self.tenant)
+        TenantMembership.ensure_active(tenant=self.tenant, user=colleague, role="teacher")
+        self.assertEqual(preview(colleague).status_code, 403)
+        body["rows"][0]["row_id"] = "foreign"
+        self.assertEqual(preview(self.teacher).status_code, 400)
+        self.assertFalse(TeacherOpsExecution.objects.exists())
+        self.assertFalse(Student.objects.filter(tenant=self.tenant).exists())
+
+    def test_notice_readback_preserves_first_enrollment_and_legacy_ambiguity(self):
+        receipt = TeacherOpsExecution.objects.create(
+            tenant=self.tenant, actor_user=self.teacher, status=TeacherOpsExecution.Status.SUCCEEDED,
+            proposal_digest="a" * 64,
+            result={"rows": [
+                {"account_notice": {"state": "pending_first_enrollment", "expected_recipients": 1, "origin_id": "a"}},
+                {"account_notice": {"state": "queued", "expected_recipients": 1, "origin_id": "b"}},
+                {"account_notice": {"state": "queued", "expected_recipients": 1, "origin_id": "b"}},
+            ]},
+        )
+        request = self.factory.get(f"/api/v1/teacher-app/ops-assistant/executions/{receipt.id}/")
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.teacher)
+        response = TeacherOpsExecutionStatusView.as_view()(request, execution_id=receipt.id)
+        self.assertEqual([row["account_notice"]["state"] for row in response.data["rows"]],
+                         ["pending_first_enrollment", "unverified", "unverified"])
 
     def test_confirm_locks_users_before_students(self):
         create_student_account(
@@ -522,8 +574,9 @@ class TeacherOpsAssistantApiTests(TestCase):
         self.assertEqual(confirmed.data["rows"][0]["account_notice"]["state"], "queued")
         self.assertEqual(
             confirmed.data["rows"][0]["account_notice"]["origin_id"],
-            confirmed.data["execution_id"],
+            send_mock.call_args.kwargs["origin_id"],
         )
+        self.assertNotEqual(confirmed.data["rows"][0]["account_notice"]["origin_id"], confirmed.data["execution_id"])
         self.assertEqual(
             confirmed.data["rows"][0]["account_notice"]["expected_recipients"],
             1,

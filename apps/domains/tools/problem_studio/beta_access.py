@@ -108,3 +108,21 @@ def settle_beta_run(
         run.status = ProblemStudioBetaRun.Status.RELEASED
         run.release_reason = str(error or terminal_status or "system_failure")[:240]
     run.save(update_fields=["job_id", "status", "release_reason", "updated_at"])
+
+
+@transaction.atomic
+def reserve_explanation_run(*, tenant: Any, user: Any, fingerprint: str, source_name: str, options: dict):
+    # Serialize the lookup with the existing tenant-wide reservation. Never reuse
+    # a different teacher's file, an unrelated job, or an unavailable result.
+    Tenant.objects.select_for_update().get(pk=tenant.pk)
+    existing = ProblemStudioBetaRun.objects.filter(
+        tenant=tenant, requested_by=user, request_payload__source_fingerprint=fingerprint,
+        status__in=[ProblemStudioBetaRun.Status.RESERVED, ProblemStudioBetaRun.Status.COMPLETED],
+    ).first()
+    if existing is not None:
+        return existing, False
+    run = reserve_beta_run(tenant=tenant, user=user)
+    run.source_name = source_name
+    run.request_payload = {**options, "source_fingerprint": fingerprint}
+    run.save(update_fields=["source_name", "request_payload", "updated_at"])
+    return run, True

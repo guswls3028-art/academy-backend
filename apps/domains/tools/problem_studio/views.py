@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from apps.domains.tools.problem_studio.beta_access import (
     beta_access_snapshot,
     release_beta_run,
     reserve_beta_run,
+    reserve_explanation_run,
 )
 from apps.domains.tools.problem_studio.document_style import (
     BUILTIN_FONTS,
@@ -417,7 +419,17 @@ class ProblemStudioBetaAccessView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
 
     def get(self, request):
-        response = Response({"beta_access": beta_access_snapshot(tenant=request.tenant)})
+        access = beta_access_snapshot(tenant=request.tenant)
+        # The balance is shared. History belongs exclusively to the requesting staff member.
+        history = ProblemStudioBetaRun.objects.filter(
+            tenant=request.tenant, requested_by=request.user,
+        ).exclude(source_name="").order_by("-created_at", "-pk")
+        access["recent_runs"] = [
+            {"run_id": str(item.pk), "source_name": item.source_name, "status": item.status,
+             "created_at": item.created_at.isoformat()}
+            for item in history.only("id", "source_name", "status", "created_at")[:10]
+        ]
+        response = Response({"beta_access": access})
         response["Cache-Control"] = "no-store"
         return response
 
@@ -512,7 +524,27 @@ class ProblemStudioExplanationRunCreateView(APIView):
             note_policy = str(payload.get("note_policy") or "").strip()[:2000]
             archive_file, source_manifest = build_source_archive(source_files)
             try:
-                run = reserve_beta_run(tenant=request.tenant, user=request.user)
+                options = {"subject": subject, "note_policy": note_policy}
+                if payload.get("reuse_existing") is True:
+                    digest = hashlib.sha256(json.dumps(options, sort_keys=True).encode())
+                    # The ZIP manifest carries a write time. Hash the original bytes
+                    # so a retry in a later minute uses the same fingerprint.
+                    source_files[0].seek(0)
+                    while chunk := source_files[0].read(1024 * 1024):
+                        digest.update(chunk)
+                    source_files[0].seek(0)
+                    candidate, created = reserve_explanation_run(
+                        tenant=request.tenant, user=request.user, fingerprint=digest.hexdigest(),
+                        source_name=str(source_manifest[0]["name"]), options=options,
+                    )
+                    if not created:
+                        # Do not assign run here. The failure cleanup below owns only new runs.
+                        response = Response({**_serialize_explanation_run(candidate), "reused": True})
+                        response["Cache-Control"] = "no-store"
+                        return response
+                    run = candidate
+                else:
+                    run = reserve_beta_run(tenant=request.tenant, user=request.user)
             except ProblemStudioBetaLimitReached:
                 return Response(
                     {
@@ -536,10 +568,8 @@ class ProblemStudioExplanationRunCreateView(APIView):
             )
             run.source_name = str(source_manifest[0]["name"])
             run.source_archive_key = archive_key
-            run.request_payload = {
-                "subject": subject,
-                "note_policy": note_policy,
-            }
+            if not run.request_payload:
+                run.request_payload = options
             run.save(
                 update_fields=[
                     "source_name",
