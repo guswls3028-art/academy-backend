@@ -33,11 +33,14 @@ class PublicResourceBoardAccess(models.Model):
 
 
 class PublicResourcePost(models.Model):
+    CATEGORIES = [("matchup", "매치업"), ("analysis", "분석자료"), ("press", "언론 기사")]
+
     tenant = models.ForeignKey("core.Tenant", on_delete=models.CASCADE)
     author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     author_display_name = models.CharField(max_length=100)
     request_id = models.UUIDField(default=uuid.uuid4)
-    category = models.CharField(max_length=20, choices=[("matchup", "매치업"), ("analysis", "분석자료")])
+    category = models.CharField(max_length=20, choices=CATEGORIES)
+    article_url = models.URLField(max_length=2048, null=True, blank=True)
     title = models.CharField(max_length=200)
     content = models.TextField(blank=True)
     status = models.CharField(

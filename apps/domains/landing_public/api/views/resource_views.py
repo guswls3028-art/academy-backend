@@ -20,6 +20,7 @@ from apps.domains.landing_public.models.resource import (
     PublicResourceFile,
     PublicResourcePost,
 )
+from apps.domains.landing_public.services.press import press_enabled, validate_article_url
 from apps.domains.landing_public.services.publishing import can_publish, require_publisher
 from apps.domains.landing_public.services.resource_files import resource_content_disposition, validate_resource_file
 from apps.infrastructure.storage.r2 import (
@@ -33,6 +34,7 @@ from apps.domains.landing_public.services.resource_reader import (
 )
 
 LINK_TTL = 300
+RESOURCE_CATEGORIES = [key for key, _ in PublicResourcePost.CATEGORIES]
 
 
 class ResourceFileSerializer(serializers.ModelSerializer):
@@ -56,6 +58,12 @@ class ResourceFileSerializer(serializers.ModelSerializer):
 class ResourcePostSerializer(serializers.ModelSerializer):
     files = serializers.SerializerMethodField()
 
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        if instance.category != "press":
+            result.pop("article_url")
+        return result
+
     @extend_schema_field(ResourceFileSerializer(many=True))
     def get_files(self, obj):
         return ResourceFileSerializer(
@@ -65,7 +73,7 @@ class ResourcePostSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PublicResourcePost
-        fields = ("id", "category", "title", "content", "author_display_name", "created_at", "updated_at", "files")
+        fields = ("id", "category", "title", "content", "article_url", "author_display_name", "created_at", "updated_at", "files")
 
 
 class ResourceEditConflict(APIException):
@@ -83,9 +91,24 @@ class ResourceWriteSerializer(serializers.Serializer):
     request_id = serializers.UUIDField(required=False)
     expected_updated_at = serializers.DateTimeField(required=False)
     title = serializers.CharField(max_length=200, trim_whitespace=True)
-    category = serializers.ChoiceField(choices=("matchup", "analysis"))
+    category = serializers.ChoiceField(choices=RESOURCE_CATEGORIES)
+    article_url = serializers.CharField(
+        max_length=2048, trim_whitespace=False, allow_null=True, default=None, validators=[validate_article_url],
+    )
     content = serializers.CharField(max_length=20000, allow_blank=True, default="")
-    file_ids = serializers.ListField(child=serializers.UUIDField(), min_length=0, max_length=5)
+    file_ids = serializers.ListField(child=serializers.UUIDField(), min_length=0, max_length=5, required=False)
+
+    def validate(self, attrs):
+        if attrs["category"] == "press":
+            if not press_enabled(self.context["request"].tenant):
+                raise ValidationError({"category": "게시판 분류를 확인해주세요."})
+            if not attrs["article_url"]:
+                raise ValidationError({"article_url": "기사 원문 주소를 입력해주세요."})
+        elif attrs["article_url"] is not None:
+            raise ValidationError({"article_url": "기사에만 원문 주소를 입력할 수 있습니다."})
+        elif "file_ids" not in attrs:
+            raise ValidationError({"file_ids": "첨부 파일 목록을 확인해주세요."})
+        return attrs
 
     def validate_file_ids(self, value):
         if len(value) != len(set(value)):
@@ -106,18 +129,24 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return PublicResourcePost.objects.none()
-        return PublicResourcePost.objects.filter(tenant=self.request.tenant, status="published").prefetch_related(
+        posts = PublicResourcePost.objects.filter(tenant=self.request.tenant, status="published")
+        if not press_enabled(self.request.tenant):
+            posts = posts.exclude(category="press")
+        return posts.prefetch_related(
             Prefetch("files", queryset=PublicResourceFile.objects.defer("reader_data", "reader_object_keys"))
         )
 
-    @extend_schema(auth=[], parameters=[OpenApiParameter("category", enum=["matchup", "analysis"])])
+    @extend_schema(auth=[], parameters=[OpenApiParameter("category", enum=RESOURCE_CATEGORIES)])
     def list(self, request):
         queryset = self.get_queryset()
         category = request.query_params.get("category")
         if category:
-            if category not in ("matchup", "analysis"):
+            if category not in RESOURCE_CATEGORIES or (category == "press" and not press_enabled(request.tenant)):
                 raise ValidationError({"category": "게시판 분류를 확인해주세요."})
             queryset = queryset.filter(category=category)
+        elif press_enabled(request.tenant):
+            # Existing resource tabs and already-open clients list reports only.
+            queryset = queryset.exclude(category="press")
         page = self.paginate_queryset(queryset)
         if page is not None:
             return self.get_paginated_response(self.get_serializer(page, many=True).data)
@@ -134,14 +163,23 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
 
     def _save(self, request, pk=None):
         require_publisher(request)
-        serializer = ResourceWriteSerializer(data=request.data)
+        serializer = ResourceWriteSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        file_ids = data["file_ids"]
+        file_ids = data.get("file_ids", [])
         request_id = data.get("request_id") or uuid.uuid4()
         with transaction.atomic():
             require_publisher(request, lock=True)
             post = get_object_or_404(self.get_queryset().select_for_update(), pk=pk) if pk else None
+            if post is not None and "press" in (post.category, data["category"]):
+                if post.category != data["category"]:
+                    raise ValidationError({"category": "기사와 자료 사이에는 게시물을 옮길 수 없습니다."})
+                if "expected_updated_at" not in data:
+                    raise ResourceEditConflict()
+                if "file_ids" not in data:
+                    file_ids = list(post.files.filter(is_removed=False).order_by("position", "created_at", "id").values_list("id", flat=True))
+                if "content" not in request.data:
+                    data["content"] = post.content
             files = list(
                 PublicResourceFile.objects.select_for_update()
                 .filter(tenant=request.tenant, pk__in=file_ids)
@@ -152,6 +190,8 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
             if not pk:
                 existing = PublicResourcePost.objects.filter(tenant=request.tenant, request_id=request_id).first()
                 if existing:
+                    if existing.category == "press" and not press_enabled(request.tenant):
+                        raise ValidationError({"request_id": "이미 처리된 게시 요청입니다. 게시판을 확인해주세요."})
                     current_ids = list(existing.files.filter(is_removed=False).order_by("position", "created_at", "id").values_list("id", flat=True))
                     if (
                         existing.author_id == request.user.pk
@@ -159,6 +199,7 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
                         and existing.title == data["title"]
                         and existing.content == data["content"]
                         and existing.category == data["category"]
+                        and existing.article_url == data["article_url"]
                         and current_ids == file_ids
                     ):
                         return existing, False
@@ -170,12 +211,14 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
                             "file_ids": [str(value) for value in existing.files.values_list("id", flat=True)],
                             "published_title": existing.title,
                             "published_content": existing.content,
+                            **({"published_article_url": existing.article_url} if existing.category == "press" else {}),
                             "published_filenames": list(existing.files.filter(is_removed=False, is_ready=True).values_list("filename", flat=True)),
                         })
                     raise ValidationError({"request_id": "이미 처리된 게시 요청입니다. 게시판을 확인해주세요."})
             if post is not None and data.get("expected_updated_at") not in (None, post.updated_at):
                 current_ids = list(post.files.filter(is_removed=False, is_ready=True).order_by("position", "created_at", "id").values_list("id", flat=True))
                 if (post.title == data["title"] and post.content == data["content"]
+                        and post.article_url == data["article_url"]
                         and post.category == data["category"] and current_ids == file_ids):
                     # A successful PATCH may lose its response; replay must remain safe.
                     return post, False
@@ -192,7 +235,7 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
                     raise ValidationError({"file_ids": "다른 게시물의 파일은 옮길 수 없습니다."})
             if any(reader_state(file) not in ("ready", "unsupported") for file in files):
                 raise ValidationError({"file_ids": "문서 본문 준비가 끝난 뒤 게시해주세요. 실패한 문서는 다시 준비하거나 교체할 수 있습니다."})
-            if not data["content"].strip() and not any(reader_state(file) == "ready" for file in files):
+            if not data["article_url"] and not data["content"].strip() and not any(reader_state(file) == "ready" for file in files):
                 raise ValidationError({"content": "방문자가 바로 읽을 본문을 작성하거나 PDF·한글·이미지·텍스트 문서를 올려주세요."})
             if post is None:
                 post = PublicResourcePost.objects.create(
@@ -203,12 +246,14 @@ class PublicResourcePostViewSet(viewsets.GenericViewSet):
                     title=data["title"],
                     category=data["category"],
                     content=data["content"],
+                    article_url=data["article_url"],
                 )
                 created = True
             else:
                 previous_version = post.updated_at
                 post.title, post.category, post.content = data["title"], data["category"], data["content"]
-                post.save(update_fields=["title", "category", "content", "updated_at"])
+                post.article_url = data["article_url"]
+                post.save(update_fields=["title", "category", "content", "article_url", "updated_at"])
                 # The locked post's revision must advance even on an equal/backward wall clock.
                 if post.updated_at <= previous_version:
                     post.updated_at = previous_version + timedelta(microseconds=1)
@@ -302,8 +347,11 @@ class PublicResourceFileView(APIView):
 
     @extend_schema(auth=[], responses=inline_serializer("ResourceDownloadLink", fields={"url": serializers.URLField(), "expires_in": serializers.IntegerField()}))
     def get(self, request, file_id):
+        files = PublicResourceFile.objects.all()
+        if not press_enabled(request.tenant):
+            files = files.exclude(post__category="press")
         file = get_object_or_404(
-            PublicResourceFile.objects.select_related("post"),
+            files.select_related("post"),
             tenant=request.tenant,
             pk=file_id,
             is_removed=False,
@@ -368,7 +416,8 @@ class PublicResourceReaderView(APIView):
         file = get_object_or_404(PublicResourceFile.objects.select_related("post"),
                                tenant=request.tenant, pk=file_id, is_ready=True, is_removed=False)
         if file.post_id:
-            if file.post.tenant_id != request.tenant.id or file.post.status != "published":
+            if (file.post.tenant_id != request.tenant.id or file.post.status != "published"
+                    or (file.post.category == "press" and not press_enabled(request.tenant))):
                 raise Http404
         elif not can_publish(request) or file.uploaded_by_id != request.user.pk:
             raise Http404
