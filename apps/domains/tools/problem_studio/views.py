@@ -831,12 +831,16 @@ class ProblemStudioJobStatusView(APIView):
         if not job or not _job_belongs_to_request_user(job, request):
             return Response({"detail": "작업을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
         result_payload = ai_repo.DjangoAIJobRepository().get_result_payload_for_job(job) if job.status == "DONE" else None
+        # A basic-tier exception may close the queue job without producing any candidates.
+        public_status = job.status
+        if job.status == "DONE" and not result_payload and (job.error_message or job.last_error):
+            public_status = "FAILED"
         return Response({
             "job_id": job.job_id,
-            "status": job.status,
+            "status": public_status,
             "error": (
                 "후보를 만들지 못했습니다. 원본과 설정을 확인하고 다시 시도해 주세요."
-                if job.status in {"FAILED", "REJECTED_BAD_INPUT", "REVIEW_REQUIRED"} else ""
+                if public_status in {"FAILED", "REJECTED_BAD_INPUT", "REVIEW_REQUIRED"} else ""
             ),
             "result": result_payload,
         })

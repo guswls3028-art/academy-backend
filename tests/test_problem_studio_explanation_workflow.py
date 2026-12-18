@@ -309,3 +309,9 @@ def test_solve_step_processes_only_one_batch_and_schedules_continuation(
     assert result == {"completed": 10, "question_count": 20, "next_stage": "solve"}
     assert schedule.call_args.kwargs["stage"] == ProblemStudioBetaRun.Stage.SOLVE
     assert schedule.call_args.kwargs["cursor"] == 10
+
+
+def test_built_workbook_preserves_source_and_embeds_korean_explanations():
+    from scripts.verify_problem_studio_pdf import verify_problem_studio_pdf
+
+    verify_problem_studio_pdf()

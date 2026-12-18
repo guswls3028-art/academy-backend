@@ -137,12 +137,14 @@ RUN python -c "from academy.adapters.storage.r2_adapter import R2ObjectStorageAd
 # AI 파이프라인 의존: academy.adapters.ai.storage.downloader
 RUN python -c "from academy.adapters.ai.storage.downloader import download_to_tmp" || (echo "ERROR: download_to_tmp not importable" && exit 1)
 RUN python -c "import apps.worker.ai_worker.sqs_main_cpu; from academy.framework.workers.ai_sqs_worker import run_ai_sqs_worker; print('AI entrypoint import OK')"
+# Render a Korean appendix as the runtime user before publishing this image.
+RUN python -m scripts.verify_problem_studio_pdf
 # OMR callbacks grade after the worker entrypoint configures Django; this import
 # must succeed with worker settings and without API-only DRF dependencies.
 RUN DJANGO_SETTINGS_MODULE=apps.api.config.settings.worker \
     SECRET_KEY=build-import-check \
     DB_NAME=build DB_USER=build DB_PASSWORD=build DB_HOST=localhost DB_PORT=5432 \
-    python -c "import django; django.setup(); from apps.domains.results.services.grading_service import grade_submission; from apps.domains.submissions.services.ai_omr_result_mapper import apply_ai_result; print('AI OMR callback imports OK')"
+    python -c "import django; django.setup(); from apps.domains.results.services.grading_service import grade_submission; from apps.domains.submissions.services.ai_omr_result_mapper import apply_ai_result; from apps.domains.tools.problem_studio.explanation_workflow import handle_problem_studio_explanation_step; print('AI OMR and Problem Studio imports OK')"
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD kill -0 1 2>/dev/null || exit 1

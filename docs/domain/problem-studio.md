@@ -305,3 +305,18 @@ The explanation workflow tests cover lost responses, changed inputs, independent
 staff accounts and the three-run boundary.
 
 PDF and rewrite status responses give recovery instructions. Internal adapter errors stay on the job record.
+
+### Korean answer appendix in the AI worker
+
+The final build appends explanations to the original pages using ReportLab and
+the Korean TrueType fonts shipped in the application image. The appendix title
+and the default explanation policy work across subjects. Existing PDFs remain
+unchanged. Teachers still review every AI answer before distributing the file.
+The CPU worker image runs `python -m scripts.verify_problem_studio_pdf` as its
+service user and checks the original page, Korean explanation and review text
+after reopening the merged PDF. A missing renderer or font blocks that build.
+
+When a basic-tier rewrite job ends with a recorded exception and no result, the
+owner's status view returns `FAILED` with retry guidance. It preserves real
+results and the queue's internal status. Provider exception text stays out of
+this response and the PDF batch retry logs.
