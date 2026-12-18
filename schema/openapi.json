@@ -66165,6 +66165,56 @@
         ]
       }
     },
+    "/api/v1/teacher-app/ops-assistant/preview/": {
+      "post": {
+        "description": "Re-evaluate corrections against the signed actions without consuming the proposal.",
+        "operationId": "teacher_app_ops_assistant_preview_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeacherOpsConfirmRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TeacherOpsConfirmRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/TeacherOpsConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
     "/api/v1/teacher-app/push/config/": {
       "get": {
         "description": "GET/PATCH: 선생님별 알림 수신 설정",

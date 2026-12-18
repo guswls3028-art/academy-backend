@@ -482,13 +482,34 @@ def proposal_digest(payload: dict) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-def _assert_confirmed_row(*, tenant, source_row: dict, override: dict) -> dict:
+def preview_proposal(*, tenant, payload: dict, overrides: list[dict]) -> list[dict]:
+    if _state_fingerprint(tenant=tenant) != payload.get("state_fingerprint"):
+        raise ValidationError("검토 후 학생·강의 상태가 바뀌었습니다. 사진을 다시 분석해 주세요.")
+    sources = {row["row_id"]: row for row in payload["rows"]}
+    previews = []
+    for override in overrides:
+        if not override.get("enabled", True):
+            continue
+        source_row = sources.get(override["row_id"])
+        if source_row is None:
+            raise ValidationError("사진에 없던 학생 정보가 포함되었습니다.")
+        row = _review_row(source_row=source_row, override=dict(override))
+        previews.append(build_preview_row(tenant=tenant, source_row=row))
+    return previews
+
+
+def _review_row(*, source_row: dict, override: dict) -> dict:
     if override["row_id"] != source_row["row_id"]:
         raise ValidationError("학생 확인 정보가 서로 맞지 않습니다.")
     for action in ("register_student", "enroll_lecture", "open_video", "send_account_notice", "correct_enrollment"):
         override[action] = bool(source_row.get(action))
     override["lecture_hint"] = source_row.get("lecture_hint", "")
     override["warnings"] = source_row.get("warnings", [])
+    return override
+
+
+def _assert_confirmed_row(*, tenant, source_row: dict, override: dict) -> dict:
+    override = _review_row(source_row=source_row, override=override)
     preview = build_preview_row(tenant=tenant, source_row=override)
     if not preview["can_confirm"]:
         raise ValidationError(
@@ -618,6 +639,8 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
             created = False
             restored = False
             profile_changed: list[str] = []
+            # A single execution may prepare notices for five different families.
+            row_origin = str(uuid.uuid5(uuid.UUID(payload["nonce"]), row["row_id"]))
             repaired_parent_notice_sent = False
             if match["status"] == "existing":
                 student = locked_students[int(match["id"])]
@@ -657,7 +680,7 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
                             parent=updated.student.parent,
                             parent_password=updated.parent_password_for_notice,
                             origin_type="teacher_ops_assistant",
-                            origin_id=str(payload["nonce"]),
+                            origin_id=row_origin,
                         )
                         if not delivered:
                             raise ValidationError(
@@ -682,7 +705,7 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
                     parent_initial_password=row.get("parent_initial_password"),
                     parent_initial_password_mode=row.get("parent_initial_password_mode"),
                     identity_policy="phone_if_available",
-                    source_job_id=str(payload["nonce"]),
+                    source_job_id=row_origin,
                     locked_user_ids=locked_user_ids,
                 )
                 student, created, restored = resolution.student, resolution.created, resolution.restored
@@ -792,7 +815,7 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
                 if repaired_parent_notice_sent:
                     account_notice.update(
                         state="queued",
-                        origin_id=str(payload["nonce"]),
+                        origin_id=row_origin,
                         expected_recipients=1,
                     )
                 elif notice_expected and notice_scheduled:
@@ -827,7 +850,9 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
                         "changed_fields": profile_changed,
                     },
                     "enrollment": {
-                        "state": "created" if enrollment_created else "already_active",
+                        "state": "not_requested" if enrollment is None else (
+                            "created" if enrollment_created else "already_active"
+                        ),
                         "correct_active_count": active_correct,
                         "wrong_active_removed": bool(correction),
                     },

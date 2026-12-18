@@ -287,3 +287,41 @@ Before changing this feature:
   - backend problem studio service tests if backend extraction/worker code changes
   - real fixture transfer with `backend/scripts/problem_studio_transfer_fixtures.py` when package output changes
   - visual QA over the generated ZIP when HTML/document layout changes
+
+
+### Recovering an interrupted explanation request
+
+The Beta access response includes up to ten recent named PDF runs scoped to
+the requesting staff user and tenant. It contains display metadata and run IDs
+only. Reopening a run uses the existing owner-checked status endpoint and a new
+short-lived download link. The balance stays tenant-wide.
+
+With `reuse_existing: true`, the create endpoint hashes the original PDF bytes and effective subject and instructions. Under the tenant reservation lock
+it returns the same user's matching pending or completed run before checking the
+remaining allowance. It never re-uploads, redispatches or releases that run.
+Failed runs retain their existing explicit resume path. Older clients and earlier
+records without a fingerprint remain compatible. Nothing is backfilled or deleted.
+The explanation workflow tests cover lost responses, changed inputs, independent
+staff accounts and the three-run boundary.
+
+PDF and rewrite status responses give recovery instructions. Internal adapter errors stay on the job record.
+
+### Korean answer appendix in the AI worker
+
+The final build appends explanations to the original pages using ReportLab and
+the Korean TrueType fonts shipped in the application image. The appendix title
+and the default explanation policy work across subjects. Existing PDFs remain
+unchanged. Teachers still review every AI answer before distributing the file.
+The CPU worker image runs `python -m scripts.verify_problem_studio_pdf` as its
+service user and checks the original page, Korean explanation and review text
+after reopening the merged PDF. A missing renderer or font blocks that build.
+
+When a basic-tier rewrite job ends with a recorded exception and no result, the
+owner's status view returns `FAILED` with retry guidance. It preserves real
+results and the queue's internal status. Provider exception text stays out of
+this response and the PDF batch retry logs.
+
+A queue publish failure after commit follows the same terminal callback as a
+failed worker. Only the current step releases the reservation. The teacher can
+resume from the retained source and cursor. A delayed failure for a superseded
+step cannot release the replacement reservation.

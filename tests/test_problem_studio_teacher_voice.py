@@ -265,6 +265,23 @@ class ProblemStudioTeacherVoiceTests(TestCase):
             "korean_two_column",
         )
 
+    def test_rewrite_without_result_exposes_recoverable_failure_only(self):
+        job = AIJobModel.objects.create(
+            job_id=str(uuid.uuid4()),
+            job_type="problem_studio_package",
+            status="DONE",
+            tenant_id=str(self.tenant.id),
+            source_domain="tools_problem_studio",
+            payload={"request_user_id": str(self.user.id), "tenant_id": str(self.tenant.id)},
+            last_error="private-provider-response",
+        )
+        request = self.factory.get(f"/api/v1/tools/problem-studio/jobs/{job.job_id}/")
+        response = ProblemStudioJobStatusView.as_view()(self._auth(request), job_id=job.job_id)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "FAILED")
+        self.assertNotIn("private-provider-response", str(response.data))
+        self.assertTrue(response.data["error"])
+
     def test_job_status_is_hidden_from_other_teacher_in_same_tenant(self):
         job = AIJobModel.objects.create(
             job_id=str(uuid.uuid4()),

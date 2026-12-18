@@ -21,6 +21,7 @@ from apps.domains.tools.problem_studio.explanation_workflow import (
 )
 from apps.domains.tools.problem_studio.models import ProblemStudioBetaRun
 from apps.domains.tools.problem_studio.views import (
+    ProblemStudioBetaAccessView,
     ProblemStudioExplanationRunCreateView,
     ProblemStudioExplanationRunStatusView,
 )
@@ -84,6 +85,64 @@ def test_explanation_run_create_reserves_one_tenant_credit(explanation_tenant_us
     assert run.request_payload == {"subject": "통합과학", "note_policy": "짧게 설명"}
     assert response.data["beta_access"]["remaining_runs"] == 2
     assert response["Cache-Control"] == "no-store"
+
+
+def test_lost_create_response_reuses_run_and_history_is_personal(explanation_tenant_user):
+    tenant, teacher = explanation_tenant_user
+    colleague = get_user_model().objects.create_user(username="other_teacher", tenant=tenant)
+    TenantMembership.ensure_active(tenant=tenant, user=colleague, role="teacher")
+
+    def create(user, subject="수학", filename="exam.pdf"):
+        request = APIRequestFactory().post(
+            "/api/v1/tools/problem-studio/explanation-runs/",
+            {
+                "payload": json.dumps({"subject": subject, "reuse_existing": True}),
+                "source_files": SimpleUploadedFile(filename, b"%PDF-1.4", content_type="application/pdf"),
+            }, format="multipart",
+        )
+        request.tenant = tenant
+        force_authenticate(request, user=user)
+        return ProblemStudioExplanationRunCreateView.as_view()(request)
+
+    with (
+        patch("apps.infrastructure.storage.r2.upload_fileobj_to_r2_storage") as upload,
+        patch("apps.domains.tools.problem_studio.views.start_explanation_workflow") as start,
+    ):
+        first = create(teacher)
+        assert first.status_code == 202
+        repeated = create(teacher, filename="exam-copy.pdf")
+        assert repeated.data["run_id"] == first.data["run_id"]
+        assert repeated.data["reused"] is True
+        assert repeated.data["beta_access"]["remaining_runs"] == 2
+        assert start.call_count == upload.call_count == 1
+        other = create(colleague)
+        assert other.data["run_id"] != first.data["run_id"]
+        assert create(teacher, "영어").status_code == 202
+        assert create(teacher).data["run_id"] == first.data["run_id"]
+        assert start.call_count == upload.call_count == 3
+        assert create(teacher, "과학").status_code == 403
+    request = APIRequestFactory().get("/api/v1/tools/problem-studio/beta-access/")
+    request.tenant = tenant
+    force_authenticate(request, user=colleague)
+    history = ProblemStudioBetaAccessView.as_view()(request).data["beta_access"]["recent_runs"]
+    assert [row["run_id"] for row in history] == [other.data["run_id"]]
+    assert set(history[0]) == {"run_id", "source_name", "status", "created_at"}
+
+
+def test_explanation_failure_exposes_recovery_only(explanation_tenant_user):
+    tenant, teacher = explanation_tenant_user
+    run = reserve_beta_run(tenant=tenant, user=teacher)
+    run.status = ProblemStudioBetaRun.Status.RELEASED
+    run.last_error = "private_provider_error"
+    run.release_reason = "internal_path"
+    run.save()
+    request = APIRequestFactory().get(f"/api/v1/tools/problem-studio/explanation-runs/{run.id}/")
+    request.tenant = tenant
+    force_authenticate(request, user=teacher)
+    response = ProblemStudioExplanationRunStatusView.as_view()(request, run_id=run.id)
+    assert "다시 올려" in response.data["error_message"]
+    assert "private_provider_error" not in str(response.data)
+    assert "internal_path" not in str(response.data)
 
 
 def test_explanation_run_status_is_scoped_to_requesting_teacher(explanation_tenant_user):
@@ -250,3 +309,52 @@ def test_solve_step_processes_only_one_batch_and_schedules_continuation(
     assert result == {"completed": 10, "question_count": 20, "next_stage": "solve"}
     assert schedule.call_args.kwargs["stage"] == ProblemStudioBetaRun.Stage.SOLVE
     assert schedule.call_args.kwargs["cursor"] == 10
+
+
+def test_built_workbook_preserves_source_and_embeds_korean_explanations():
+    from scripts.verify_problem_studio_pdf import verify_problem_studio_pdf
+
+    verify_problem_studio_pdf()
+
+
+def test_failed_publication_releases_only_the_current_step_and_retry_retains_progress(
+    explanation_tenant_user, django_capture_on_commit_callbacks,
+):
+    from apps.domains.tools.problem_studio.explanation_workflow import _schedule_next
+
+    tenant, user = explanation_tenant_user
+    run = reserve_beta_run(tenant=tenant, user=user)
+    run.source_archive_key = f"tenants/{tenant.id}/tools/problem-studio/tmp/explanation-runs/{run.id}/sources.zip"
+    run.save()
+    with patch("apps.domains.ai.gateway.publish_job", side_effect=[False, True, False, True]) as publish:
+        with django_capture_on_commit_callbacks(execute=True):
+            first = start_explanation_workflow(run_id=str(run.id), tenant_id=str(tenant.id))
+        run.refresh_from_db()
+        assert run.status == ProblemStudioBetaRun.Status.RELEASED
+        assert run.last_error == "queue_publish_failed"
+        assert AIJobModel.objects.get(job_id=first).status == "FAILED"
+        with django_capture_on_commit_callbacks(execute=True):
+            resumed = resume_explanation_workflow(run_id=str(run.id), tenant=tenant, user=user)
+            assert resume_explanation_workflow(run_id=str(run.id), tenant=tenant, user=user) == resumed
+        assert resumed != first
+        with django_capture_on_commit_callbacks(execute=True):
+            _schedule_next(
+                run_id=str(run.id), tenant_id=str(tenant.id), current_job_id=resumed,
+                stage=ProblemStudioBetaRun.Stage.SOLVE, cursor=10, updates={"completed_question_count": 10},
+            )
+        run.refresh_from_db()
+        assert run.status == ProblemStudioBetaRun.Status.RELEASED
+        assert run.completed_question_count == 10
+        assert run.source_archive_key.endswith("/sources.zip")
+        with django_capture_on_commit_callbacks(execute=True):
+            final = resume_explanation_workflow(run_id=str(run.id), tenant=tenant, user=user)
+        assert publish.call_count == 4
+    dispatch_ai_result_to_domain(
+        job_id=first, status="FAILED", result_payload={}, error="late",
+        source_domain="tools_problem_studio", source_id=str(run.id),
+    )
+    run.refresh_from_db()
+    assert run.status == ProblemStudioBetaRun.Status.RESERVED
+    assert run.stage == ProblemStudioBetaRun.Stage.SOLVE
+    assert run.job_id == final
+    assert ProblemStudioBetaRun.objects.filter(tenant=tenant).count() == 1

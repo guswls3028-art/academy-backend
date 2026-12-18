@@ -35,6 +35,23 @@ the execution ID. Empty processing rows are not a successful student operation.
 [Teacher tools](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/TEACHER-TOOLS.md)
 describes status recovery after interruption and the limits of delivery evidence.
 
+### Corrected rows and delivery evidence
+
+After editing an analyzed row, the teacher posts the signed token and selected
+rows to `/teacher-app/ops-assistant/preview/` without credentials. The response
+rechecks matches, password requirements, lecture, video, removal impact and
+blocking issues using the same signed actions and execution ID as confirmation.
+Preview neither reserves an execution nor renews its lifetime. Review the returned
+targets before confirming. Stale data requires a fresh analysis. Existing clients
+can still confirm the original proposal subject to the same server checks.
+
+New account and repaired-parent notices use a distinct deterministic origin
+per execution and row. Status counts successful recipient types once. Before the
+first enrollment, no outbox or log means still waiting for enrollment. Historical
+rows sharing an origin show unverified evidence, without sending again or changing
+past records. An unrequested enrollment is separate from an already active one.
+The focused suite checks review isolation, no preview writes, replay and readback.
+
 ## Audit and verification
 
 `OpsAuditLog` stores only execution/scoped database IDs, action flags, row counts, and image hash prefixes. Never store raw phone numbers, passwords, JWTs, playback tokens, signed URLs, provider payloads, OCR text, or image bytes.

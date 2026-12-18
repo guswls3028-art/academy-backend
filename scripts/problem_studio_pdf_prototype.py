@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 DEFAULT_NOTE_POLICY = (
-    "통합과학 개념을 기준으로 정답 판별에 필요한 최소 근거만 간결하게 설명합니다. "
+    "해당 과목의 개념을 기준으로 정답 판별에 필요한 최소 근거만 간결하게 설명합니다. "
     "확실하지 않거나 판별에 불필요한 추가 사실은 쓰지 않습니다. 원본 모범답안이 "
     "있으면 반드시 그대로 사용합니다."
 )
@@ -387,7 +387,7 @@ def solve_manifest(
                     "event": "solve_retry",
                     "attempt": attempt,
                     "numbers": [item["number"] for item in remaining],
-                    "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                    "error": type(exc).__name__,
                 }, ensure_ascii=False), flush=True)
                 if attempt < max_retries:
                     time.sleep(min(10, 2 ** attempt))
@@ -548,7 +548,7 @@ def verify_solutions(
                     "event": "verify_retry",
                     "attempt": attempt,
                     "numbers": [item["number"] for item in remaining],
-                    "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                    "error": type(exc).__name__,
                 }, ensure_ascii=False), flush=True)
                 if attempt < max_retries:
                     time.sleep(min(10, 2 ** attempt))
@@ -682,12 +682,10 @@ def _build_appendix_pdf(
         Spacer,
     )
 
-    regular_font = Path(r"C:\Windows\Fonts\malgun.ttf")
-    bold_font = Path(r"C:\Windows\Fonts\malgunbd.ttf")
-    if not regular_font.exists() or not bold_font.exists():
-        raise RuntimeError("맑은 고딕 글꼴을 찾을 수 없습니다.")
-    pdfmetrics.registerFont(TTFont("Malgun", str(regular_font)))
-    pdfmetrics.registerFont(TTFont("MalgunBold", str(bold_font)))
+    font_dir = ROOT / "apps/domains/assets/omr/renderer/fonts"
+    for name, weight in (("StudioKR", "Regular"), ("StudioKRBold", "Bold")):
+        if name not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(name, str(font_dir / f"NotoSansKR-{weight}.ttf")))
 
     width, height = A4
     left = right = 17 * mm
@@ -697,9 +695,9 @@ def _build_appendix_pdf(
 
     def decorate(canvas, doc) -> None:
         canvas.saveState()
-        canvas.setFont("Malgun", 7.5)
+        canvas.setFont("StudioKR", 7.5)
         canvas.setFillColorRGB(0.35, 0.38, 0.43)
-        canvas.drawString(left, height - 11 * mm, "통합과학 정답·해설 Beta · 선생님 최종 검수 필수")
+        canvas.drawString(left, height - 11 * mm, "정답·해설 Beta · 선생님 최종 검수 필수")
         canvas.drawRightString(width - right, 9 * mm, f"해설 {doc.page}쪽")
         canvas.restoreState()
 
@@ -710,7 +708,7 @@ def _build_appendix_pdf(
         rightMargin=right,
         topMargin=top,
         bottomMargin=bottom,
-        title="통합과학 정답·해설 Beta",
+        title="정답·해설 Beta",
         author="Academy Problem Studio Beta",
     )
     document.addPageTemplates([PageTemplate(id="solutions", frames=[frame], onPage=decorate)])
@@ -718,7 +716,7 @@ def _build_appendix_pdf(
     title_style = ParagraphStyle(
         "KoreanTitle",
         parent=styles["Title"],
-        fontName="MalgunBold",
+        fontName="StudioKRBold",
         fontSize=18,
         leading=25,
         alignment=TA_CENTER,
@@ -727,7 +725,7 @@ def _build_appendix_pdf(
     )
     intro_style = ParagraphStyle(
         "KoreanIntro",
-        fontName="Malgun",
+        fontName="StudioKR",
         fontSize=9.5,
         leading=15,
         textColor="#374151",
@@ -735,7 +733,7 @@ def _build_appendix_pdf(
     )
     heading_style = ParagraphStyle(
         "SolutionHeading",
-        fontName="MalgunBold",
+        fontName="StudioKRBold",
         fontSize=10.2,
         leading=14,
         textColor="#111827",
@@ -744,7 +742,7 @@ def _build_appendix_pdf(
     )
     body_style = ParagraphStyle(
         "SolutionBody",
-        fontName="Malgun",
+        fontName="StudioKR",
         fontSize=8.5,
         leading=13,
         textColor="#1f2937",
@@ -752,7 +750,7 @@ def _build_appendix_pdf(
     )
     check_style = ParagraphStyle(
         "SolutionCheck",
-        fontName="Malgun",
+        fontName="StudioKR",
         fontSize=7.5,
         leading=11,
         textColor="#6b7280",
@@ -765,7 +763,7 @@ def _build_appendix_pdf(
 
     story = [
         Spacer(1, 10 * mm),
-        Paragraph("통합과학 정답·해설 <font color='#2563eb'>Beta</font>", title_style),
+        Paragraph("정답·해설 <font color='#2563eb'>Beta</font>", title_style),
         Paragraph(
             f"원본 문제집 {manifest['source']['page_count']}쪽 뒤에 붙는 해설 부록입니다. "
             "원본에 적힌 모범답안은 그대로 "
@@ -788,7 +786,7 @@ def _build_appendix_pdf(
             CondPageBreak(34 * mm),
             Paragraph(
                 f"{number}번 &nbsp; <font color='#111827'>정답 {answer}</font> "
-                f"<font name='Malgun' size='7.5' color='{color}'>[{html.escape(label)}]</font>",
+                f"<font name='StudioKR' size='7.5' color='{color}'>[{html.escape(label)}]</font>",
                 heading_style,
             ),
             Paragraph(explanation, body_style),
