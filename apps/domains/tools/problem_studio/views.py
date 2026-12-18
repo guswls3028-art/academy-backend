@@ -492,7 +492,10 @@ def _serialize_explanation_run(run: ProblemStudioBetaRun) -> dict:
             "review_required_questions": int(run.review_required_count or 0),
         },
         "result": result_payload,
-        "error_message": run.last_error or run.release_reason or None,
+        "error_message": (
+            "해설 생성이 중단됐습니다. 중단 지점에서 다시 시작해 주세요." if run.source_archive_key
+            else "해설 생성이 중단됐습니다. 원본 파일을 확인하고 다시 올려 주세요."
+        ) if public_status == "FAILED" else None,
         "can_resume": (
             run.status == ProblemStudioBetaRun.Status.RELEASED
             and bool(run.source_archive_key)
@@ -831,7 +834,10 @@ class ProblemStudioJobStatusView(APIView):
         return Response({
             "job_id": job.job_id,
             "status": job.status,
-            "error": job.error_message or job.last_error or "",
+            "error": (
+                "후보를 만들지 못했습니다. 원본과 설정을 확인하고 다시 시도해 주세요."
+                if job.status in {"FAILED", "REJECTED_BAD_INPUT", "REVIEW_REQUIRED"} else ""
+            ),
             "result": result_payload,
         })
 

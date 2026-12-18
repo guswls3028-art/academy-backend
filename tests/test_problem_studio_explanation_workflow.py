@@ -129,6 +129,22 @@ def test_lost_create_response_reuses_run_and_history_is_personal(explanation_ten
     assert set(history[0]) == {"run_id", "source_name", "status", "created_at"}
 
 
+def test_explanation_failure_exposes_recovery_only(explanation_tenant_user):
+    tenant, teacher = explanation_tenant_user
+    run = reserve_beta_run(tenant=tenant, user=teacher)
+    run.status = ProblemStudioBetaRun.Status.RELEASED
+    run.last_error = "private_provider_error"
+    run.release_reason = "internal_path"
+    run.save()
+    request = APIRequestFactory().get(f"/api/v1/tools/problem-studio/explanation-runs/{run.id}/")
+    request.tenant = tenant
+    force_authenticate(request, user=teacher)
+    response = ProblemStudioExplanationRunStatusView.as_view()(request, run_id=run.id)
+    assert "다시 올려" in response.data["error_message"]
+    assert "private_provider_error" not in str(response.data)
+    assert "internal_path" not in str(response.data)
+
+
 def test_explanation_run_status_is_scoped_to_requesting_teacher(explanation_tenant_user):
     tenant, owner = explanation_tenant_user
     other = get_user_model().objects.create_user(

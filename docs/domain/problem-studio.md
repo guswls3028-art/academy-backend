@@ -303,3 +303,5 @@ Failed runs retain their existing explicit resume path. Older clients and earlie
 records without a fingerprint remain compatible. Nothing is backfilled or deleted.
 The explanation workflow tests cover lost responses, changed inputs, independent
 staff accounts and the three-run boundary.
+
+PDF and rewrite status responses give recovery instructions. Internal adapter errors stay on the job record.
