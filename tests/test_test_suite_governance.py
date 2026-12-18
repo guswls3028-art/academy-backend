@@ -90,6 +90,17 @@ def test_pytest_has_one_authoritative_configuration() -> None:
     assert "[tool.pytest.ini_options]" not in PYPROJECT.read_text(encoding="utf-8")
 
 
+def test_pytest_patterns_cover_nested_test_modules(pytestconfig) -> None:
+    patterns = pytestconfig.getini("python_files")
+    missing = [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "tests").rglob("test_*.py")
+        if not any(path.relative_to(REPO_ROOT).match(pattern) for pattern in patterns)
+    ]
+
+    assert not missing, f"Test modules outside pytest discovery patterns: {sorted(missing)}"
+
+
 def test_every_app_test_directory_belongs_to_a_coverage_shard() -> None:
     app_test_roots = {
         path.relative_to(REPO_ROOT / "apps").parts[0]
