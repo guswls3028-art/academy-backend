@@ -315,3 +315,46 @@ def test_built_workbook_preserves_source_and_embeds_korean_explanations():
     from scripts.verify_problem_studio_pdf import verify_problem_studio_pdf
 
     verify_problem_studio_pdf()
+
+
+def test_failed_publication_releases_only_the_current_step_and_retry_retains_progress(
+    explanation_tenant_user, django_capture_on_commit_callbacks,
+):
+    from apps.domains.tools.problem_studio.explanation_workflow import _schedule_next
+
+    tenant, user = explanation_tenant_user
+    run = reserve_beta_run(tenant=tenant, user=user)
+    run.source_archive_key = f"tenants/{tenant.id}/tools/problem-studio/tmp/explanation-runs/{run.id}/sources.zip"
+    run.save()
+    with patch("apps.domains.ai.gateway.publish_job", side_effect=[False, True, False, True]) as publish:
+        with django_capture_on_commit_callbacks(execute=True):
+            first = start_explanation_workflow(run_id=str(run.id), tenant_id=str(tenant.id))
+        run.refresh_from_db()
+        assert run.status == ProblemStudioBetaRun.Status.RELEASED
+        assert run.last_error == "queue_publish_failed"
+        assert AIJobModel.objects.get(job_id=first).status == "FAILED"
+        with django_capture_on_commit_callbacks(execute=True):
+            resumed = resume_explanation_workflow(run_id=str(run.id), tenant=tenant, user=user)
+            assert resume_explanation_workflow(run_id=str(run.id), tenant=tenant, user=user) == resumed
+        assert resumed != first
+        with django_capture_on_commit_callbacks(execute=True):
+            _schedule_next(
+                run_id=str(run.id), tenant_id=str(tenant.id), current_job_id=resumed,
+                stage=ProblemStudioBetaRun.Stage.SOLVE, cursor=10, updates={"completed_question_count": 10},
+            )
+        run.refresh_from_db()
+        assert run.status == ProblemStudioBetaRun.Status.RELEASED
+        assert run.completed_question_count == 10
+        assert run.source_archive_key.endswith("/sources.zip")
+        with django_capture_on_commit_callbacks(execute=True):
+            final = resume_explanation_workflow(run_id=str(run.id), tenant=tenant, user=user)
+        assert publish.call_count == 4
+    dispatch_ai_result_to_domain(
+        job_id=first, status="FAILED", result_payload={}, error="late",
+        source_domain="tools_problem_studio", source_id=str(run.id),
+    )
+    run.refresh_from_db()
+    assert run.status == ProblemStudioBetaRun.Status.RESERVED
+    assert run.stage == ProblemStudioBetaRun.Stage.SOLVE
+    assert run.job_id == final
+    assert ProblemStudioBetaRun.objects.filter(tenant=tenant).count() == 1

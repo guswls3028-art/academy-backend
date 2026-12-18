@@ -320,3 +320,8 @@ When a basic-tier rewrite job ends with a recorded exception and no result, the
 owner's status view returns `FAILED` with retry guidance. It preserves real
 results and the queue's internal status. Provider exception text stays out of
 this response and the PDF batch retry logs.
+
+A queue publish failure after commit follows the same terminal callback as a
+failed worker. Only the current step releases the reservation. The teacher can
+resume from the retained source and cursor. A delayed failure for a superseded
+step cannot release the replacement reservation.
