@@ -13,7 +13,7 @@ from apps.core.models import TenantMembership
 from apps.domains.clinic.booking_cutoff import booking_cutoff_at
 from apps.domains.clinic.contracts import booking_notice_is_current
 from apps.domains.clinic.models import SessionParticipant
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 from apps.domains.messaging.default_templates import DEFAULT_TEMPLATES
 from apps.domains.messaging.models import AutoSendConfig, MessageTemplate, NotificationLog, ScheduledNotification
 from apps.domains.messaging.clinic_booking_notices import booking_notice_body

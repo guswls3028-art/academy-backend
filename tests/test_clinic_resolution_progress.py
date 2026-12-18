@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import TenantMembership
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.domains.exams.models import Exam, ExamEnrollment
 from apps.domains.progress.models import ClinicLink, ProgressPolicy, SessionProgress
 from apps.domains.progress.services.clinic_resolution_service import ClinicResolutionService

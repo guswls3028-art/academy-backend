@@ -19,7 +19,7 @@ from apps.domains.clinic.services.lifecycle import (
     change_participant_booking,
     replace_participant_clinic_plan,
 )
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 from apps.domains.enrollment.models import Enrollment
 from apps.domains.messaging.models import ScheduledNotification
 from apps.domains.progress.models import ClinicLink

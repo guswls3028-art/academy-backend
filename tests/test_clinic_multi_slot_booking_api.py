@@ -15,7 +15,7 @@ from apps.core.models import Tenant
 from apps.domains.clinic.models import Session, SessionParticipant
 from apps.domains.clinic.serializers import ClinicSessionParticipantSerializer
 from apps.domains.clinic.services import create_participant
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 from apps.domains.students.models import Student
 
 

@@ -14,11 +14,9 @@
 """
 from __future__ import annotations
 
-
 from django.contrib.auth import get_user_model
 from django.test import RequestFactory, TestCase
 
-from apps.domains.clinic.tests import ClinicTestMixin
 from apps.core.models import TenantMembership
 from apps.domains.exams.models import Exam, ExamEnrollment, ExamLecturePolicy
 from apps.domains.progress.models import (
@@ -34,7 +32,11 @@ from apps.domains.progress.services.clinic_resolution_service import (
 from apps.domains.progress.services.clinic_trigger_service import (
     ClinicTriggerService,
 )
+from apps.domains.progress.services.session_calculator import SessionProgressCalculator
 from apps.domains.progress.views import ClinicLinkViewSet
+from apps.domains.results.models import ExamAttempt, Result
+from apps.domains.results.utils.ranking import compute_exam_rankings, compute_exam_rankings_batch
+from tests.clinic_fixtures import ClinicTestMixin
 
 User = get_user_model()
 
@@ -48,11 +50,6 @@ class SharedExamTargetScopeTest(TestCase, ClinicTestMixin):
         self.lecture = self.data["lecture"]
 
     def test_non_target_exam_does_not_fail_progress_or_create_clinic(self):
-        from apps.domains.results.models import Result
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
-
         target_exam = Exam.objects.create(
             tenant=self.tenant,
             title="Target exam",
@@ -141,7 +138,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_session_not_completed_when_any_exam_failed(self):
         """세션에 시험 2개, 1개 통과/1개 불합격 → exam_passed=False"""
-        from apps.domains.results.models import Result
         exam_a = Exam.objects.create(tenant=self.tenant, title="A", pass_score=60.0, max_score=100.0)
         exam_b = Exam.objects.create(tenant=self.tenant, title="B", pass_score=60.0, max_score=100.0)
         exam_a.sessions.add(self.lec_session)
@@ -165,9 +161,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
                 "homework_start_session_order": 2,
             },
         )
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
         sp = SessionProgressCalculator.calculate(
             enrollment_id=self.enrollment.id,
             session=self.lec_session,
@@ -181,10 +174,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_session_uses_shared_exam_cutoff_for_its_lecture(self):
         """강의별 귀가 기준은 SessionProgress와 ClinicLink 판정에도 적용된다."""
-        from apps.domains.results.models import Result
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
 
         exam = Exam.objects.create(
             tenant=self.tenant,
@@ -232,7 +221,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
         수정 후: per_exam_rows는 exam_ids 전체(2건) 포함하고 B는 passed=False(no_result)
         → exam_passed=False, 세션 완료 차단.
         """
-        from apps.domains.results.models import Result
         exam_a = Exam.objects.create(tenant=self.tenant, title="A", pass_score=60.0, max_score=100.0)
         exam_b = Exam.objects.create(tenant=self.tenant, title="B", pass_score=60.0, max_score=100.0)
         exam_a.sessions.add(self.lec_session)
@@ -251,9 +239,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
                 "exam_start_session_order": 1,
                 "homework_start_session_order": 2,
             },
-        )
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
         )
         sp = SessionProgressCalculator.calculate(
             enrollment_id=self.enrollment.id,
@@ -276,10 +261,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_missing_result_does_not_create_auto_clinic_link(self):
         """미채점/미응시 시험은 세션 완료를 막지만 자동 클리닉 실패로 보지 않는다."""
-        from apps.domains.results.models import Result
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
 
         exam_a = Exam.objects.create(tenant=self.tenant, title="A", pass_score=60.0, max_score=100.0)
         exam_b = Exam.objects.create(tenant=self.tenant, title="B", pass_score=60.0, max_score=100.0)
@@ -322,10 +303,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_scored_failed_exam_still_creates_auto_clinic_link(self):
         """실제 점수가 있는 불합격 시험은 기존처럼 자동 클리닉 대상이 된다."""
-        from apps.domains.results.models import Result
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
 
         exam = Exam.objects.create(tenant=self.tenant, title="Failed", pass_score=60.0, max_score=100.0)
         exam.sessions.add(self.lec_session)
@@ -362,10 +339,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_retake_is_not_poisoned_by_old_not_submitted_attempt(self):
         """정상 재응시는 과거 비대표 미응시 이력과 무관하게 현재 점수로 판정한다."""
-        from apps.domains.results.models import ExamAttempt, Result
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
 
         exam = Exam.objects.create(
             tenant=self.tenant,
@@ -430,12 +403,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_exam_pass_resolution_does_not_recreate_failed_clinic_link(self):
         """재시험 합격으로 닫힌 시험은 파이프라인 재실행 후에도 새 미해소 링크가 생기면 안 된다."""
-        from django.apps import apps
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
-
-        Result = apps.get_model("results", "Result")
         exam = Exam.objects.create(
             tenant=self.tenant,
             title="RetakePass",
@@ -525,7 +492,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
 
     def test_completed_at_preserved_on_regression(self):
         """completed=True → 점수 수정으로 False 회귀해도 completed_at 유지"""
-        from apps.domains.results.models import Result
         exam = Exam.objects.create(tenant=self.tenant, title="E", pass_score=60.0, max_score=100.0)
         exam.sessions.add(self.lec_session)
         r = Result.objects.create(
@@ -542,9 +508,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
             },
         )
 
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
         sp = SessionProgressCalculator.calculate(
             enrollment_id=self.enrollment.id,
             session=self.lec_session,
@@ -574,9 +537,6 @@ class DriftResolutionTest(TestCase, ClinicTestMixin):
     def test_progress_policy_range_uses_regular_order_not_display_order(self):
         """보강이 display order에 끼어도 진도 정책 범위는 정규 n차시 번호를 기준으로 한다."""
         from django.apps import apps
-        from apps.domains.progress.services.session_calculator import (
-            SessionProgressCalculator,
-        )
 
         Session = apps.get_model("lectures", "Session")
         supplement = Session.objects.create(
@@ -769,7 +729,6 @@ class RemediationValidationTest(TestCase, ClinicTestMixin):
 
     def test_exam_retake_uses_custom_cutline_and_keeps_attempt_meta(self):
         """재시험은 원시험 커트라인 대신 시도별 커트라인으로 통과 판정한다."""
-        from apps.domains.results.models import ExamAttempt
 
         exam = Exam.objects.create(
             tenant=self.tenant, title="Cut", max_score=100.0, pass_score=70.0,
@@ -815,9 +774,6 @@ class StudentResultRemediatedTest(TestCase, ClinicTestMixin):
     """
 
     def setUp(self):
-        from apps.domains.exams.models import Exam, ExamEnrollment
-        from apps.domains.results.models import Result
-
         self.data = self.setup_full_tenant("remed_detail", student_count=1)
         self.tenant = self.data["tenant"]
         self.enrollment = self.data["enrollments"][0]
@@ -919,9 +875,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
     """
 
     def setUp(self):
-        from apps.domains.exams.models import Exam, ExamEnrollment
-        from apps.domains.results.models import Result, ExamAttempt
-
         self.data = self.setup_full_tenant("rank_first", student_count=2)
         self.tenant = self.data["tenant"]
         self.e_alice = self.data["enrollments"][0]
@@ -974,7 +927,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
 
     def test_ranking_uses_first_attempt_snapshot(self):
         """Alice의 Result=50점이어도 석차는 1차 90점 기준이어야 한다."""
-        from apps.domains.results.utils.ranking import compute_exam_rankings
         ranks = compute_exam_rankings(exam_id=self.exam.id, tenant=self.tenant)
         self.assertEqual(
             ranks[self.e_alice.id]["rank"], 1,
@@ -986,7 +938,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
 
     def test_ranking_batch_uses_first_attempt_snapshot(self):
         """batch 버전도 1차 점수 기준이어야 한다."""
-        from apps.domains.results.utils.ranking import compute_exam_rankings_batch
         batch = compute_exam_rankings_batch(
             exam_ids=[self.exam.id],
             tenant=self.tenant,
@@ -997,7 +948,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
 
     def test_ranking_falls_back_to_result_for_legacy(self):
         """initial_snapshot 없는 legacy attempt는 Result.total_score fallback."""
-        from apps.domains.results.utils.ranking import compute_exam_rankings
         # Alice 1차 attempt의 initial_snapshot 제거 → legacy 상태 시뮬레이션
         self.a_alice_1st.meta = {}
         self.a_alice_1st.save(update_fields=["meta"])
@@ -1008,8 +958,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
 
     def test_batch_not_submitted_requires_exact_exam_enrollment_pair(self):
         """다른 시험의 미응시 attempt가 현재 시험 석차를 제거하면 안 된다."""
-        from apps.domains.results.models import ExamAttempt
-        from apps.domains.results.utils.ranking import compute_exam_rankings_batch
 
         other_exam = Exam.objects.create(
             tenant=self.tenant,
@@ -1038,10 +986,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
 
     def test_first_attempt_not_submitted_excludes_later_retake_from_rankings(self):
         """1차 미응시는 2차 대표 Result 점수가 있어도 석차에서 제외한다."""
-        from apps.domains.results.utils.ranking import (
-            compute_exam_rankings,
-            compute_exam_rankings_batch,
-        )
 
         self.a_alice_1st.meta = {"status": "NOT_SUBMITTED"}
         self.a_alice_1st.save(update_fields=["meta"])
@@ -1059,10 +1003,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
 
     def test_rankings_filter_invalid_values_and_fallback_from_invalid_snapshot(self):
         """NaN/Infinity/negative values never enter rank output or averages."""
-        from apps.domains.results.utils.ranking import (
-            compute_exam_rankings,
-            compute_exam_rankings_batch,
-        )
 
         self.a_bob_1st.meta = {}
         self.a_bob_1st.save(update_fields=["meta"])
@@ -1104,12 +1044,6 @@ class RankingFirstAttemptTest(TestCase, ClinicTestMixin):
         self.assertNotIn(self.e_bob.id, negative)
 
     def test_single_and_batch_rankings_exclude_foreign_tenant_enrollment(self):
-        from apps.domains.results.models import Result
-        from apps.domains.results.utils.ranking import (
-            compute_exam_rankings,
-            compute_exam_rankings_batch,
-        )
-
         other = self.setup_full_tenant("rank-first-foreign", student_count=1)
         Result.objects.create(
             target_type="exam",

@@ -9,7 +9,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from apps.domains.clinic.tests import ClinicTestMixin
+from tests.clinic_fixtures import ClinicTestMixin
 from apps.core.models import TenantMembership
 from apps.domains.results.models import ExamAttempt, Result
 from apps.domains.results.views.admin_student_grades_view import (

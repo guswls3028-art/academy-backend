@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.domains.clinic.models import SessionParticipantPlanItem
-from apps.domains.clinic.tests import ClinicAPITestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin
 
 
 class ClinicParticipantOnsiteFilterAPITest(APITestCase, ClinicAPITestMixin):

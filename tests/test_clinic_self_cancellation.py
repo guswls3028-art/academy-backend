@@ -15,7 +15,7 @@ from apps.core.models import Tenant, TenantMembership
 from apps.domains.clinic.models import SessionParticipant, SessionParticipantPlanItem
 from apps.domains.clinic.services import change_participant_status
 from apps.domains.clinic.services.lifecycle import Conflict
-from apps.domains.clinic.tests import ClinicAPITestMixin, ClinicTestMixin
+from tests.clinic_fixtures import ClinicAPITestMixin, ClinicTestMixin
 from apps.domains.exams.models import Exam
 from apps.domains.messaging.alimtalk_content_builders import SOLAPI_CLINIC_CHANGE
 from apps.domains.messaging.models import (
