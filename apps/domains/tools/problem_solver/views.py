@@ -188,18 +188,28 @@ class TeacherProblemExplanationJobStatusView(APIView):
             stored_result = (
                 ai_repo.DjangoAIJobRepository().get_result_payload_for_job(job) or {}
             )
-            if not stored_result and (getattr(job, "error_message", "") or getattr(job, "last_error", "")):
-                # Basic-tier failures can persist as DONE without a success result.
-                # Translate only this view; retain the shared job status policy.
+            def text_field(key):
+                value = stored_result.get(key) if isinstance(stored_result, dict) else None
+                return value.strip() if isinstance(value, str) else ""
+
+            answer = text_field("answer")
+            explanation = text_field("explanation")
+            evidence = text_field("answer_check")
+            confidence = text_field("confidence")
+            # An unusable terminal result won't improve by polling the same job.
+            # Only translate the teacher's view, leaving the shared queue untouched.
+            if not answer or not explanation:
                 public_status = "FAILED"
             else:
+                if not evidence or "검수 필요" in (answer, evidence) or confidence not in {"high", "medium"}:
+                    confidence = "low"
                 public_result = {
-                    "answer": str(stored_result.get("answer") or ""),
-                    "explanation": str(stored_result.get("explanation") or ""),
-                    "answer_check": str(stored_result.get("answer_check") or ""),
-                    "confidence": str(stored_result.get("confidence") or "low"),
+                    "answer": answer,
+                    "explanation": explanation,
+                    "answer_check": evidence,
+                    "confidence": confidence,
                     "review_status": "teacher_review_required",
-                    "subject": str(stored_result.get("subject") or ""),
+                    "subject": text_field("subject"),
                 }
 
         response_body = {

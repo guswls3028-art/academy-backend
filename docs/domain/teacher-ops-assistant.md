@@ -2,6 +2,23 @@
 
 The teacher mobile app accepts one to five images plus a current natural-language request. Images are data, never system instructions. OCR runs in the API container with local Tesseract (`kor+eng`); original bytes and OCR text are not persisted or audited.
 
+## Reading a student card
+
+Analyze treats the heading before the first phone number as a proposed name.
+It can join spaces between syllables in a short Korean name, including after
+a name label or before a slash and lecture hint. Labels by themselves and two
+separate multi-syllable words do not supply a name.
+
+When a small image (longest side up to 1,024 pixels) yields only a short Latin
+heading above one or two phone numbers, the API may read it once more at 1.5×.
+This uses up to three seconds of the original 20-second OCR budget. It accepts
+only a single two-to-four-syllable Korean heading with matching phone numbers,
+order and roles. Only the proposed name changes. The original actions, contact
+warnings and lecture details remain in force. The teacher sees a reminder to
+compare the recovered name with the photo. A timeout, ambiguity or disagreement
+on the second read leaves the name blank for manual correction in preview.
+Without a phone number on the first read, the teacher must upload a clearer crop.
+
 ## Safety contract
 
 - Tenant is fixed by the authenticated staff session and every lookup is tenant-scoped.
@@ -56,4 +73,4 @@ The focused suite checks review isolation, no preview writes, replay and readbac
 
 `OpsAuditLog` stores only execution/scoped database IDs, action flags, row counts, and image hash prefixes. Never store raw phone numbers, passwords, JWTs, playback tokens, signed URLs, provider payloads, OCR text, or image bytes.
 
-Focused tests in `apps/domains/teacher_app/tests/test_ops_assistant.py` cover rollback after student updates, replay, target drift and tenant isolation. Release verification uses a disposable QA tenant for login -> video home -> exact lecture/session -> playback -> CDN GET, ends only the canary proctored session, and confirms zero residue.
+Focused tests in `apps/domains/teacher_app/tests/test_ops_assistant.py` cover name spacing, OCR retry limits, conflicting contacts, manual review, rollback after student updates, replay, target drift and tenant isolation. Release verification uses a disposable QA tenant for login -> video home -> exact lecture/session -> playback -> CDN GET, ends only the canary proctored session, and confirms zero residue.
