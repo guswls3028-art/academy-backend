@@ -20,7 +20,7 @@ from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.teacher_app.models import TeacherOpsExecution
 from apps.support.teacher_app.ops_assistant_dependencies import NotificationLog, ScheduledNotification
 
-from .extraction import inherit_previous_intent, ocr_teacher_ops_image, parse_teacher_ops_text
+from .extraction import extract_teacher_ops_image, inherit_previous_intent
 from .serializers import TeacherOpsAnalyzeSerializer, TeacherOpsConfirmSerializer
 from .service import (
     build_preview_row,
@@ -78,8 +78,8 @@ class TeacherOpsAnalyzeView(APIView):
                     previous_row = previous_payload["rows"][-1]
             source_rows = []
             for image_bytes in image_payloads:
-                extracted = parse_teacher_ops_text(
-                    ocr_text=ocr_teacher_ops_image(image_bytes),
+                extracted = extract_teacher_ops_image(
+                    image_bytes=image_bytes,
                     message=serializer.validated_data["message"],
                 )
                 extracted = inherit_previous_intent(

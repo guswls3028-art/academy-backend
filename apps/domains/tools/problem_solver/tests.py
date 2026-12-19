@@ -255,6 +255,37 @@ class TeacherProblemExplanationViewTests(TestCase):
                 self.assertEqual(denied.status_code, 404)
                 self.assertNotIn("synthetic", str(denied.data))
 
+    def test_terminal_result_requires_usable_text_and_grounded_confidence(self):
+        job = ai_repo.job_create(
+            job_id="solver-quality", job_type="teacher_problem_explanation",
+            status="DONE", tier="basic", tenant_id=str(self.tenant.id),
+            source_domain="tools_problem_solver",
+            payload={"tenant_id": str(self.tenant.id), "request_user_id": str(self.user.id)},
+        )
+        valid = {"answer": "0", "explanation": "x를 정리하면 0이다.", "confidence": "high"}
+        for stored, confidence in (
+            ({}, None), ({"answer": "0"}, None), ({**valid, "answer": "  "}, None),
+            ({**valid, "explanation": {"debug": "internal"}}, None),
+            (valid, "low"),
+            ({**valid, "answer": "검수 필요", "answer_check": "조건 누락"}, "low"),
+            ({**valid, "answer_check": "0을 대입해 양변이 같다."}, "high"),
+        ):
+            with self.subTest(stored=stored), patch(
+                "apps.domains.tools.problem_solver.views.ai_repo."
+                "DjangoAIJobRepository.get_result_payload_for_job", return_value=stored,
+            ):
+                request = self.factory.get(f"/api/v1/tools/problem-solver/jobs/{job.job_id}/")
+                response = TeacherProblemExplanationJobStatusView.as_view()(
+                    self._authenticate(request), job_id=job.job_id,
+                )
+                self.assertEqual(response.data["status"], "DONE" if confidence else "FAILED")
+                if confidence:
+                    self.assertEqual(response.data["result"]["confidence"], confidence)
+                    self.assertEqual(response.data["result"]["answer"], stored["answer"])
+                else:
+                    self.assertIsNone(response.data["result"])
+                    self.assertNotIn("internal", str(response.data))
+
     def test_failed_status_does_not_expose_provider_error(self):
         job = SimpleNamespace(
             job_id="solver-failed-job",

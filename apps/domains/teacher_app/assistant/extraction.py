@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import io
 import re
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from rest_framework.exceptions import ValidationError
@@ -12,7 +13,23 @@ from rest_framework.exceptions import ValidationError
 _PHONE_RE = re.compile(r"(?<!\d)(01[016789])[-.\s]?(\d{3,4})[-.\s]?(\d{4})(?!\d)")
 _SESSION_RE = re.compile(r"(?<!\d)(\d{1,3})\s*(?:회차|차시)")
 _KOREAN_NAME_RE = re.compile(r"[가-힣]{2,10}")
+_NAME_LABEL_RE = re.compile(r"^(?:학생\s*(?:이름|성명|명)|이름|성명|학생)(?:\s*[:：]\s*|\s+|$)")
+_MISSING_NAME = "학생 이름을 확실히 읽지 못했습니다."
 _NON_NAME_WORDS = {
+    "이름",
+    "성명",
+    "학생",
+    "학생명",
+    "학생등록",
+    "등록",
+    "신규",
+    "입반",
+    "수강",
+    "영상",
+    "학부모",
+    "보호자",
+    "연락처",
+    "전화번호",
     "그룹채팅",
     "메시지",
     "입력",
@@ -73,20 +90,36 @@ def _clean_line(value: str) -> str:
     return " ".join(str(value or "").replace("\u200b", " ").split()).strip()
 
 
+def _heading_name(line: str) -> str:
+    value = _NAME_LABEL_RE.sub("", _clean_line(line))
+    parts = value.split()
+    if re.fullmatch(r"[가-힣 ]+", value):
+        # Tesseract may insert spaces between syllables, even in a clean name.
+        # Only join a short standalone value. Never concatenate two whole words.
+        name = "".join(parts)
+        if len(parts) > 1 and (len(name) > 4 or sum(len(part) > 1 for part in parts) > 1):
+            return ""
+        if any(part in _NON_NAME_WORDS for part in parts) or name in _NON_NAME_WORDS or name.endswith("요일"):
+            return ""
+        return name if _KOREAN_NAME_RE.fullmatch(name) else ""
+    for candidate in reversed(_KOREAN_NAME_RE.findall(value)):
+        if candidate not in _NON_NAME_WORDS and not candidate.endswith("요일"):
+            return candidate
+    return ""
+
+
 def _name_and_hint(lines: list[str], first_phone_line: int) -> tuple[str, str]:
     candidate_lines = lines[:first_phone_line]
     for line in reversed(candidate_lines):
         if "/" not in line:
             continue
         left, right = line.split("/", maxsplit=1)
-        names = _KOREAN_NAME_RE.findall(left)
-        if names:
-            return names[-1], _clean_line(right).strip(" ,.:;()[]")[:100]
+        if name := _heading_name(left):
+            return name, _clean_line(right).strip(" ,.:;()[]")[:100]
 
     for line in reversed(candidate_lines[-4:]):
-        for candidate in reversed(_KOREAN_NAME_RE.findall(line)):
-            if candidate not in _NON_NAME_WORDS and not candidate.endswith("요일"):
-                return candidate, ""
+        if "/" not in line and (name := _heading_name(line)):
+            return name, ""
     return "", ""
 
 
@@ -158,7 +191,7 @@ def parse_teacher_ops_text(*, ocr_text: str, message: str) -> ExtractedTeacherOp
     school, school_type, grade = _school_fields(lecture_hint)
 
     if not name:
-        warnings.append("학생 이름을 확실히 읽지 못했습니다.")
+        warnings.append(_MISSING_NAME)
     if not student_phone:
         warnings.append("학생 전화번호를 읽지 못했습니다. 신규 등록이면 로그인 아이디를 자동 발급합니다.")
     if not parent_phone:
@@ -211,7 +244,7 @@ def inherit_previous_intent(
     )
 
 
-def ocr_teacher_ops_image(image_bytes: bytes) -> str:
+def _prepare_image(image_bytes: bytes) -> Image.Image:
     if not image_bytes:
         raise ValidationError({"image": "사진이 비어 있습니다."})
     try:
@@ -226,21 +259,64 @@ def ocr_teacher_ops_image(image_bytes: bytes) -> str:
             image = ImageOps.exif_transpose(source).convert("RGB")
             if max(image.size) > 3000:
                 image.thumbnail((3000, 3000), Image.Resampling.LANCZOS)
-            grayscale = ImageOps.autocontrast(ImageOps.grayscale(image))
+            return ImageOps.autocontrast(ImageOps.grayscale(image))
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ValidationError({"image": "손상되었거나 지원하지 않는 사진입니다."}) from exc
 
-    try:
-        import pytesseract
 
+def _read_image_text(grayscale: Image.Image, *, timeout: float) -> str:
+    import pytesseract
+
+    try:
         return str(
             pytesseract.image_to_string(
                 grayscale,
                 lang="kor+eng",
                 config="--psm 6",
-                timeout=20,
+                timeout=timeout,
             )
             or ""
         ).strip()
     except (pytesseract.TesseractError, RuntimeError) as exc:
         raise ValidationError({"image": "사진을 읽지 못했습니다. 잠시 후 다시 시도해 주세요."}) from exc
+
+
+def _card_heading(text: str) -> str:
+    lines = [_clean_line(line) for line in text.splitlines() if line.strip()]
+    if len(lines) < 2 or not _PHONE_RE.search(lines[1]):
+        return ""
+    return _NAME_LABEL_RE.sub("", lines[0])
+
+
+def extract_teacher_ops_image(*, image_bytes: bytes, message: str) -> ExtractedTeacherOpsRow:
+    grayscale = _prepare_image(image_bytes)
+    deadline = time.monotonic() + 20
+    text = _read_image_text(grayscale, timeout=20)
+    row = parse_teacher_ops_text(ocr_text=text, message=message)
+    if row.name or max(grayscale.size) > 1024:
+        return row
+
+    # A small tilted heading may be recognized as Latin text. Keep the original
+    # contacts and actions even if a second reading looks more complete.
+    phones = _PHONE_RE.findall(text)
+    if len(phones) > 2 or not re.fullmatch(r"[A-Za-z]{1,10}", _card_heading(text)):
+        return row
+    remaining = min(3.0, deadline - time.monotonic())
+    if remaining < 0.5:
+        return row
+    larger = grayscale.resize(tuple(d * 3 // 2 for d in grayscale.size), Image.Resampling.LANCZOS)
+    try:
+        retry = _read_image_text(larger, timeout=remaining)
+        if _PHONE_RE.findall(retry) != phones:
+            return row
+        if not re.fullmatch(r"[가-힣](?: ?[가-힣]){1,3}", _card_heading(retry)):
+            return row
+        candidate = parse_teacher_ops_text(ocr_text=retry, message=message)
+    except ValidationError:
+        return row
+    if (row.parent_phone, row.student_phone) != (candidate.parent_phone, candidate.student_phone):
+        return row
+    if not candidate.name:
+        return row
+    warnings = tuple(warning for warning in row.warnings if warning != _MISSING_NAME)
+    return replace(row, name=candidate.name, warnings=(*warnings, "확대해서 읽은 학생 이름을 원본과 대조해 주세요."))

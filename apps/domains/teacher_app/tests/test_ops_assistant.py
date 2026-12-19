@@ -15,7 +15,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import OpsAuditLog, Tenant, TenantMembership
-from apps.domains.teacher_app.assistant.extraction import parse_teacher_ops_text
+from apps.domains.teacher_app.assistant.extraction import extract_teacher_ops_image, parse_teacher_ops_text
 from apps.domains.teacher_app.assistant.service import (
     _lock_proposal_accounts,
     execute_proposal,
@@ -63,7 +63,81 @@ def _image_upload(name: str = "student.png") -> SimpleUploadedFile:
     return SimpleUploadedFile(name, output.getvalue(), content_type="image/png")
 
 
-class TeacherOpsExtractionTests(TestCase):
+class TeacherOpsExtractionTests(unittest.TestCase):
+    def test_ocr_spacing_is_repaired_only_in_the_name(self):
+        for heading in ("가온 별", "가 온 별", "이름 가 온별", "학생 이름: 가온\u200b별"):
+            with self.subTest(heading=heading):
+                row = parse_teacher_ops_text(
+                    ocr_text=f"{heading}/해솔고 1\n010-1111-2222(모)\n010-3333-4444(학생)",
+                    message="학생 등록",
+                )
+                self.assertEqual((row.name, row.lecture_hint), ("가온별", "해솔고 1"))
+                self.assertEqual((row.parent_phone, row.student_phone), ("01011112222", "01033334444"))
+
+    def test_labels_and_ambiguous_words_do_not_become_names(self):
+        for heading in ("학생 이름", "이름: ABC", "학부모", "학생 등록", "월 요일", "가온 나래", "이름/해솔고1"):
+            with self.subTest(heading=heading):
+                row = parse_teacher_ops_text(ocr_text=f"{heading}\n010-1111-2222(모)", message="학생 등록")
+                self.assertEqual(row.name, "")
+
+    def test_small_image_retry_recovers_only_the_missing_name(self):
+        first = "se\n010-1111-2222(&)\n010-3333-4444(학생)"
+        second = "한소율\n010-1111-2222(모)\n010-3333-4444(학생)\n수강 영상 신청 3회차"
+        with patch("pytesseract.image_to_string", side_effect=[first, second]) as read:
+            row = extract_teacher_ops_image(image_bytes=_image_upload().read(), message="학생 등록")
+        self.assertEqual(row.name, "한소율")
+        self.assertEqual((row.parent_phone, row.student_phone), ("01011112222", "01033334444"))
+        self.assertFalse(row.enroll_lecture)
+        self.assertFalse(row.open_video)
+        self.assertIsNone(row.session_order)
+        self.assertTrue(any("확대" in text for text in row.warnings))
+        self.assertTrue(any("전화번호 역할" in text for text in row.warnings))
+        self.assertEqual([call.args[0].size for call in read.call_args_list], [(500, 500), (750, 750)])
+        self.assertLessEqual(read.call_args.kwargs["timeout"], 3)
+
+    def test_retry_must_agree_on_contacts_and_have_a_clear_heading(self):
+        first = "se\n010-1111-2222(모)\n010-3333-4444(학생)"
+        for second in (
+            "한소율\n010-1111-2222(학생)\n010-3333-4444(모)",
+            "한소율\n010-1111-5555(모)\n010-3333-4444(학생)",
+            "한소율\n010-1111-2222(모)\n010-3333-4444(학생)\n010-5555-6666",
+            "한소율\n박시우\n010-1111-2222(모)\n010-3333-4444(학생)",
+            "한소율",
+            RuntimeError("OCR timeout"),
+        ):
+            with self.subTest(second=second), patch("pytesseract.image_to_string", side_effect=[first, second]):
+                row = extract_teacher_ops_image(image_bytes=_image_upload().read(), message="학생 등록")
+                self.assertEqual(row.name, "")
+                self.assertEqual((row.parent_phone, row.student_phone), ("01011112222", "01033334444"))
+                self.assertTrue(any("이름" in warning for warning in row.warnings))
+
+    def test_success_and_primary_errors_do_not_trigger_another_read(self):
+        with patch("pytesseract.image_to_string", return_value="가온 별\n010-1111-2222(모)") as read:
+            row = extract_teacher_ops_image(image_bytes=_image_upload().read(), message="학생 등록")
+            self.assertEqual(row.name, "가온별")
+            read.assert_called_once()
+        for failed in ("가온별", RuntimeError("OCR timeout")):
+            with patch("pytesseract.image_to_string", side_effect=[failed]) as read:
+                with self.assertRaises(ValidationError):
+                    extract_teacher_ops_image(image_bytes=_image_upload().read(), message="학생 등록")
+                read.assert_called_once()
+
+    def test_large_images_and_exhausted_ocr_budget_do_not_retry(self):
+        first = "se\n010-1111-2222(모)"
+        large = io.BytesIO()
+        Image.new("RGB", (1600, 800), "white").save(large, format="PNG")
+        with patch("pytesseract.image_to_string", return_value=first) as read:
+            row = extract_teacher_ops_image(image_bytes=large.getvalue(), message="학생 등록")
+            self.assertEqual(row.name, "")
+            read.assert_called_once()
+        with (
+            patch("apps.domains.teacher_app.assistant.extraction.time.monotonic", side_effect=[0.0, 19.9]),
+            patch("pytesseract.image_to_string", return_value=first) as read,
+        ):
+            row = extract_teacher_ops_image(image_bytes=_image_upload().read(), message="학생 등록")
+            self.assertEqual(row.name, "")
+            read.assert_called_once()
+
     def test_student_card_extracts_identity_and_actions(self):
         row = parse_teacher_ops_text(
             ocr_text=SYNTHETIC_OCR,
@@ -126,7 +200,7 @@ class TeacherOpsAssistantApiTests(TestCase):
         request.tenant = self.tenant
         force_authenticate(request, user=self.teacher)
         with patch(
-            "apps.domains.teacher_app.assistant.views.ocr_teacher_ops_image",
+            "apps.domains.teacher_app.assistant.extraction._read_image_text",
             return_value=ocr,
         ):
             return TeacherOpsAnalyzeView.as_view()(request)
@@ -165,6 +239,14 @@ class TeacherOpsAssistantApiTests(TestCase):
         request.tenant = tenant or self.tenant
         force_authenticate(request, user=teacher or self.teacher)
         return TeacherOpsConfirmView.as_view()(request)
+
+    def test_unreadable_name_blocks_confirmation_until_review(self):
+        response = self._analyze(ocr=SYNTHETIC_OCR.replace("가온별", "이름"))
+        self.assertEqual(response.status_code, 200)
+        row = response.data["rows"][0]
+        self.assertEqual(row["name"], "")
+        self.assertFalse(row["can_confirm"])
+        self.assertIn("student_name_missing", [issue["code"] for issue in row["issues"] if issue["blocking"]])
 
     def test_corrected_preview_does_not_claim_proposal_or_change_actions(self):
         proposal = self._analyze(image_count=2).data
