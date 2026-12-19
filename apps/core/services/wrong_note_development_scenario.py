@@ -51,13 +51,21 @@ def synthetic_paper(count):
     choices = "①②③④⑤"
     for first in range(1, count + 1, 5):
         line(46, 56, "검증용 평가 · 수리 영역", 15)
+        # Write the first page across rows so each pair of stems shares one
+        # PDF text block. The remaining pages keep the ordinary column order.
+        lines = []
         for slot, n in enumerate(range(first, min(first + 5, count + 1))):
             column, row = (0, slot) if slot < 3 else (1, slot - 3)
             x, y = 48 + column * 255, 110 + row * 220
-            line(x, y, f"{n}. 다음 중 {n} + 1 의 값은 무엇입니까?", 9)
+            lines.append((x, y, f"{n}. 다음 중 {n} + 1 의 값은 무엇입니까?", 9))
             pdf.roundRect(x, 842 - y - 66, 185, 38, 4, stroke=1)
-            line(x + 8, y + 51, f"{n} + 1 = □")
-            line(x, y + 101, "   ".join(f"{choice} {n + 1 + ((i - (n - 1)) % 5)}" for i, choice in enumerate(choices)), 9)
+            lines.append((x + 8, y + 51, f"{n} + 1 = □", 11))
+            options = "   ".join(f"{choice} {n + 1 + ((i - (n - 1)) % 5)}" for i, choice in enumerate(choices))
+            lines.append((x, y + 101, options, 9))
+        if first == 1:
+            lines.sort(key=lambda item: item[1])
+        for args in lines:
+            line(*args)
         pdf.showPage()
     for first in range(1, count + 1, 8):
         line(45, 52, "빠른 정답" if first == 1 else "선생님 풀이", 16)
@@ -145,6 +153,16 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
             and review["paired_source_status"] == "complete" and review["answer_source_requested"]
             and all(row["problem_image_url"] and row["answer"] == expected_answer(row["number"]) for row in items),
             "Synthetic PDF question or paired answer extraction differs")
+    # The first page is laid out in PDF points and rendered at 200 dpi.
+    # Check the persisted crop against the stem, diagram and final choices.
+    boxes = dict(exam.question_proposals.filter(page_index=0).values_list("number", "region_meta"))
+    for n in range(1, min(5, count) + 1):
+        box = boxes[n]
+        x, y, w, h = (box[key] * 72 / 200 for key in ("x", "y", "w", "h"))
+        stem_x = 48 if n <= 3 else 303
+        stem_y = 110 + ((n - 1) % 3) * 220
+        require(x <= stem_x and x + w >= stem_x + 185 and y < stem_y and y + h > stem_y + 101
+                and (x + w < 303 if n <= 3 else x > 233), "Question crop crosses columns or clips content")
     if attach_answers:
         require(all(row["answer_source_image_url"] for row in items), "Attached answer page missing")
     progress = api(http, "GET", f"jobs/{uploaded['job_id']}/").get("progress") or {}

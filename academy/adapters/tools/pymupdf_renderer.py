@@ -161,6 +161,26 @@ class PdfDocument:
                     result.append(_display_text_block(text, block[:4], rotation))
         return result
 
+    def extract_text_line_groups(self, page_index: int) -> list[list[TextBlock]]:
+        """Return rendered coordinates for individual lines, grouped like text blocks."""
+        import fitz
+
+        page = self._doc[page_index]
+        rotation = page.rotation_matrix if page.rotation else None
+        # Preserve the block extractor's text flags and never decode embedded images.
+        groups = []
+        for block in page.get_text("dict", flags=fitz.TEXTFLAGS_BLOCKS)["blocks"]:
+            if block["type"] != 0:
+                continue
+            lines = []
+            for line in block["lines"]:
+                text = "".join(span["text"] for span in line["spans"]).strip()
+                if text:
+                    lines.append(_display_text_block(text, line["bbox"], rotation))
+            if lines:
+                groups.append(lines)
+        return groups
+
     def raster_image_boxes(self, page_index: int) -> list[tuple[float, float, float, float]]:
         """Return embedded image geometry in render coordinates without decoding pixels."""
         import fitz
