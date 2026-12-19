@@ -46,6 +46,68 @@ _SPARSE_TEXT_NON_QUESTION_RE = re.compile(
 )
 
 
+_COLUMN_STEM = re.compile(r"^(\d{1,3})[.)]\s*(?=[가-힣A-Za-z]).{5,}")
+_COLUMN_PROMPT = re.compile(r"\?|시오|다음|그림|옳은|구하|고르|설명|^\d+[.)]\s*(?:find|choose|solve|calculate)\b", re.I)
+
+
+def _separate_paired_pdf_columns(doc, page_index, blocks, page_width):
+    """Recover same-row question pairs that the PDF grouped across the gutter."""
+    mid = page_width / 2
+    if not any(
+        b.x0 < page_width * 0.2 and b.x1 > mid
+        and "\n" in b.text
+        and sum(bool(_COLUMN_STEM.match(s.strip())) for s in b.text.splitlines()) >= 2
+        for b in blocks
+    ):
+        return blocks
+
+    from academy.domain.tools.question_splitter import _extract_shared_question_range
+
+    if any(_extract_shared_question_range(b.text) for b in blocks):
+        return blocks
+    try:
+        groups = doc.extract_text_line_groups(page_index)
+    except Exception:
+        logger.warning("PDF_COLUMN_LINES_UNAVAILABLE | page=%d", page_index)
+        return blocks
+    if len(groups) != len(blocks):
+        return blocks
+
+    result = []
+    paired_numbers = set()
+    for block, lines in zip(blocks, groups):
+        # Require two disjoint lines sharing a baseline. A paragraph wrapping
+        # onto the next line must never acquire a second column.
+        if len(lines) != 2:
+            result.append(block)
+            continue
+        left, right = sorted(lines, key=lambda line: line.x0)
+        overlap = min(left.y1, right.y1) - max(left.y0, right.y0)
+        if not (
+            left.x1 <= mid <= right.x0
+            and right.x0 - left.x1 >= page_width * 0.015
+            and overlap >= 0.5 * min(left.y1 - left.y0, right.y1 - right.y0)
+        ):
+            result.append(block)
+            continue
+        a, b = _COLUMN_STEM.match(left.text), _COLUMN_STEM.match(right.text)
+        if a and b and left.x0 < page_width * 0.2 and right.x0 < page_width * 0.7:
+            numbers = (int(a[1]), int(b[1]))
+            if not 0 < numbers[0] < numbers[1] or paired_numbers.intersection(numbers):
+                return blocks
+            if not (_COLUMN_PROMPT.search(left.text) and _COLUMN_PROMPT.search(right.text)):
+                return blocks
+            paired_numbers.update(numbers)
+        result.extend((left, right))
+
+    if not paired_numbers:
+        return blocks
+    # Don't promote side-by-side numbered steps inside a full-width question.
+    if any(b.x0 < mid < b.x1 and _COLUMN_STEM.match(b.text) for b in result):
+        return blocks
+    return result
+
+
 def _looks_like_sparse_problem_text_overlay(
     raw_blocks: List[object],
     *,
@@ -519,6 +581,55 @@ def _region_bbox_meta(
         ),
         "semantic_flags": list(getattr(region, "semantic_flags", ()) or ()),
     }
+
+
+def _extend_clipped_column_edges(image_path, regions, *, page_width, page_height):
+    """Follow clipped diagrams to the first white gap inside their own column."""
+    if not _regions_already_span_columns(regions, page_width=page_width):
+        return
+    narrow = [
+        region for region in regions
+        if not region.context_bbox and "shared_group" not in region.semantic_flags
+        and region.bbox[2] - region.bbox[0] < page_width * 0.44
+        and (region.bbox[2] <= page_width * 0.51 or region.bbox[0] >= page_width * 0.49)
+    ]
+    if not narrow:
+        return
+    try:
+        gray = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+    except cv2.error:
+        logger.warning("PDF_COLUMN_IMAGE_UNAVAILABLE")
+        return
+    if gray is None:
+        return
+    height, width = gray.shape
+    sx, sy = width / page_width, height / page_height
+    guard = max(2, round(width * 0.01))
+    for region in narrow:
+        x0, y0, x1, y1 = region.bbox
+        center = width // 2
+        start, end = (0, center) if x0 + x1 < page_width else (center, width)
+        start += guard
+        end -= guard
+        rows = gray[max(0, int(y0 * sy)):int(y1 * sy), start:end]
+        if not rows.size:
+            continue
+        # Don't pull in detached labels, page borders or the opposite column.
+        ink = (rows < 220).any(axis=0)
+        left, right = round(x0 * sx) - start, round(x1 * sx) - start
+        if 0 < left < len(ink) and ink[left - 1] and ink[left]:
+            blanks = np.flatnonzero(~ink[:left])
+            edge = int(blanks[-1]) if blanks.size else 0
+            nearby = np.flatnonzero(ink[max(0, edge - guard):edge][::-1])
+            padding = int(nearby[0]) if nearby.size else guard
+            x0 = (start + max(0, edge - padding)) / sx
+        if 0 < right < len(ink) and ink[right - 1] and ink[right]:
+            blanks = np.flatnonzero(~ink[right:])
+            edge = right + int(blanks[0]) if blanks.size else len(ink)
+            nearby = np.flatnonzero(ink[edge:edge + guard])
+            padding = int(nearby[0]) if nearby.size else guard
+            x1 = (start + min(len(ink), edge + padding)) / sx
+        region.set_display_bbox((x0, y0, x1, y1))
 
 
 def _expand_single_text_regions_to_visual_content(
@@ -1354,6 +1465,7 @@ def _pdf_to_images(
             sparse_problem_anchors: List[Dict[str, float | int]] = []
             if has_text:
                 try:
+                    raw_blocks = _separate_paired_pdf_columns(doc, i, raw_blocks, physical_width)
                     tbs = [
                         SplitterTextBlock(text=b.text, x0=b.x0, y0=b.y0, x1=b.x1, y1=b.y1)
                         for b in raw_blocks
@@ -1542,6 +1654,11 @@ def _pdf_to_images(
                         regions,
                         page_width=p["page_width"],
                         page_height=p["page_height"],
+                    )
+                elif not workbook_doc and (p.get("paper_type_debug") or {}).get("is_dual_text"):
+                    _extend_clipped_column_edges(
+                        p["image_path"], regions,
+                        page_width=p["page_width"], page_height=p["page_height"],
                     )
                 if workbook_doc:
                     _expand_workbook_regions_to_trailing_visual_content(
