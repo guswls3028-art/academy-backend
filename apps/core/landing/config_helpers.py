@@ -9,13 +9,14 @@
 헬퍼:
 - default_draft_config(tenant): 새 랜딩 기본 config
 - backfill_missing_sections(draft): 기존 학원 draft에 신규 섹션 자동 추가
-- resolve_image_urls(config): R2 key → presigned URL
+- resolve_image_urls(config, *, tenant_id): R2 key → presigned URL
 - validate_config(data): draft 유효성 검증 (색상 / sections / cta_link / 개인 번호 가드)
 """
 from __future__ import annotations
 
-import copy
 import re
+
+from .images import resolve_image_urls as resolve_image_urls
 
 
 # ─────────────────────────────────────────────────
@@ -171,33 +172,6 @@ def backfill_missing_sections(draft: dict) -> dict:
     if len(sections) != len(draft.get("sections") or []):
         draft = {**draft, "sections": sections}
     return draft
-
-
-def resolve_image_urls(config: dict) -> dict:
-    """R2 key → presigned URL 변환."""
-    from apps.infrastructure.storage import r2 as r2_storage
-
-    result = copy.deepcopy(config)
-    for field in ("hero_image_url", "logo_url"):
-        val = result.get(field, "")
-        if val and val.startswith("landing/"):
-            result[field] = r2_storage.generate_presigned_get_url_admin(
-                key=val, expires_in=86400 * 7
-            )
-    hero_images = result.get("hero_images") or []
-    if isinstance(hero_images, list):
-        resolved = []
-        for v in hero_images:
-            if isinstance(v, str) and v.startswith("landing/"):
-                resolved.append(
-                    r2_storage.generate_presigned_get_url_admin(
-                        key=v, expires_in=86400 * 7
-                    )
-                )
-            elif isinstance(v, str):
-                resolved.append(v)
-        result["hero_images"] = resolved
-    return result
 
 
 _PERSONAL_MOBILE_RE = re.compile(r"01[016789][- ]?\d{3,4}[- ]?\d{4}")
