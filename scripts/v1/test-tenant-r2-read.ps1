@@ -75,6 +75,7 @@ $state.fail = 'runtime'
 $applied = "APPLIED: tenant=school id=2 primary=$domain owner=not requested"
 Assert-Fails { Complete-TenantReadAccess provision_tenant $applied } '*Inactive tenant*'
 Assert-Check (!$state.locked) 'Lock retained on runtime failure'
+$state.fail = ''
 $state.status = 'pending'
 Assert-Fails { Complete-TenantReadAccess provision_tenant $applied } '*active Academy Pages*'
 $state.status = 'active'
