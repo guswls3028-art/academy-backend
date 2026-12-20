@@ -26,7 +26,12 @@ class OnlineRequestMigrationPGTests(TransactionTestCase):
         MigrationExecutor(connection).migrate([target])
 
     def setUp(self):
-        self.migrate(self.column)
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        targets = executor.loader.graph.leaf_nodes()
+        # Rolling back the submissions index also un-applies migrations in dependent apps.
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(targets))
+        executor.migrate([self.column])
         tenant, enrollment, exam = fixtures.TestP0ConcurrencyPG._setup_data(self)
         self.fields = dict(
             tenant=tenant, user=enrollment.student.user, enrollment=enrollment,
@@ -34,10 +39,6 @@ class OnlineRequestMigrationPGTests(TransactionTestCase):
             payload={"answers": [{"exam_question_id": 1, "answer": "preserve"}]},
         )
         self.original = fixtures.Submission.objects.create(**self.fields)
-
-    def tearDown(self):
-        self.migrate(self.index)
-        super().tearDown()
 
     def index_state(self):
         with connection.cursor() as cursor:

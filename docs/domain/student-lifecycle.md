@@ -36,7 +36,7 @@ HTTP와 운영 명령은 생명주기 서비스를 호출하는 compatibility fa
 
 | 축 | 저장값 | 의미 |
 |---|---|---|
-| 학생 삭제 | `Student.deleted_at` | 30일 복구 가능한 학생 계정·업무 접근 정지 |
+| 학생 삭제 | `Student.deleted_at` | 학생 계정·업무 접근 정지와 복구 가능 상태. 기본 30일 보관, 정성원영어는 자동 만료 제외 |
 | 계정 접근 | `User.is_active` + 현재 tenant의 `TenantMembership.is_active` | 현재 tenant 로그인 가능 여부 |
 | 관리 대상 | `Student.is_managed` | 교직원 목록/업무 분류이며 로그인·수강 권한을 바꾸지 않음 |
 | 강의 수강 | `Enrollment.status` | 강의별 `ACTIVE`/`PENDING`/`INACTIVE` 권한 |
@@ -168,6 +168,7 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
     학원 중 하나라도 대상 수강의 학원과 다르면 전체 삭제를 중단한다.
     일반 수강 삭제는 ORM으로 검사 행을 함께 정리하며, 작성자 계정 삭제는
     검사 기록을 유지하고 작성자 참조만 비운다.
+  - 주간지 OMR은 대상 수강의 코멘트 이력과 모든 응시 시도를 사진·수강보다 먼저 삭제한다. 학원·강의·과제와 사진 제출의 수강·학생 소유권을 확인한다. 남겨야 할 응시 시도가 같은 사진을 참조하거나 소유권이 어긋나면 영구삭제 전체를 되돌리고 파일 정리도 보류한다. 소유권을 복구한 뒤 같은 학생으로 재시도한다. 반의 Day·정답표·문항 유형, 다른 수강생의 답안·사진·채점 기록은 보존한다. 대상 사진의 실제 파일은 기존 커밋 후 정리 절차를 따른다.
 - lecture section assignment
 - fees: `StudentFee`, `StudentInvoice`, `InvoiceItem`, `FeePayment`
 - submissions/results/homework/progress/video/clinic/community의 학생 참조
@@ -233,7 +234,7 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
 
 ## 5. Retention 운영
 
-- soft-deleted 학생은 30일 보관 후 purge 대상이다.
+- 삭제한 학생은 기본 30일 보관 후 자동 영구 삭제 대상이다. 정성원영어(학원 ID 12와 코드 `jeongseongwon-lab` 동시 일치)의 퇴원생은 `purge_deleted_students`에서 기간과 무관하게 제외한다. 이미 퇴원 처리되어 남은 기록에도 적용한다. 접근 정지·복구 규칙과 교직원의 명시적 영구 삭제 권한·대상 검증은 그대로 유지한다. 이미 영구 삭제된 기록을 복원하지 않는다. `test_bulk_permanent_delete_tenant_isolation.py`가 장기 보관, 타 학원 기본 정리와 명시적 삭제를 검사한다.
 - 운영 스케줄은 EventBridge `academy-v1-purge-soft-deleted`: 매일 03:15 KST.
 - 실행 명령은 API 컨테이너에서 `python manage.py purge_deleted_students`.
 - cleanup intent만 재시도할 때는
@@ -342,3 +343,10 @@ Parent를 잠글 수 있다. 학생 생성 API는 PostgreSQL 교착 오류(`40P0
 이는 구 프로세스의 잠금 순서를 바꾸거나 모든 혼합 세대 요청이 오류 없이 끝난다는
 보장이 아니다. 교체 완료와 구 프로세스 종료를 확인하고, 실제 PostgreSQL에서
 실패 거래의 부분 쓰기 없음, 재시도 성공과 저장·재조회, 기존 학부모 계정 보존을 검증한다.
+
+### 정성원영어 대화의 학생 영구 삭제
+
+학생 계정 정리에서 제거 대상으로 판정한 해당 학원의 학생 멤버십에 대해 개인방·본인
+발신과 읽음 기록을 먼저 삭제한다. 다른 반 참여자의 발신 및 다른 학원 멤버십에 속한
+발신은 남는다. 방과 참여자의 학원이 서로 다른 참조가 발견되면 삭제 트랜잭션 전체를
+되돌린다. [대화 권한·회귀 검사](community.md#정성원영어-대화)

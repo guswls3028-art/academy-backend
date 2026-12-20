@@ -14,6 +14,7 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from academy.adapters.db.django import repositories_students as student_repo
+from apps.core.services.jsw_academy import TENANT_ID, TENANT_CODE
 from apps.domains.students.services import permanently_delete_students
 from apps.support.students.lifecycle_dependencies import (
     process_pending_submission_storage_cleanup,
@@ -21,7 +22,7 @@ from apps.support.students.lifecycle_dependencies import (
 
 
 class Command(BaseCommand):
-    help = "30일 초과된 삭제된 학생을 영구 삭제합니다."
+    help = "30일 초과된 삭제 학생을 영구 삭제합니다. 정성원영어 퇴원 기록은 자동 삭제에서 제외합니다."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -40,7 +41,9 @@ class Command(BaseCommand):
         days = options["days"]
         dry_run = options["dry_run"]
         cutoff = timezone.now() - timedelta(days=days)
-        to_purge = list(student_repo.student_filter_deleted_before_cutoff(cutoff))
+        to_purge = list(student_repo.student_filter_deleted_before_cutoff(cutoff).exclude(
+            tenant_id=TENANT_ID, tenant__code=TENANT_CODE,
+        ))
 
         if not dry_run:
             cleanup = process_pending_submission_storage_cleanup(limit=1000)

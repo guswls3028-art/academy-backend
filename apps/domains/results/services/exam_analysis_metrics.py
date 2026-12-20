@@ -97,7 +97,7 @@ def _score_summary(
     }
 
 
-def _load_scores(*, results, exam_maxima, tenant, candidate_policy=None):
+def load_analysis_scores(*, results, exam_maxima, tenant, candidate_policy=None):
     if not results:
         return {}
     states = load_initial_exam_scores(
@@ -185,7 +185,7 @@ def _trends(*, tenant, exam, candidates, scores, current_sessions):
         if (result.target_id, candidates[result.enrollment_id].lecture_id) in exam_order
     ]
     history = defaultdict(list)
-    for (exam_id, enrollment_id), row in _load_scores(
+    for (exam_id, enrollment_id), row in load_analysis_scores(
         results=prior_results, exam_maxima=prior_maxima, tenant=tenant,
     ).items():
         if row.status == "DONE":
@@ -267,7 +267,7 @@ def load_exam_analysis(
     maximum = float(exam.max_score or 100.0)
     scores = {
         enrollment_id: entry
-        for (_, enrollment_id), entry in _load_scores(
+        for (_, enrollment_id), entry in load_analysis_scores(
             results=list(results.values()), exam_maxima={exam.id: maximum},
             tenant=tenant, candidate_policy=candidate_policy,
         ).items()
