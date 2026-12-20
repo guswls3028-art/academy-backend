@@ -183,7 +183,7 @@ def test_dispatcher_does_not_erase_primary_explanation_without_paired_source(
     _cleanup.assert_not_called()
 
 
-@pytest.mark.parametrize("attachments", ["none", "complete", "failed_answer"])
+@pytest.mark.parametrize("attachments", ["none", "complete", "failed_answer", "failed_crop"])
 def test_segmentation_reports_progress_once_for_the_entire_job(monkeypatch, attachments):
     from academy.application.use_cases.ai.pipelines import (
         dispatcher, paired_source_pipeline as paired, pdf_question_pipeline as pipeline,
@@ -220,7 +220,8 @@ def test_segmentation_reports_progress_once_for_the_entire_job(monkeypatch, atta
         {0: "1. Teacher explanation"} if pages and pages[0]["image_path"] == "explanations.png" else {}
     ))
     monkeypatch.setattr(pipeline, "_attach_preserved_support_pages", Mock())
-    monkeypatch.setattr(pipeline, "_crop_and_upload_question_images", Mock(return_value={1: "q1.png"}))
+    saved_keys = {} if attachments == "failed_crop" else {1: "q1.png"}
+    monkeypatch.setattr(pipeline, "_crop_and_upload_question_images", Mock(return_value=saved_keys))
     monkeypatch.setattr(pipeline, "_crop_and_upload_explanation_images", Mock(return_value={}))
     build = Mock(wraps=pipeline._build_question_list)
     monkeypatch.setattr(pipeline, "_build_question_list", build)
@@ -243,6 +244,10 @@ def test_segmentation_reports_progress_once_for_the_entire_job(monkeypatch, atta
     if attachments == "failed_answer":
         assert result.result["paired_source_status"] == "partial"
         assert "answer_source_processing_failed" in result.result["source_issues"]
+    elif attachments == "failed_crop":
+        assert result.result["paired_source_status"] == "partial"
+        assert result.result["source_issues"] == ["question_image_quality"]
+        assert result.result["questions"][0]["quality_flags"] == ["image_missing"]
     else:
         assert result.result["paired_source_status"] == "complete"
         assert result.result["answers"][0]["answer"] == "4"

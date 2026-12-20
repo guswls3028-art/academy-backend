@@ -81,6 +81,22 @@ def test_cut_figure_and_choice_belong_to_the_same_column_only(tmp_path):
     assert crop_warnings(info, boxes, []) == []
 
 
+def test_photo_edges_shadows_and_page_rules_are_not_diagrams(tmp_path):
+    image = np.full((1600, 1200), 245, np.uint8)
+    image[:, :85] = 35
+    image[1340:, :300] = 70
+    for x in (144, 565, 626, 1140):
+        cv2.line(image, (x, 80), (x, 1500), 0, 2)
+    boxes = [(0, 65, 600, 740), (600, 65, 600, 740), (0, 850, 600, 640)]
+    path = str(tmp_path / "photo.jpg")
+    info = {"image_path": path, "paper_type": "student_answer_photo"}
+    assert cv2.imwrite(path, image)
+    assert crop_warnings(info, boxes, []) == []
+    cv2.rectangle(image, (233, 646), (460, 835), 0, 3)
+    assert cv2.imwrite(path, image)
+    assert crop_warnings(info, boxes, []) == [["figure_clipped"], [], []]
+
+
 def test_overlap_requires_ink_and_excludes_shared_passages(tmp_path):
     path = str(tmp_path / "page.png")
     info = {"image_path": path}
@@ -93,7 +109,7 @@ def test_overlap_requires_ink_and_excludes_shared_passages(tmp_path):
     assert crop_warnings(info, boxes, []) == [["question_overlap"], ["question_overlap"]]
     assert not crop_warnings(info, boxes, [{"context_box": boxes[0]}, {}])
     assert not crop_warnings(info, boxes, [{}, {"semantic_flags": ["shared_context"]}])
-    assert crop_warnings({"image_path": str(tmp_path / "absent.png")}, boxes[:1], []) == [["image_missing"]]
+    assert not crop_warnings({"image_path": str(tmp_path / "absent.png")}, boxes[:1], [])
 
 
 def test_internal_gaps_do_not_guess_the_first_last_or_section_boundary():
