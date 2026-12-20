@@ -33,6 +33,9 @@ function Assert-AcademyRuntimeEnvMutationLock {
 }
 function Invoke-RestMethod($Uri, $Headers, $Method, $Body, $ContentType) {
     Assert-Check ($Headers.fixture -eq 'offline') 'Expected operator credentials on control plane only.'
+    if ($Uri.Contains('/zones?name=hakwonplus.com&')) {
+        return @{ success = $true; result = @(@{ name = 'hakwonplus.com'; status = $state.zone; account = @{ id = 'a' * 32 } }) }
+    }
     if ($Uri.EndsWith('/pages/projects/academy-frontend')) {
         return @{ success = $true; result = @{ subdomain = 'academy-frontend-26b.pages.dev' } }
     }
@@ -78,6 +81,11 @@ Assert-Check (!$state.locked) 'Lock retained on runtime failure'
 $state.fail = ''
 $state.status = 'pending'
 Assert-Fails { Complete-TenantReadAccess provision_tenant $applied } '*active Academy Pages*'
+$shared = $audit.Replace($domain, 'school.hakwonplus.com')
+Assert-Fails { Complete-TenantReadAccess audit_tenant_onboarding $shared } '*parent zone*'
+$state.zone = 'active'
+Assert-Fails { Complete-TenantReadAccess audit_tenant_onboarding $shared } '*Missing read CORS*'
+Assert-Fails { Complete-TenantReadAccess audit_tenant_onboarding ($shared + [Environment]::NewLine + '[PASS] owner.handoff_complete: yes') } '*active Academy Pages*'
 $state.status = 'active'
 $state.fail = 'fetch'
 Assert-Fails { Complete-TenantReadAccess provision_tenant $applied } '*rejected*'

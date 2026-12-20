@@ -73,17 +73,33 @@ function Assert-TenantReadPreflight($Account, $Bucket, $Origins) {
     }
 }
 
-function Sync-TenantReadBuckets([string]$Domain, [switch]$CheckOnly) {
+function Sync-TenantReadBuckets([string]$Domain, [switch]$CheckOnly, [switch]$Final) {
     $access = Get-CloudflareAccess
     $pages = "accounts/$($access.Account)/pages/projects/academy-frontend"
     if ((Invoke-Cloudflare $pages).result.subdomain -cne 'academy-frontend-26b.pages.dev') {
         throw 'Unexpected Pages project.'
     }
+    # Shared hosts can be bound before their DNS is published. During G5 only
+    # accept pending bindings inside our verified parent zone, never on handoff.
+    $pending = $false
     foreach ($name in $Domain, "www.$Domain") {
         $binding = (Invoke-Cloudflare "$pages/domains/$name").result
+        if (!$Final -and $Domain -cmatch '^[a-z0-9-]+\.hakwonplus\.com$' -and
+            $binding.name -ceq $name -and $binding.status -ceq 'pending') {
+            $pending = $true
+            continue
+        }
         if ($binding.name -cne $name -or $binding.status -cne 'active') {
             throw "No active Academy Pages binding for $name."
         }
+    }
+    if ($pending) {
+        $zones = @(Get-CloudflareList "zones?name=hakwonplus.com&account.id=$($access.Account)")
+        if ($zones.Count -ne 1 -or $zones[0].name -cne 'hakwonplus.com' -or
+            $zones[0].account.id -cne $access.Account -or $zones[0].status -cne 'active') {
+            throw 'Pending binding without verified parent zone.'
+        }
+        Write-Warning 'Shared domain pending. Verify activation and HTTPS at G6 before handoff.'
     }
     $origins = @("https://$Domain", "https://www.$Domain")
     $plans = foreach ($bucket in 'academy-admin', 'academy-storage', 'academy-ai') {
@@ -152,7 +168,8 @@ function Complete-TenantReadAccess([string]$Operation, [string]$OutputText) {
             throw 'Expected one successful tenant audit with exact hosts.'
         }
         $domain = Get-CloudflareApex $hosts[0].Groups[1].Value
-        Sync-TenantReadBuckets $domain -CheckOnly
+        $final = $OutputText -cmatch '(?m)^\[PASS\] owner\.handoff_complete:'
+        Sync-TenantReadBuckets $domain -CheckOnly -Final:$final
         return
     }
     if ($Operation -cne 'provision_tenant') { throw 'Unrecognized onboarding action.' }
