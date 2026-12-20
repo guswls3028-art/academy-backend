@@ -89,11 +89,17 @@ function Get-DevelopmentBatchInventory {
         $spec = $params[$section]
         $ce, $queue = $pairs[$section]
         $declared = $spec -and $spec["computeEnvironmentName"] -ceq $ce -and $spec["queueName"] -ceq $queue
+        $retiring = $false
         if ($section -eq "jswReviewVideoDevelopment") {
             $declared = $declared -and $spec["managedBy"] -ceq "academy-jsw-review" -and $spec["tenant"] -ceq "jeongseongwon-lab"
+            # Omitted lifecycle preserves the original mandatory pair.
+            if ($declared -and $spec.Contains("lifecycle")) {
+                $declared = $spec["lifecycle"] -cin @("active", "retiring")
+                $retiring = $declared -and $spec["lifecycle"] -ceq "retiring"
+            }
         }
         [PSCustomObject]@{
-            Section = $section; Declared = $declared
+            Section = $section; Declared = $declared; Retiring = $retiring
             ComputeEnvironmentName = $ce; QueueName = $queue; Spec = $spec
         }
     }

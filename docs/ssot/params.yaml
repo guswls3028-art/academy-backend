@@ -133,7 +133,9 @@ homeworkPreviewDevelopment:
   maxVcpus: 4
 
 jswReviewVideoDevelopment:
-  # Read-only inventory. CloudFormation stack academy-jsw-review-video owns this pair.
+  # Read-only inventory. Stack academy-jsw-review-video is pending retirement.
+  # Both absent is valid only after a complete CE and queue readback.
+  lifecycle: retiring
   computeEnvironmentName: academy-v1-development-jsw-review-video-ce
   queueName: academy-v1-development-jsw-review-video
   managedBy: academy-jsw-review

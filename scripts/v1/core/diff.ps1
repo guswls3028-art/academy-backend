@@ -171,6 +171,17 @@ function Get-ExpectedApiSecurityGroupForDrift {
     return ""
 }
 
+function Test-CompleteBatchInventory {
+    param($Response, [string]$Collection, [string]$NameField)
+    # Invoke-AwsJson returns null on unsuccessful reads. Neither failure, a
+    # partial page nor malformed entries can prove decommissioning.
+    if (-not $Response -or $Response.nextToken -or $Response.$Collection -isnot [array]) { return $false }
+    foreach ($entry in $Response.$Collection) {
+        if ($entry.$NameField -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.$NameField)) { return $false }
+    }
+    return $true
+}
+
 function Get-DevelopmentBatchDriftRow {
     param($Pair, [string]$ResourceType, [string]$Name, [object[]]$Resources)
     $actual = "missing"
@@ -187,11 +198,17 @@ function Get-DevelopmentBatchDriftRow {
                     break
                 }
             }
-            if ($ResourceType -eq "Batch CE" -and $resource.computeResources.type -cne "FARGATE") {
-                $actual += "; expected FARGATE"
+            $prefix = "arn:aws:batch:$($script:Region):$($script:AccountId)"
+            $ceArn = "${prefix}:compute-environment/$($Pair.ComputeEnvironmentName)"
+            if ($ResourceType -eq "Batch CE") {
+                if ($resource.computeEnvironmentArn -cne $ceArn -or $resource.type -cne "MANAGED" -or $resource.computeResources.type -cne "FARGATE") {
+                    $actual += "; expected owned MANAGED FARGATE environment"
+                }
             } elseif ($ResourceType -eq "Batch Queue") {
+                if ($resource.jobQueueArn -cne "${prefix}:job-queue/$($Pair.QueueName)") {
+                    $actual += "; queue ARN differs"
+                }
                 $bindings = @($resource.computeEnvironmentOrder)
-                $ceArn = "arn:aws:batch:$($script:Region):$($script:AccountId):compute-environment/$($Pair.ComputeEnvironmentName)"
                 if ($bindings.Count -ne 1 -or $bindings[0].computeEnvironment -cne $ceArn -or $bindings[0].order -ne 1) {
                     $actual += "; compute environment binding differs"
                 }
@@ -223,10 +240,6 @@ function Get-StructuralDrift {
     $ceArr = if ($ceResult -and $ceResult.PSObject.Properties['computeEnvironments']) { @($ceResult.computeEnvironments) } else { @() }
     $allCeNames = @($ceArr | ForEach-Object { $_.computeEnvironmentName } | Where-Object { $_ })
     Write-Host "  [DRIFT-DEBUG] Batch CE ActualNames from AWS: ($($allCeNames -join ', '))" -ForegroundColor DarkGray
-    foreach ($pair in $development) {
-        $owned = @($ceArr | Where-Object { $_.computeEnvironmentName -ceq $pair.ComputeEnvironmentName })
-        [void]$rows.Add((Get-DevelopmentBatchDriftRow $pair "Batch CE" $pair.ComputeEnvironmentName $owned))
-    }
     foreach ($ceName in $script:SSOT_CE) {
         Write-Host "  [DRIFT-DEBUG] Batch CE ExpectedName: $ceName" -ForegroundColor DarkGray
         $matched = $ceArr | Where-Object { $_.computeEnvironmentName -eq $ceName }
@@ -290,9 +303,31 @@ function Get-StructuralDrift {
     $qArr = if ($qResult -and $qResult.PSObject.Properties['jobQueues']) { @($qResult.jobQueues) } else { @() }
     $allQueueNames = @($qArr | ForEach-Object { $_.jobQueueName } | Where-Object { $_ })
     Write-Host "  [DRIFT-DEBUG] Batch Queue ActualNames from AWS: ($($allQueueNames -join ', '))" -ForegroundColor DarkGray
+    $completeBatchRead = (Test-CompleteBatchInventory $ceResult "computeEnvironments" "computeEnvironmentName") -and
+        (Test-CompleteBatchInventory $qResult "jobQueues" "jobQueueName")
     foreach ($pair in $development) {
-        $owned = @($qArr | Where-Object { $_.jobQueueName -ceq $pair.QueueName })
-        [void]$rows.Add((Get-DevelopmentBatchDriftRow $pair "Batch Queue" $pair.QueueName $owned))
+        $ownedCE = @($ceArr | Where-Object { $_.computeEnvironmentName -ceq $pair.ComputeEnvironmentName })
+        $ownedQueue = @($qArr | Where-Object { $_.jobQueueName -ceq $pair.QueueName })
+        $ceRow = Get-DevelopmentBatchDriftRow $pair "Batch CE" $pair.ComputeEnvironmentName $ownedCE
+        $queueRow = Get-DevelopmentBatchDriftRow $pair "Batch Queue" $pair.QueueName $ownedQueue
+        if ($pair.Retiring) {
+            # Preserve both rows for verify.ps1 and never repair or delete development resources.
+            foreach ($row in @($ceRow, $queueRow)) {
+                $row.Expected = "owned healthy pair or both absent"
+                if (-not $completeBatchRead) {
+                    $row.Actual += "; incomplete Batch inventory"
+                    $row.Action = "Review"
+                } elseif (-not $ownedCE.Count -and -not $ownedQueue.Count) {
+                    $row.Actual = "both absent (verified)"
+                    $row.Action = "NoOp"
+                } elseif (-not $ownedCE.Count -or -not $ownedQueue.Count) {
+                    $row.Actual += "; partial development pair"
+                    $row.Action = "Review"
+                }
+            }
+        }
+        [void]$rows.Add($ceRow)
+        [void]$rows.Add($queueRow)
     }
     foreach ($qName in $script:SSOT_Queue) {
         Write-Host "  [DRIFT-DEBUG] Batch Queue ExpectedName: $qName" -ForegroundColor DarkGray
