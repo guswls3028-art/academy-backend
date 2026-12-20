@@ -244,3 +244,72 @@ class LectureRangePrintTests(TestCase):
             response = self.request("get", suffix, self.range, tenant=foreign, user=other_admin)
             self.assertEqual(response.status_code, 404)
         self.assertEqual(self.request("post", path + "retry/", tenant=foreign, user=other_admin).status_code, 404)
+
+    def enable_custom(self):
+        apps.get_model("core", "Program").objects.update_or_create(
+            tenant=self.tenant, defaults={"feature_flags": {"jsw_academy": True}, "is_active": True},
+        )
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_options_are_authorized_and_data_only_on_single_and_batch(self):
+        for path, payload in [("documents/", {"enrollment_id": self.students[0].pk}), ("batches/", self.payload)]:
+            denied = self.request("post", path, {**payload, "document_options": {"title": "Review"}})
+            self.assertEqual(denied.status_code, 403)
+            for raw in ({"title": "A\nB"}, {"template": "<script/>"}, {"title": "X" * 81}, {"accent": "red"},
+                        {"writing_space_mm": 61}, {"writing_space_mm": True}, {"writing_space_mm": 2.2}, []):
+                self.assertEqual(self.request("post", path, {**payload, "document_options": raw}).status_code, 400)
+        self.assertFalse(WrongNotePDF.objects.exists())
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_custom_batch_pdf_reuses_only_identical_settings_and_retries_unchanged(self):
+        self.enable_custom()
+        settings = {"title": "Second review", "accent": "#16465c", "writing_space_mm": 0}
+        payload = {**self.payload, "document_options": settings}
+        batch = self.request("post", "batches/", payload)
+        self.assertEqual(batch.status_code, 202, batch.data)
+        pk = batch.data["id"]
+        settings["accent"] = "#16465C"
+        self.assertEqual(self.request("post", "batches/", payload).data["id"], pk)
+        self.assertEqual(self.consume(), "DONE")
+        first = WrongNotePDF.objects.get(batch_id=pk, status="DONE")
+        self.assertEqual(first.document_options, settings)
+        with fitz.open(stream=self.objects[first.file_path], filetype="pdf") as pdf:
+            self.assertIn("Second review", pdf.metadata["title"])
+            self.assertIn("Second review", pdf[0].get_text())
+            self.assertNotIn("풀이 공간", pdf[1].get_text())
+            self.assertEqual(tuple(round(v*255) for v in pdf[0].get_drawings()[0]["fill"]), (22, 70, 92))
+        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
+            self.assertEqual(self.consume(), "FAILED")
+        self.assertEqual(self.request("post", f"batches/{pk}/retry/").status_code, 202)
+        self.assertEqual(self.consume(), "DONE")
+        self.assertEqual(WrongNotePDF.objects.filter(batch_id=pk, document_options=settings).count(), 3)
+        changed = self.request("post", "batches/", {**payload, "document_options": {**settings, "writing_space_mm": 60}})
+        self.assertNotEqual(changed.data["id"], pk)
+        default = self.request("post", "batches/", self.payload)
+        self.assertNotEqual(default.data["id"], pk)
+        self.assertEqual(default.data["id"], self.request("post", "batches/", {**self.payload, "document_options": {}}).data["id"])
+        self.assertFalse(WrongNotePDF.objects.filter(batch_id=default.data["id"], document_options__isnull=False).exists())
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_custom_single_hwpx_is_read_from_saved_job_by_worker(self):
+        self.enable_custom()
+        enrollment = self.students[0]
+        question = apps.get_model("exams", "ExamQuestion").objects.get(sheet__exam=self.exam, number=1)
+        result = Result.objects.create(enrollment=enrollment, target_type="exam", target_id=self.exam.pk, total_score=0, max_score=5)
+        apps.get_model("results", "ResultItem").objects.create(
+            result=result, question=question, answer="B", is_correct=False, score=0, max_score=5, source="manual",
+        )
+        settings = {"title": "Grammar & review", "accent": "#16465C", "writing_space_mm": 48}
+        with patch("apps.domains.results.views.wrong_note_pdf_view.publish_wrong_note_pdf_ai_job",
+                   side_effect=lambda job: self.queue.append(job) or True):
+            response = self.request("post", "documents/", {
+                **self.range, "enrollment_id": enrollment.pk, "output_format": "hwpx", "document_options": settings,
+            })
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(self.consume(), "DONE")
+        job = WrongNotePDF.objects.get(pk=response.data["job_id"])
+        self.assertEqual(job.document_options, settings)
+        with zipfile.ZipFile(io.BytesIO(self.objects[job.file_path])) as package:
+            self.assertIn("Grammar &amp; review", package.read("Contents/section0.xml").decode())
+            self.assertIn("#16465C", package.read("Contents/header.xml").decode().upper())
+            self.assertEqual(package.read("Contents/section1.xml").count(b"_____________________________"), 5)

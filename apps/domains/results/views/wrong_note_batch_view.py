@@ -14,6 +14,7 @@ from apps.domains.results.services.wrong_note_batch_service import (
     batch_status, create_batch, current_documents, retry_batch,
 )
 from apps.domains.results.services.wrong_note_pdf_service import wrong_note_pdf_storage_key
+from apps.domains.results.serializers.wrong_note_pdf_serializers import WrongNoteDocumentOptions, authorized_document_options
 from apps.domains.results.throttles import WrongNotePDFCreateThrottle
 from apps.infrastructure.storage.r2 import generate_presigned_get_url_storage
 from apps.support.results.wrong_note_pdf_dependencies import lecture_exists_for_tenant
@@ -44,6 +45,7 @@ class StudentSelection(serializers.Serializer):
 
 
 class BatchInput(RangeParams):
+    document_options = WrongNoteDocumentOptions(required=False, allow_null=True)
     students = StudentSelection(many=True, allow_empty=False, max_length=200)
 
 
@@ -122,10 +124,12 @@ class WrongNoteBatchCreateView(APIView):
         form = BatchInput(data=request.data)
         form.is_valid(raise_exception=True)
         data = form.validated_data
+        options = authorized_document_options(request.tenant, data.get("document_options"))
         scope = get_range(request, data)
         try:
             batch = create_batch(
                 scope=scope, tenant_id=request.tenant.pk, lecture_id=data["lecture_id"],
+                document_options=options,
                 first=data["from_session_order"], last=data["to_session_order"], students=data["students"],
             )
         except RangeSelectionError as exc:

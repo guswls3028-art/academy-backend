@@ -70,6 +70,8 @@ class WrongNotePDF(BaseModel):
         db_default="",
         help_text="생성 요청 시점의 오답·문항·해설 내용 SHA-256",
     )
+    # Null keeps existing and old-worker jobs on the standard document layout.
+    document_options = models.JSONField(null=True, blank=True)
     source_selection = models.JSONField(
         default=list,
         db_default=models.Value([], output_field=models.JSONField()),

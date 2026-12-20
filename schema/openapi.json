@@ -1112,6 +1112,14 @@
       },
       "BatchInputRequest": {
         "properties": {
+          "document_options": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WrongNoteDocumentOptionsRequest"
+              }
+            ],
+            "nullable": true
+          },
           "from_session_order": {
             "minimum": 1,
             "type": "integer"
@@ -28537,6 +28545,107 @@
           "staff",
           "year"
         ],
+        "type": "object"
+      },
+      "WrongNoteDocumentCreated": {
+        "properties": {
+          "job_id": {
+            "type": "integer"
+          },
+          "output_format": {
+            "type": "string"
+          },
+          "source_fingerprint": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "status_url": {
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "output_format",
+          "source_fingerprint",
+          "status",
+          "status_url"
+        ],
+        "type": "object"
+      },
+      "WrongNoteDocumentOptionsRequest": {
+        "properties": {
+          "accent": {
+            "minLength": 1,
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 80,
+            "type": "string"
+          },
+          "writing_space_mm": {
+            "maximum": 60,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "WrongNoteDocumentRequestRequest": {
+        "properties": {
+          "document_options": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WrongNoteDocumentOptionsRequest"
+              }
+            ],
+            "nullable": true
+          },
+          "enrollment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "exam_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "from_session_order": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "output_format": {
+            "minLength": 1,
+            "pattern": "^(pdf|hwpx)$",
+            "type": "string"
+          },
+          "source_fingerprint": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source_selection": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "student_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "to_session_order": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "WrongNoteDocumentStatus": {
@@ -58129,9 +58238,35 @@
       "post": {
         "description": "오답노트 PDF/HWPX 생성 요청.\n\nAPI 요청에서는 job을 내구성 있게 기록하고 tools worker 큐에 발행한다.\n실제 문서 생성과 R2 저장은 ALB 요청 제한 밖에서 비동기로 처리한다.\n\n응답:\n{\n  \"job_id\": 1,\n  \"status\": \"PENDING\",\n  \"status_url\": \"https://.../results/wrong-notes/documents/1/\",\n  \"output_format\": \"pdf\"\n}",
         "operationId": "results_wrong_notes_documents_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WrongNoteDocumentRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/WrongNoteDocumentRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/WrongNoteDocumentRequestRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
-            "description": "No response body"
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrongNoteDocumentCreated"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -58183,9 +58318,35 @@
       "post": {
         "description": "오답노트 PDF/HWPX 생성 요청.\n\nAPI 요청에서는 job을 내구성 있게 기록하고 tools worker 큐에 발행한다.\n실제 문서 생성과 R2 저장은 ALB 요청 제한 밖에서 비동기로 처리한다.\n\n응답:\n{\n  \"job_id\": 1,\n  \"status\": \"PENDING\",\n  \"status_url\": \"https://.../results/wrong-notes/documents/1/\",\n  \"output_format\": \"pdf\"\n}",
         "operationId": "results_wrong_notes_pdf_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WrongNoteDocumentRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/WrongNoteDocumentRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/WrongNoteDocumentRequestRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
-            "description": "No response body"
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrongNoteDocumentCreated"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
