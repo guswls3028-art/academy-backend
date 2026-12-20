@@ -613,7 +613,18 @@ def _handle_exam_ai_result(
                 paired_source_status = str(
                     result_payload.get("paired_source_status") or ""
                 )
+                from academy.domain.tools.segmentation_review import NUMBER_WARNINGS
+
                 source_issues = list(result_payload.get("source_issues") or [])
+                # A previous worker can supply unmatched numbers without setting partial.
+                number_warnings = {
+                    field: sorted({n for n in result_payload.get(field) or [] if type(n) is int and n > 0})
+                    for field in NUMBER_WARNINGS
+                    if result_payload.get(field)
+                }
+                source_issues.extend(field for field in number_warnings if field not in source_issues)
+                if number_warnings:
+                    paired_source_status = "partial"
                 missing_answer_numbers = {
                     int(number)
                     for number in result_payload.get("missing_answer_numbers") or []
@@ -670,6 +681,9 @@ def _handle_exam_ai_result(
                                 "explanation_source_requested": (
                                     explanation_source_requested
                                 ),
+                                # Document-level lists are stored once, not once per crop.
+                                **(number_warnings if position == 1 else {}),
+                                "quality_flags": list(q_data.get("quality_flags") or []),
                                 "paired_source_status": paired_source_status,
                                 "source_issues": source_issues,
                                 "answer_missing": (
@@ -1162,8 +1176,8 @@ def _handle_matchup_ai_result(
     #   학원장 dashboard "완료 N / 실패 0" 카운터가 거짓 안전망이 됨.
     #
     # meta.processing_quality (5단계 — TDD test_matchup_split_ideal_scenarios.py):
-    #   "precise_split" — bbox null < 30%. 문항 단위 정밀 분리. 매치업 정상 가치.
-    #   "coarse_split"  — bbox null 30~50%. 일부 페이지 폴백 (검수 권장).
+    #   "precise_split" — bbox null < 30%, 자동 분리 이미지 경고 없음.
+    #   "coarse_split"  — bbox null 30~50% 또는 자동 분리 이미지 경고 (검수 권장).
     #   "needs_review"  — bbox null 50~70%. 다수 폴백 (학원장 직접 자르기 보강 필요).
     #   "page_fallback" — bbox null 70%+ AND problem_count > 0. 거의 모두 페이지=problem.
     #   "no_problems"   — problem 0건. 분리 자체 X (학원장 매뉴얼 처리).
@@ -1202,8 +1216,17 @@ def _handle_matchup_ai_result(
             meta["processing_quality"] = "coarse_split"
             meta["indexable"] = True   # 부분 정밀, 사용 가능
         else:
+            from academy.domain.tools.segmentation_review import CROP_WARNINGS
+
             meta["processing_quality"] = "precise_split"
-            meta["indexable"] = True   # 정밀 분리, 풀 진입 OK
+            meta["indexable"] = True
+            warned = {
+                problem.number for problem in problem_objs
+                if CROP_WARNINGS.intersection((problem.meta or {}).get("segmentation_flags") or [])
+            }
+            # Ignore proposals that yielded to a protected manual or approved row.
+            if warned and doc.problems.exclude(id__in=protected_ids).filter(number__in=warned).exists():
+                meta["processing_quality"] = "coarse_split"
     # 워커가 캐시한 페이지 PNG 키 — ManualCropModal 첫 진입 즉시 (PDF 다운로드/렌더 회피)
     page_keys = result_payload.get("page_image_keys")
     page_dims = result_payload.get("page_dimensions")

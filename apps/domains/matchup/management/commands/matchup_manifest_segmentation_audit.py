@@ -261,6 +261,67 @@ def _manifest_quality_grade(flags: list[str]) -> dict[str, Any]:
     }
 
 
+_SUBJECTS = {
+    "math": "math", "수학": "math", "science": "science",
+    "과학": "science", "english": "english", "영어": "english",
+}
+
+
+def _medium(doc, metric):
+    if doc.get("meta_source_type") == "student_exam_photo":
+        return "photo"
+    explicit = doc.get("medium")
+    if explicit in ("text_pdf", "scan", "photo", "mixed"):
+        return explicit
+    pages, text = _int_value(metric.get("page_count")), _int_value(metric.get("text_page_count"))
+    if pages <= 0:
+        return "unknown"
+    if text == pages:
+        return "text_pdf"
+    return "mixed" if text else "scan"
+
+
+def _stratified_metrics(documents):
+    """Pool counts, not per-document ratios. Unlabelled pages supply diagnostics only."""
+    groups = defaultdict(list)
+    for doc in documents:
+        subject, medium = doc["subject"], doc["medium"]
+        for key in (f"subject/{subject}", f"medium/{medium}", f"{subject}/{medium}"):
+            groups[key].append(doc)
+
+    def ratio(a, b):
+        return round(a / b, 6) if b else None
+
+    result = {}
+    for key, group in sorted(groups.items()):
+        valid = [doc for doc in group if not {"file_missing", "eval_exception"}.intersection(
+            doc["manifest_structural_flags"]
+        )]
+        labelled = [doc["gt_metrics"] for doc in valid if doc["gt_metrics"]]
+        counts = Counter()
+        for gt in labelled:
+            counts.update({name: _int_value(gt.get(name)) for name in (
+                "gt_count", "matched_count", "missed_count", "extra_count", "physical_gt_count",
+                "physical_matched_count", "physical_missed_count", "number_match_count", "numbered_matches",
+            )})
+        flags = Counter()
+        for doc in valid:
+            flags.update(doc["crop_warning_counts"])
+        result[key] = {
+            "docs": len(group), "evaluated_docs": len(valid), "gt_docs": len(labelled),
+            "crop_warning_counts": dict(sorted(flags.items())),
+            "gt_count": counts["gt_count"], "matched_count": counts["matched_count"],
+            "missed_count": counts["missed_count"], "extra_count": counts["extra_count"],
+            "recall": ratio(counts["matched_count"], counts["gt_count"]),
+            "precision": ratio(counts["matched_count"], counts["matched_count"] + counts["extra_count"]),
+            "physical_missed_count": counts["physical_missed_count"],
+            "physical_recall": ratio(counts["physical_matched_count"], counts["physical_gt_count"]),
+            "numbered_matches": counts["numbered_matches"],
+            "number_match_ratio": ratio(counts["number_match_count"], counts["numbered_matches"]),
+        }
+    return result
+
+
 def _doc_summary(
     doc: dict[str, Any],
     *,
@@ -273,6 +334,9 @@ def _doc_summary(
     count_ratio = round(total_boxes / expected, 6) if expected else None
     return {
         "doc_id": _int_value(doc.get("id")),
+        "subject": _SUBJECTS.get(str(doc.get("subject")).strip().lower(), "unknown"),
+        "medium": _medium(doc, metric),
+        "crop_warning_counts": metric.get("crop_warning_counts") or {},
         "title": doc.get("title") or "",
         "original_name": doc.get("original_name") or "",
         "source_type": doc.get("meta_source_type") or "",
@@ -300,6 +364,8 @@ def _doc_summary(
                 "gt_count",
                 "pred_count",
                 "matched_count",
+                "number_match_count",
+                "numbered_matches",
                 "missed_count",
                 "extra_count",
                 "recall",
@@ -349,6 +415,18 @@ def _write_report(summary: dict[str, Any], report_path: Path) -> None:
     for key, count in sorted(aggregate["source_paper_counts"].items()):
         lines.append(f"- `{key}`: {count}")
 
+    lines.extend([
+        "", "## Subject and medium", "",
+        "| Group | Evaluated / selected | GT docs | Missed | Extra | Recall | Precision | Physical recall | Number accuracy | Crop warnings |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    ])
+    for key, values in aggregate["by_subject_and_medium"].items():
+        cells = [key, f"{values['evaluated_docs']} / {values['docs']}", values["gt_docs"]]
+        cells.extend(values[name] if values["gt_docs"] else None for name in (
+            "missed_count", "extra_count", "recall", "precision", "physical_recall", "number_match_ratio",
+        ))
+        cells.append(", ".join(f"{k}={v}" for k, v in values["crop_warning_counts"].items()) or "0")
+        lines.append("| " + " | ".join(str(value) if value is not None else "—" for value in cells) + " |")
     gt = aggregate["ground_truth"]
     lines.extend([
         "",
@@ -514,6 +592,10 @@ class Command(BaseCommand):
                     overlay_dir=overlay_dir,
                     overlay_limit_pages=overlay_limit_pages,
                 )
+                metric["crop_warning_counts"] = dict(Counter(
+                    flag for page in raw_result.get("pages", []) for row in page.get("quality_flags") or []
+                    for flag in row
+                ))
                 gt_boxes = _extract_ground_truth(doc)
                 gt_metric = None
                 if gt_boxes:
@@ -526,6 +608,9 @@ class Command(BaseCommand):
                         iou_threshold=iou_threshold,
                         min_recall=1.0,
                         min_precision=0.0,
+                    )
+                    gt_metric["numbered_matches"] = sum(
+                        match.get("gt_number") is not None for match in gt_metric["matches"]
                     )
                 structural_flags = _structural_flags(
                     doc=doc,
@@ -592,7 +677,7 @@ class Command(BaseCommand):
 
         evaluated_docs = [
             item for item in full_results
-            if "file_missing" not in (
+            if not {"file_missing", "eval_exception"}.intersection(
                 item.get("metric", {}).get("quality_flag_counts") or {}
             )
         ]
@@ -632,6 +717,7 @@ class Command(BaseCommand):
             "prediction_box_kind": prediction_box_kind,
             "aggregate": {
                 "selected_docs": len(selected),
+                "by_subject_and_medium": _stratified_metrics(documents),
                 "evaluated_docs": len(evaluated_docs),
                 "file_missing_docs": sum(
                     1 for doc in documents

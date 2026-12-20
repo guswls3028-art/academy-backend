@@ -60,7 +60,12 @@ def synthetic_paper(count):
         for slot, n in enumerate(range(first, min(first + 5, count + 1))):
             column, row = (0, slot) if slot < 3 else (1, slot - 3)
             x, y = 48 + column * 255, 110 + row * 220
-            lines.append((x, y, f"{n}. 다음 중 {n} + 1 의 값은 무엇입니까?", 9))
+            if n in (1, 4):
+                lines.append((x, y, f"{n}. ({n} + 1) 의 값은?", 9))
+            elif n in (2, 5):
+                lines.extend([(x, y, f"{n}. Let x be {n}.", 9), (x, y + 11, "What is x + 1?", 9)])
+            else:
+                lines.append((x, y, f"{n}. 다음 중 {n} + 1 의 값은 무엇입니까?", 9))
             pdf.roundRect(x, 842 - y - 66, 185, 38, 4, stroke=1)
             lines.append((x + 8, y + 51, f"{n} + 1 = □", 11))
             options = "   ".join(f"{choice} {n + 1 + ((i - (n - 1)) % 5)}" for i, choice in enumerate(choices))
@@ -143,7 +148,8 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
     if attach_answers:
         with fitz.open() as answers:
             page = answers.new_page()
-            for number in range(1, count + 1):
+            # A surplus key must remain visible and cannot create a canonical question.
+            for number in range(1, count + 2):
                 page.insert_text((60, 50 + number * 30), f"{number}. {expected_answer(number)}")
             files["answer_file"] = ("answers.pdf", answers.tobytes(), "application/pdf")
     uploaded = api(http, "POST", "exams/pdf-extract/", 202, data={"exam_id": exam.pk}, files=files)
@@ -153,7 +159,10 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
                   lambda r: r["status"] == "failed", "Question segmentation", 420)
     items = review["items"]
     require(len(items) == count and {row["number"] for row in items} == set(range(1, count + 1))
-            and review["paired_source_status"] == "complete" and review["answer_source_requested"]
+            and review["paired_source_status"] == ("partial" if attach_answers else "complete")
+            and review["requires_segmentation_acknowledgement"] is attach_answers
+            and review["unmatched_answer_numbers"] == ([count + 1] if attach_answers else [])
+            and review["answer_source_requested"]
             and all(row["problem_image_url"] and row["answer"] == expected_answer(row["number"]) for row in items),
             "Synthetic PDF question or paired answer extraction differs")
     # The first page is laid out in PDF points and rendered at 200 dpi.
@@ -171,9 +180,13 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
     progress = api(http, "GET", f"jobs/{uploaded['job_id']}/").get("progress") or {}
     require(progress.get("step") == "done" and progress.get("percent") == 100,
             "Segmentation progress did not finish after source matching")
-    approved = api(http, "POST", review_path + "approve/", json={
-        "items": [{k: row[k] for k in ("id", "number", "answer", "included")} for row in items],
-    })
+    approval = {"items": [{k: row[k] for k in ("id", "number", "answer", "included")} for row in items]}
+    if attach_answers:
+        api(http, "POST", review_path + "approve/", 400, json=approval)
+        require(api(http, "GET", review_path)["status"] == "review_required",
+                "Unacknowledged warning did not preserve pending proposals")
+        approval["acknowledge_segmentation_warnings"] = True
+    approved = api(http, "POST", review_path + "approve/", json=approval)
     require(approved["status"] == "ready" and api(http, "GET", review_path)["status"] == "ready",
             "Approved review did not persist")
     questions = list(ExamQuestion.objects.filter(sheet__exam=exam).values_list("pk", "number"))

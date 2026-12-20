@@ -28,12 +28,21 @@ from apps.infrastructure.storage.r2 import (
     upload_fileobj_to_r2_storage,
 )
 from academy.adapters.tools.hwp_endnote_images import crop_problem_from_endnote
+from academy.domain.tools.segmentation_review import NUMBER_WARNINGS
 
 
 logger = logging.getLogger(__name__)
 _MIN_PROBLEM_CROP_RATIO = 0.08
 _MAX_PROBLEM_CROP_RATIO = 0.98
 _MAX_EXPLANATION_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+def _needs_warning_review(proposals):
+    return any(
+        meta.get("quality_flags") or any(meta.get(field) for field in NUMBER_WARNINGS)
+        for proposal in proposals
+        if isinstance((meta := proposal.region_meta), dict)
+    )
 
 
 class ExamSegmentationReviewView(APIView):
@@ -82,6 +91,11 @@ class ExamSegmentationReviewView(APIView):
                 "exam_id": int(exam.id),
                 "status": exam.segmentation_status,
                 "source_filename": exam.source_filename,
+                **{
+                    field: sorted({n for meta in proposal_meta for n in meta.get(field, [])})
+                    for field in NUMBER_WARNINGS
+                },
+                "requires_segmentation_acknowledgement": _needs_warning_review(proposals),
                 "paired_source_status": paired_source_status,
                 "source_issues": source_issues,
                 "answer_source_requested": any(
@@ -98,6 +112,7 @@ class ExamSegmentationReviewView(APIView):
                         "position": item.position,
                         "number": item.number,
                         "detected_number": item.detected_number,
+                        "quality_flags": (item.region_meta or {}).get("quality_flags", []),
                         "page_index": item.page_index,
                         "included": item.included,
                         "engine": item.engine,
@@ -238,6 +253,11 @@ class ExamSegmentationApproveView(APIView):
         if set(requested) != {int(item.id) for item in proposal_snapshot}:
             raise ValidationError({"items": "검수 후보가 변경되었습니다. 새로고침해 주세요."})
 
+        def check_warning_review(proposals):
+            if request.data.get("acknowledge_segmentation_warnings") is not True and _needs_warning_review(proposals):
+                raise ValidationError({"items": "원본과 대조해 누락 번호와 문항 이미지를 확인한 뒤 확정해 주세요."})
+
+        check_warning_review(proposal_snapshot)
         staged_problem_keys: dict[int, str] = {}
         staged_ratios: dict[int, float] = {}
         old_problem_keys: set[str] = set()
@@ -307,6 +327,7 @@ class ExamSegmentationApproveView(APIView):
                     raise ValidationError(
                         {"items": "검수 후보가 변경되었습니다. 새로고침해 주세요."}
                     )
+                check_warning_review(proposals)
                 selected = [
                     (
                         item,

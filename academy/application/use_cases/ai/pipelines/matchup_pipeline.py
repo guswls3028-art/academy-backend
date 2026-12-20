@@ -621,6 +621,8 @@ def run_matchup_pipeline(
             meta["shared_with"] = list(q["shared_with"])
         # format(essay/choice) 등은 _generate_embeddings에서 채워둠
         meta.update(meta_extra)
+        if q.get("bbox") and not q.get("image_key"):
+            meta["segmentation_flags"] = sorted(set(meta.get("segmentation_flags") or []) | {"image_missing"})
         problems.append({
             "number": q["number"],
             "text": q.get("text", ""),
@@ -1305,6 +1307,9 @@ def _boxes_to_questions(pages: List[Dict]) -> List[Dict]:
             }
             region_meta = bbox_meta[i] if i < len(bbox_meta) and isinstance(bbox_meta[i], dict) else {}
             semantic_flags = list(region_meta.get("semantic_flags") or [])
+            warnings = page.get("quality_flags") or []
+            if i < len(warnings):
+                semantic_flags.extend(warnings[i])
             if use_segment_numbers:
                 entry["meta_extra"] = {"number_source": "segment"}
             else:

@@ -46,7 +46,7 @@ _SPARSE_TEXT_NON_QUESTION_RE = re.compile(
 )
 
 
-_COLUMN_STEM = re.compile(r"^(\d{1,3})[.)]\s*(?=[가-힣A-Za-z]).{5,}")
+_COLUMN_STEM = re.compile(r"^(\d{1,3})[.)](?!\d)\s*\S")
 _COLUMN_PROMPT = re.compile(r"\?|시오|다음|그림|옳은|구하|고르|설명|^\d+[.)]\s*(?:find|choose|solve|calculate)\b", re.I)
 
 
@@ -74,33 +74,51 @@ def _separate_paired_pdf_columns(doc, page_index, blocks, page_width):
         return blocks
 
     result = []
-    paired_numbers = set()
+    pairs = []
+    options = [[], []]
     for block, lines in zip(blocks, groups):
-        # Require two disjoint lines sharing a baseline. A paragraph wrapping
-        # onto the next line must never acquire a second column.
-        if len(lines) != 2:
+        # A text block may contain several alternating lines from both columns.
+        # Split only if the whole block has a clear gutter and aligned starts.
+        left = sorted((line for line in lines if line.x1 <= mid), key=lambda line: line.y0)
+        right = sorted((line for line in lines if line.x0 >= mid), key=lambda line: line.y0)
+        if not left or not right or len(left) + len(right) != len(lines):
             result.append(block)
             continue
-        left, right = sorted(lines, key=lambda line: line.x0)
-        overlap = min(left.y1, right.y1) - max(left.y0, right.y0)
-        if not (
-            left.x1 <= mid <= right.x0
-            and right.x0 - left.x1 >= page_width * 0.015
-            and overlap >= 0.5 * min(left.y1 - left.y0, right.y1 - right.y0)
+        a, b = left[0], right[0]
+        if (
+            min(line.x0 for line in right) - max(line.x1 for line in left) < page_width * 0.015
+            or min(a.y1, b.y1) - max(a.y0, b.y0) < 0.5 * min(a.y1 - a.y0, b.y1 - b.y0)
         ):
             result.append(block)
             continue
-        a, b = _COLUMN_STEM.match(left.text), _COLUMN_STEM.match(right.text)
-        if a and b and left.x0 < page_width * 0.2 and right.x0 < page_width * 0.7:
-            numbers = (int(a[1]), int(b[1]))
-            if not 0 < numbers[0] < numbers[1] or paired_numbers.intersection(numbers):
-                return blocks
-            if not (_COLUMN_PROMPT.search(left.text) and _COLUMN_PROMPT.search(right.text)):
-                return blocks
-            paired_numbers.update(numbers)
-        result.extend((left, right))
+        first, second = _COLUMN_STEM.match(a.text.strip()), _COLUMN_STEM.match(b.text.strip())
+        if first and second and a.x0 < page_width * 0.2 and b.x0 < page_width * 0.7:
+            pairs.append((int(first[1]), int(second[1]), a.y0, b.y0,
+                          bool(_COLUMN_PROMPT.search(a.text) and _COLUMN_PROMPT.search(b.text))))
+        result.extend(left)
+        result.extend(right)
 
-    if not paired_numbers:
+    if not pairs:
+        return blocks
+    numbered = [n for pair in pairs for n in pair[:2]]
+    if len(set(numbered)) != len(numbered) or any(not 0 < a < b for a, b, *_ in pairs):
+        return blocks
+    # Independent answer rows or a repeated column-major grid support formulas
+    # and foreign-language stems without relying on a vocabulary list.
+    for line in result:
+        if re.search(r"①.*②|A[.)].*B[.)]", line.text):
+            if line.x1 <= mid:
+                options[0].append(line.y0)
+            elif line.x0 >= mid:
+                options[1].append(line.y0)
+    pairs.sort(key=lambda pair: pair[2])
+    grid = len(pairs) >= 2 and max(p[0] for p in pairs) < min(p[1] for p in pairs) and all(
+        a[0] < b[0] and a[1] < b[1] and a[3] < b[3] for a, b in zip(pairs, pairs[1:])
+    )
+    if not grid and not any(
+        prompt or (any(y > ly for y in options[0]) and any(y > ry for y in options[1]))
+        for _, _, ly, ry, prompt in pairs
+    ):
         return blocks
     # Don't promote side-by-side numbered steps inside a full-width question.
     if any(b.x0 < mid < b.x1 and _COLUMN_STEM.match(b.text) for b in result):
@@ -2265,6 +2283,8 @@ def segment_questions_multipage(
                                       # (페이지 image_path들이 이 디렉터리에 살아 있음)
         }
     """
+    from academy.adapters.ai.detection.question_crop_quality import crop_warnings
+
     if _is_pdf(image_path):
         page_infos, boxes_per_page, regions_per_page, tmp_dir = _collect_pdf_pages(
             image_path, source_type=source_type,
@@ -2296,6 +2316,7 @@ def segment_questions_multipage(
                 "boxes": boxes,
                 "numbers": numbers,
                 "bbox_meta": bbox_meta,
+                "quality_flags": crop_warnings(info, boxes, bbox_meta),
                 "has_embedded_text": info["has_embedded_text"],
                 # 페이지 단위 폴백 시 표지/해설지/lorem ipsum 페이지 제외용.
                 "is_skip_page": bool(info.get("is_skip_page")),
@@ -2332,6 +2353,7 @@ def segment_questions_multipage(
             "boxes": boxes,
             "numbers": [None] * len(boxes),
             "bbox_meta": [],
+            "quality_flags": crop_warnings(single_info, boxes, []),
             "has_embedded_text": False,
             "paper_type": single_info.get("paper_type") or "unknown",
             "paper_type_debug": single_info.get("paper_type_debug") or {},

@@ -98,6 +98,7 @@ class ExamSegmentationReviewTests(TestCase):
             response.data["source_issues"],
             ["explanation_coverage_incomplete"],
         )
+        self.assertFalse(response.data["requires_segmentation_acknowledgement"])
         self.assertTrue(response.data["answer_source_requested"])
         self.assertTrue(response.data["explanation_source_requested"])
         self.assertTrue(response.data["items"][0]["has_teacher_explanation"])
@@ -118,6 +119,36 @@ class ExamSegmentationReviewTests(TestCase):
             "answer-sources",
             response.data["items"][0]["answer_source_image_url"],
         )
+
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    @patch("apps.domains.exams.views.segmentation_review_view.generate_presigned_get_url_storage", return_value="ok")
+    def test_warnings_survive_reload_and_require_explicit_confirmation(self, _presign, _dispatch):
+        self.p1.region_meta.update(unmatched_answer_numbers=[4], missing_question_numbers=[3])
+        self.p1.save(update_fields=["region_meta"])
+        self.p2.region_meta = {"quality_flags": ["choices_clipped"]}
+        self.p2.save(update_fields=["region_meta"])
+        data = {"items": [{"id": p.pk, "number": p.number, "included": True, "answer": "4"}
+                          for p in (self.p1, self.p2)]}
+
+        def approve():
+            return ExamSegmentationApproveView.as_view()(
+                self._request("post", "/approve", data), exam_id=self.exam.id,
+            )
+
+        for value in (False, "true", 1):
+            data["acknowledge_segmentation_warnings"] = value
+            self.assertEqual(approve().status_code, 400)
+            self.assertFalse(ExamQuestion.objects.filter(sheet__exam=self.exam).exists())
+            self.assertFalse(AnswerKey.objects.filter(exam=self.exam).exists())
+        state = ExamSegmentationReviewView.as_view()(self._request("get", "/review"), exam_id=self.exam.id).data
+        self.assertTrue(state["requires_segmentation_acknowledgement"])
+        self.assertEqual(state["missing_question_numbers"], [3])
+        self.assertEqual(state["unmatched_answer_numbers"], [4])
+        self.assertEqual(state["items"][1]["quality_flags"], ["choices_clipped"])
+        data["acknowledge_segmentation_warnings"] = True
+        response = approve()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(ExamQuestion.objects.filter(sheet__exam=self.exam).count(), 2)
 
     @patch("apps.domains.ai.gateway.dispatch_job")
     def test_text_only_ocr_is_not_saved_when_reviewer_does_not_confirm_it(self, _dispatch):

@@ -119,6 +119,7 @@ def test_dispatcher_matches_three_sources_by_original_number_and_reports_partial
     assert set(result.result["source_issues"]) == {
         "answer_coverage_incomplete",
         "explanation_coverage_incomplete",
+        "unmatched_teacher_explanation_numbers",
     }
     assert _cleanup.call_count == 2
 
@@ -245,3 +246,28 @@ def test_segmentation_reports_progress_once_for_the_entire_job(monkeypatch, atta
     else:
         assert result.result["paired_source_status"] == "complete"
         assert result.result["answers"][0]["answer"] == "4"
+
+
+@pytest.mark.parametrize("numbers,answers,issues", [
+    ([1, 2], [1, 2, 3, 4], ["unmatched_answer_numbers"]),
+    ([7, 9], [], ["missing_question_numbers"]),
+    ([7, 8], [], ["question_image_quality"]),
+])
+def test_unmatched_key_gap_or_bad_image_cannot_look_complete(numbers, answers, issues):
+    questions = [{"number": index, "original_number": n} for index, n in enumerate(numbers, 1)]
+    if "question_image_quality" in issues:
+        questions[1]["quality_flags"] = ["image_missing"]
+    primary = AIResult.done("job", {
+        "questions": questions,
+        "answers": [{"question_number": n, "answer": "1"} for n in answers],
+        "answer_source_mode": "embedded_numbered_key" if answers else None,
+    })
+    result = attach_paired_source_results(
+        job=_job(), primary_result=primary, payload={}, tenant_id="7", record_progress=Mock(),
+    ).result
+    assert result["source_issues"] == issues
+    assert result["paired_source_status"] == "partial"
+    assert result["unmatched_answer_numbers"] == ([3, 4] if answers else [])
+    assert result["missing_question_numbers"] == ([8] if numbers == [7, 9] else [])
+    assert not result["missing_answer_numbers"]
+    assert all(key["question_number"] in numbers for key in result["answers"])

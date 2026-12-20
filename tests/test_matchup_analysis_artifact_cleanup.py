@@ -101,6 +101,33 @@ class AnalysisArtifactCleanupTests(TestCase):
         self.assertEqual(self._intent_keys(), {automatic.image_key, generated_public_key})
         self.assertNotIn(foreign_key, self._intent_keys())
 
+    def test_crop_warning_only_downgrades_persisted_auto_rows_without_excluding_search(self):
+        job_id = "review-auto-crop"
+        self.doc.ai_job_id = job_id
+        self.doc.save(update_fields=["ai_job_id"])
+        AIJobModel.objects.create(
+            job_id=job_id, job_type="matchup_analysis", tenant_id=str(self.tenant.id),
+            source_domain="matchup", source_id=str(self.doc.id),
+        )
+        bbox = {"x": 0, "y": 0, "w": .4, "h": .4}
+        self._problem(2, "manual-owned-key", {"manual": True, "bbox": bbox})
+        with patch("academy.adapters.storage.r2_objects.iter_r2_objects", return_value=[]), patch(
+            "academy.application.use_cases.ai.segmentation.fingerprint_collector.collect_and_save"
+        ):
+            for n, expected in [(1, "coarse_split"), (2, "precise_split")]:
+                _handle_matchup_ai_result(
+                    job_id=job_id, status="DONE", source_id=str(self.doc.id), error=None,
+                    result_payload={"problems": [
+                        {"number": i, "meta": {"page_index": 0, "bbox": bbox,
+                         "segmentation_flags": ["figure_clipped"] if n == i else []}}
+                        for i in (1, 2)
+                    ]},
+                )
+                self.doc.refresh_from_db()
+                self.assertEqual(self.doc.meta["processing_quality"], expected)
+                self.assertTrue(self.doc.meta["indexable"])
+                self.assertTrue(self.doc.problems.get(number=2).meta["manual"])
+
     def test_done_callback_cleans_rejected_and_unreferenced_job_keys(self):
         job_id = "job-with-crop-conflict"
         self.doc.ai_job_id = job_id

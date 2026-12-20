@@ -131,6 +131,7 @@ def run_pdf_question_pipeline(
     text_blocks_by_page: Dict[int, List[Dict]] = {}
     full_text_by_page: Dict[int, str] = {}
     solution_tail_start: Optional[int] = None
+    surplus_key_numbers: list[int] = []
     excluded_pages: set[int] = set()
     embedded_answers: List[Dict] = []
 
@@ -217,7 +218,7 @@ def run_pdf_question_pipeline(
         )
         if source_role == "problem":
             labelled_start, embedded_answers = _find_embedded_choice_key(
-                full_text_by_page, pages,
+                full_text_by_page, pages, surplus=surplus_key_numbers,
             )
             if labelled_start is not None:
                 solution_tail_start = labelled_start
@@ -330,6 +331,10 @@ def run_pdf_question_pipeline(
 
     # 하위 호환: boxes 필드 유지 (flat list)
     flat_boxes = [question["bbox"] for question in questions]
+    if tenant_id and exam_id:
+        for question in questions:
+            if question["number"] not in question_image_keys:
+                question["quality_flags"] = sorted(set(question.get("quality_flags", [])) | {"image_missing"})
 
     # 실제 분리된 문항과 번호가 일치하는 해설만 결과에 포함한다. 번호가
     # 있어도 해당 문항이 없으면 callback의 FK/조회 경계로 넘기지 않는다.
@@ -361,6 +366,7 @@ def run_pdf_question_pipeline(
                 "bbox": list(q["bbox"]),
                 "page_index": q["page_index"],
                 "text": q.get("text"),
+                **({"quality_flags": q["quality_flags"]} if q.get("quality_flags") else {}),
                 "original_number": (q.get("meta") or {}).get(
                     "original_number", q["number"]
                 ),
@@ -375,6 +381,13 @@ def run_pdf_question_pipeline(
         "exam_id": payload.get("exam_id"),
         "segmentation_method": segmentation_method,
     }
+    if surplus_key_numbers:
+        result["unmatched_answer_numbers"] = sorted(set(surplus_key_numbers) - question_numbers)
+    if unmatched_count:
+        result["unmatched_teacher_explanation_numbers"] = sorted({
+            int(item["question_number"]) for item in explanations
+            if item.get("question_number") and item["question_number"] not in question_numbers
+        })
     if embedded_answers:
         result["answer_source_mode"] = "embedded_numbered_key"
         result["answers"] = _check_choice_summary(embedded_answers, full_text_by_page[solution_tail_start])
@@ -465,9 +478,9 @@ def _check_choice_summary(entries: List[Dict], page_text: str) -> List[Dict]:
 
 
 def _find_embedded_choice_key(
-    texts: Dict[int, str], pages: List[Dict],
+    texts: Dict[int, str], pages: List[Dict], *, surplus: Optional[list[int]] = None,
 ) -> Tuple[Optional[int], List[Dict]]:
-    """Recognize a separate answer section only with matching original numbers."""
+    """Trust only exact matches. Report a strict superset separately for review."""
     for start, text in sorted(texts.items()):
         if not _CHOICE_KEY_HEADING.search(text) or not _LABELLED_CHOICE.search(text):
             continue
@@ -487,7 +500,9 @@ def _find_embedded_choice_key(
                     "source": "source_file",
                 })
         numbers = [entry["question_number"] for entry in entries]
-        if len(body) != len(numbers) or len(numbers) != len(set(numbers)) or set(body) != set(numbers):
+        if not body or len(body) != len(set(body)) or len(numbers) != len(set(numbers)):
+            continue
+        if not set(body).issubset(numbers):
             continue
         # A later paper in the same file must keep its own questions.
         if any(
@@ -495,6 +510,12 @@ def _find_embedded_choice_key(
             for idx, page_text in texts.items() if idx >= start
         ):
             continue
+        if len(numbers) > len(body):
+            if surplus is None:
+                continue
+            surplus.extend(sorted(set(numbers) - set(body)))
+            # Exclude the key page but never trust a partial key as a source of answers.
+            return start, []
         return start, entries
     return None, []
 
@@ -874,6 +895,7 @@ def _build_question_list(
             continue
         boxes = page["boxes"]
         segmented_numbers = list(page.get("numbers") or [])
+        flags = page.get("quality_flags") or []
         text_blocks = text_blocks_by_page.get(page_idx, [])
 
         for box_index, bbox in enumerate(boxes):
@@ -898,6 +920,7 @@ def _build_question_list(
                 "page_index": page_idx,
                 "text": matched_text,
                 "meta": {"original_number": number},
+                **({"quality_flags": flags[box_index]} if box_index < len(flags) and flags[box_index] else {}),
             })
 
     _resolve_number_conflicts(questions, source="SEGMENTATION_RESULT")

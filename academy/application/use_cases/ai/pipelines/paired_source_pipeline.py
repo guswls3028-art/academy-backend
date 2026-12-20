@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, Optional
 
+from academy.domain.tools.segmentation_review import NUMBER_WARNINGS, internal_number_gaps
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
 from academy.adapters.ai.storage.downloader import cleanup_tmp_for_path, download_to_tmp
@@ -106,7 +107,10 @@ def attach_paired_source_results(
         # The problem source may contain its own trusted explanation tail.
         matched_explanations = list(result_payload.get("explanations") or [])
     result_payload["teacher_explanation_count"] = len(matched_explanations)
-    result_payload["unmatched_teacher_explanation_numbers"] = [
+    embedded_extras = [] if explanation_requested or explanation_download_url else (
+        result_payload.get("unmatched_teacher_explanation_numbers") or []
+    )
+    result_payload["unmatched_teacher_explanation_numbers"] = embedded_extras + [
         int(explanation.get("question_number") or 0)
         for explanation in teacher_explanations
         if int(explanation.get("question_number") or 0) not in detected_numbers
@@ -159,7 +163,10 @@ def attach_paired_source_results(
     ]
     result_payload["answers"] = matched_answers
     result_payload["answer_count"] = len(matched_answers)
-    result_payload["unmatched_answer_numbers"] = [
+    embedded_extras = [] if answer_requested or answer_download_url else (
+        result_payload.get("unmatched_answer_numbers") or []
+    )
+    result_payload["unmatched_answer_numbers"] = embedded_extras + [
         int(answer.get("question_number") or 0)
         for answer in answers
         if int(answer.get("question_number") or 0) not in detected_numbers
@@ -193,6 +200,13 @@ def attach_paired_source_results(
         source_issues.append("answer_coverage_incomplete")
     if result_payload["missing_explanation_numbers"]:
         source_issues.append("explanation_coverage_incomplete")
+    result_payload["missing_question_numbers"] = internal_number_gaps(detected_numbers)
+    for field in NUMBER_WARNINGS:
+        result_payload[field] = sorted({n for n in result_payload[field] if n > 0})
+        if result_payload[field]:
+            source_issues.append(field)
+    if any(q.get("quality_flags") for q in result_payload.get("questions") or []):
+        source_issues.append("question_image_quality")
     result_payload["source_issues"] = list(dict.fromkeys(source_issues))
     result_payload["paired_source_status"] = (
         "partial" if result_payload["source_issues"] else "complete"

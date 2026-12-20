@@ -10,6 +10,24 @@ Related proposed backlog: `../../refactor/matchup-segmentation-risk-backlog.md`.
 - 제외: `student_exam_photo` 손촬영 사진. 이 유형은 별도 사진 보정/촬영 품질 게이트가 필요하다.
 - 원칙: read-only 감사로 DB/R2 write 없이 현재 dispatcher 결과를 재현한다.
 
+## 과목·입력 형식별 평가
+
+기존 비사진 기준과 별개로 같은 tenant의 사용 승인된 로컬 표본만 모아
+아래 감사 명령을 실행한다. 각 문서의 `subject`에 `math`, `science`,
+`english` 또는 수학·과학·영어를 지정한다. 과목이 없으면 `unknown`으로
+집계하며 파일명으로 추측하지 않는다. `medium`은 `text_pdf`, `scan`, `mixed`,
+`photo` 중 하나다. 생략하면 학생 촬영본은 사진, 나머지는 텍스트 페이지
+비율로 구분하므로 OCR을 입힌 스캔에는 명시한다. 사진은 별도 표본 manifest와
+`--include-student-photo --include-non-target`을 사용한다.
+
+JSON의 `aggregate.by_subject_and_medium`과 Markdown의 Subject and medium 표에서
+과목, 형식, 두 조건의 조합별로 확인한다. 동일한 원본·정답 영역·IoU·박스 역할로
+전후 누락, 과분리, 재현율, 정밀도, 중복 영역을 합친 재현율, 번호 일치율을
+비교한다. 번호 일치율은 원래 번호가 있는 매칭 쌍만 분모로 사용한다. 이미지
+경고 건수는 오탐 여부를 원본과 대조한다. 정답 영역이 없으면 정확도는 미측정이며
+누락 파일과 처리 예외는 평가 건수에서 제외한다. 합성 회귀 결과는 실자료
+정확도에 합산하지 않는다. 원본과 오버레이는 Git과 외부 서비스에 보내지 않는다.
+
 ## Current Baseline
 
 2026-06-20 v55 full-display 감사 기준:
