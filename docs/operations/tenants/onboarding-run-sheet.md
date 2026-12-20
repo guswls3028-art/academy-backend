@@ -59,6 +59,7 @@ G1 뒤에는 위임·Pages 연결, 코드·브랜딩, 운영 DB·구독·계정 
   - 증거:
 - [ ] **G5 운영 DB·구독·안전 기본값**
   - 대상 ID·코드·도메인 dry-run. 운영 백엔드의 호환성과 충돌 없음을 확인한 뒤 실제 적용
+  - 운영 `run-api-management-remote.ps1`의 `provision_tenant`로 admin·storage·ai R2 읽기 자동 적용. apex와 `www`의 GET·HEAD + Range 및 `TENANT_R2_READ_PASS` 확인. 실패 시 DB 커밋과 Pages 활성 상태를 대조하고 동일 명령으로 누락분만 복구
   - `contract`면 계약값으로 `extend_subscription` dry-run과 실제 적용
   - `exempt`면 운영 SSM의 `BILLING_EXEMPT_TENANT_IDS`에 해당 ID만 추가하고
     기존 ID를 보존한 뒤 ASG 무중단 교체
@@ -107,8 +108,9 @@ cd C:\academy\backend
 명령은 읽기 전용이며 Tenant/Domain/Program, runtime host/CORS/CSRF, 브랜딩,
 기능 플래그, 구독 또는 예외, owner 중복·활성·usable password·최초 비밀번호
 변경, 메시징 모드, 안전 기본값 중 하나라도
-다르면 실패한다. DNS/Pages/인증서와 실제 R2 bucket CORS는 외부 경계이므로 이
-명령의 성공으로 대체하지 않고 G4·G6·G9의 실측 증거를 별도로 남긴다.
+다르면 실패한다. 위 운영 스크립트는 세 읽기 버킷의 정책과 실제 OPTIONS도 재검사한다.
+`TENANT_ONBOARDING_AUDIT_PASS`와 `TENANT_R2_READ_PASS`를 함께 기록한다.
+DNS·HTTPS, 영상 업로드, 실제 파일 열람은 G4·G6·G9에서 별도로 확인한다.
 
 ## 완료 판정
 
