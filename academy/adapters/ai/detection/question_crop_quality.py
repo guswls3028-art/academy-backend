@@ -50,15 +50,20 @@ def _cuts_figure(gray, box, *, photo=False):
     return False
 
 
-def _check_choices(info, boxes, flags):
+def choice_rows(info):
+    """Keep numeric extents only, for rechecking adjusted display crops."""
     sx, sy = info.get("render_scale_x"), info.get("render_scale_y")
     if not sx or not sy:
-        return
-    for block in info.get("text_blocks") or ():
-        if not _CHOICES.match(block.text):
-            continue
-        x0, x1 = block.x0 * sx, block.x1 * sx
-        top, bottom = block.y0 * sy, block.y1 * sy
+        return []
+    return [
+        (b.x0 * sx, b.x1 * sx, b.y0 * sy, b.y1 * sy, sx, sy)
+        for b in info.get("text_blocks") or () if _CHOICES.match(b.text)
+    ]
+
+
+def _check_choices(info, boxes, flags):
+    rows = info["choice_rows"] if "choice_rows" in info else choice_rows(info)
+    for x0, x1, top, bottom, sx, sy in rows:
         # Assign only to the nearest preceding crop in the same column.
         owners = [(y, i) for i, (x, y, w, _) in enumerate(boxes)
                   if x - sx <= x0 < x + w and y <= top + sy]

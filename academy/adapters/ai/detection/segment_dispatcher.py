@@ -2283,7 +2283,7 @@ def segment_questions_multipage(
                                       # (페이지 image_path들이 이 디렉터리에 살아 있음)
         }
     """
-    from academy.adapters.ai.detection.question_crop_quality import crop_warnings
+    from academy.adapters.ai.detection.question_crop_quality import choice_rows, crop_warnings
 
     if _is_pdf(image_path):
         page_infos, boxes_per_page, regions_per_page, tmp_dir = _collect_pdf_pages(
@@ -2310,7 +2310,9 @@ def segment_questions_multipage(
             bbox_meta = list(info.get("text_box_meta") or [])
             if len(bbox_meta) != len(boxes):
                 bbox_meta = []
+            info["choice_rows"] = choice_rows(info)
             pages.append({
+                "choice_rows": info["choice_rows"],
                 "page_index": idx,
                 "image_path": info["image_path"],
                 "boxes": boxes,

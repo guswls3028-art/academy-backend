@@ -81,6 +81,34 @@ def test_cut_figure_and_choice_belong_to_the_same_column_only(tmp_path):
     assert crop_warnings(info, boxes, []) == []
 
 
+def test_matchup_rechecks_actual_uploaded_padding_and_replacement_crops(tmp_path, monkeypatch):
+    from academy.application.use_cases.ai.pipelines import matchup_pipeline
+    import apps.infrastructure.storage.r2 as r2
+
+    image = np.full((500, 640), 255, np.uint8)
+    cv2.rectangle(image, (52, 80), (202, 204), 0, 2)
+    path = str(tmp_path / "scan.png")
+    assert cv2.imwrite(path, image)
+    page = {"page_index": 0, "image_path": path, "boxes": [(20, 20, 240, 143)],
+            "choice_rows": [(38, 210, 210, 227, 2, 2)]}
+    question = {"image_path": path, "number": 1, "page_index": 0, "bbox": [20, 20, 240, 143],
+                "meta_extra": {"segmentation_flags": ["clean_pdf_v2", "figure_clipped"]}}
+    monkeypatch.setattr(r2, "upload_fileobj_to_r2_storage", lambda **kwargs: None)
+    monkeypatch.setenv("MATCHUP_OVER_CROP_PADDING", "0")
+    for height, expected in [(222, []), (161, ["choices_clipped", "figure_clipped"])]:
+        question["bbox"][3] = height
+        matchup_pipeline._upload_cropped_images([question], "17", "23", "quality")
+        try:
+            matchup_pipeline._check_uploaded_crops([page], [question])
+            assert question["meta_extra"]["segmentation_flags"] == ["clean_pdf_v2", *expected]
+            assert "_uploaded_box" not in question
+        finally:
+            Path(question.pop("cropped_image_path")).unlink()
+    invalid = {"image_path": path, "number": 2, "page_index": 0, "bbox": [720, 20, 40, 40]}
+    matchup_pipeline._upload_cropped_images([invalid], "17", "23", "invalid-quality")
+    assert "image_key" not in invalid
+
+
 def test_photo_edges_shadows_and_page_rules_are_not_diagrams(tmp_path):
     image = np.full((1600, 1200), 245, np.uint8)
     image[:, :85] = 35

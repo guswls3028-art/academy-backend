@@ -138,7 +138,9 @@ POST 준비→선택 페이지 조회→자르기 저장→재조회, 실패·�
 벗어났는지도 확인한다. 이 검사는 누락 가능성을 알리는 보조 신호이며,
 이미지에 선택지 다섯 개가 없다는 이유로 경고하지 않는다.
 
-매치업은 `meta.segmentation_flags`에 `question_overlap`, `figure_clipped`,
+매치업은 모델 보정·조각 합치기·여백 확장으로 좌표가 달라지면 실제 업로드한
+영역으로 다시 검사한다. 영역이 페이지 밖이면 페이지 전체를 대신 보내지 않고
+누락으로 표시한다. `meta.segmentation_flags`에 `question_overlap`, `figure_clipped`,
 `choices_clipped`, `image_missing`을 보존한다. 저장된 자동 문항에 이미지 경고가 있으면
 정밀 분리 대신 `coarse_split`으로 검수를 권한다. 기존의 더 낮은 품질 등급과
 추천 허용 정책은 유지한다. 수동·승인 행과 충돌해 저장되지 않은 자동 후보는 제외한다.
