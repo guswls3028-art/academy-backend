@@ -26,9 +26,14 @@ def report_enrollment(tenant, enrollment_id):
                              tenant=tenant, lecture__tenant=tenant, student__tenant=tenant, student__deleted_at__isnull=True)
 
 
-def report_series(tenant, lecture, current, *, student_view):
+def report_series(tenant, target, current, *, student_view):
+    explicit = ExamEnrollment.objects.filter(exam_id=OuterRef("pk"))
+    sessions = SessionEnrollment.objects.filter(tenant=tenant, session__lecture=target.lecture,
+                                                enrollment=target, session__exams=OuterRef("pk"))
     exams = Exam.objects.filter(tenant=tenant, exam_type=Exam.ExamType.REGULAR, is_active=True,
-                                sessions__lecture=lecture, review_report_profile__enabled=True)
+                                sessions__lecture=target.lecture, review_report_profile__enabled=True).filter(
+        Q(Exists(explicit.filter(enrollment=target))) | (~Exists(explicit) & Exists(sessions))
+    )
     if student_view:
         exams = exams.filter(student_results_published=True)
     rounds = {}

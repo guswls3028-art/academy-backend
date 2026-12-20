@@ -104,6 +104,10 @@ class WeeklyOmrTests(TestCase):
         response = self.submit(rev, photo_id=photo_id)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIsNone(response.data["correct"])
+        status = self.client_for(self.user).get(
+            f"/api/v1/homeworks/{self.homework.pk}/weekly-omr/report/", {"enrollment_id": self.enrollment.pk},
+        )
+        self.assertEqual(status.data["rounds"], [{"number": 1, "complete": True}])
         remove_url = f"{media_url}{photo_id}/"
         remove = APIRequestFactory().delete(remove_url, {"enrollment_id": self.enrollment.pk}, format="json")
         remove.tenant = self.tenant
@@ -334,6 +338,7 @@ class WeeklyOmrTests(TestCase):
         self.assertIsNone(first["sources"][0]["class_wrong_pct"])
         self.assertEqual(first["types"][0]["personal_pct"], 50.0)
         latest = student.get(f"/api/v1/homeworks/{next_day.pk}/weekly-omr/report/", target).data
+        self.assertEqual(latest["rounds"], [{"number": 1, "complete": True}, {"number": 2, "complete": False}])
         self.assertEqual(latest["types"], [])
         self.assertEqual(latest["cumulative_types"], first["types"])
         self.assertEqual(latest["cumulative_sources"], first["sources"])

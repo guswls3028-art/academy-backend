@@ -17495,6 +17495,12 @@
             },
             "type": "array"
           },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewRound"
+            },
+            "type": "array"
+          },
           "school": {
             "type": "string"
           },
@@ -17652,6 +17658,21 @@
           "students",
           "threshold_ms",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ReviewRound": {
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "number": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "complete",
+          "number"
         ],
         "type": "object"
       },
@@ -17918,6 +17939,11 @@
           "attempted": {
             "type": "integer"
           },
+          "class_wrong_pct": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
           "correct": {
             "type": "integer"
           },
@@ -17933,6 +17959,7 @@
         },
         "required": [
           "attempted",
+          "class_wrong_pct",
           "correct",
           "cumulative_attempted",
           "cumulative_correct",
@@ -28085,6 +28112,12 @@
             },
             "type": "array"
           },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/WeeklyOmrWeekStatus"
+            },
+            "type": "array"
+          },
           "school": {
             "type": "string"
           },
@@ -28134,6 +28167,7 @@
           "lecture",
           "lecture_id",
           "questions",
+          "rounds",
           "school",
           "session_id",
           "sources",
@@ -28434,6 +28468,21 @@
           "correct",
           "personal_pct",
           "question_type"
+        ],
+        "type": "object"
+      },
+      "WeeklyOmrWeekStatus": {
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "number": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "complete",
+          "number"
         ],
         "type": "object"
       },

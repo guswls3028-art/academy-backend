@@ -83,11 +83,11 @@ def benchmark(rates, *, visible, show_count):
             "rate": round(sum(rates) / len(rates), 1) if available else None}
 
 
-def initial_item_rows(*, tenant, exam, target, rows, scores, structure):
+def initial_item_rows(*, tenant, rows, scores, structure):
     snapshots, attempts = {}, {}
     for result in rows:
         key = (result.target_id, result.enrollment_id)
-        if key not in scores or (result.target_id != exam.id and result.enrollment_id != target.id):
+        if key not in scores:
             continue
         attempt_id = scores[key].initial.attempt_id
         if result.attempt_id == attempt_id:
@@ -117,7 +117,7 @@ def initial_item_rows(*, tenant, exam, target, rows, scores, structure):
 def report(tenant, exam, target, *, student_view):
     if not ReviewExamReportProfile.objects.filter(exam=exam, enabled=True).exists():
         return {"status": "unconfigured"}
-    rounds = report_series(tenant, target.lecture, exam, student_view=student_view)
+    rounds = report_series(tenant, target, exam, student_view=student_view)
     if not rounds:
         return {"status": "ambiguous_session"}
     by_exam = {r["id"]: r for r in rounds}
@@ -140,7 +140,7 @@ def report(tenant, exam, target, *, student_view):
         return {"status": "ungraded"}
     school = school_key(target.student)
     school_members = {r.enrollment_id for r in rows if school and school_key(r.enrollment.student) == school}
-    items = initial_item_rows(tenant=tenant, exam=exam, target=target, rows=rows, scores=confirmed, structure=structure)
+    items = initial_item_rows(tenant=tenant, rows=rows, scores=confirmed, structure=structure)
     own_items = items.get(own, {})
     rates, school_rates, raw_scores = defaultdict(list), defaultdict(list), defaultdict(list)
     score_totals = defaultdict(list)
@@ -153,9 +153,12 @@ def report(tenant, exam, target, *, student_view):
             school_rates[eid].append(rate)
     counts_by_structure = question_counts(tenant, structure.values())
     trends = []
+    completion = {}
     for r in rounds:
         eid = r["id"]
         mine = confirmed.get((eid, target.pk))
+        number = r["sessions__order"]
+        completion[number] = completion.get(number, False) or mine is not None
         if not mine:
             continue
         allow = not student_view or r["student_rank_published"]
@@ -174,6 +177,10 @@ def report(tenant, exam, target, *, student_view):
     # Per-question denominators include graded items only. Total-only scores never create invented marks.
     all_misses, school_misses = defaultdict(list), defaultdict(list)
     current_types, accumulated = defaultdict(list), defaultdict(list)
+    # Suppress a whole type if a single contributing exam has a private or tiny sample.
+    type_totals = defaultdict(Counter)
+    type_members = defaultdict(set)
+    hidden_types = set()
     for (eid, enrollment_id), marks in items.items():
         labels = by_exam[eid]["review_report_profile__question_types"]
         for qid, correct in marks.items():
@@ -181,8 +188,13 @@ def report(tenant, exam, target, *, student_view):
                 all_misses[qid].append(0 if correct else 100)
                 if enrollment_id in school_members:
                     school_misses[qid].append(0 if correct else 100)
+            label, _ = question_fields(labels.get(str(qid), ""))
+            if student_view and not by_exam[eid]["student_rank_published"]:
+                hidden_types.add(label)
+            type_members[eid, label].add(enrollment_id)
+            type_totals[label]["count"] += 1
+            type_totals[label]["wrong"] += int(not correct)
             if enrollment_id == target.pk:
-                label, _ = question_fields(labels.get(str(qid), ""))
                 accumulated[label].append(correct)
                 if eid == exam.pk:
                     current_types[label].append(correct)
@@ -196,13 +208,17 @@ def report(tenant, exam, target, *, student_view):
                                       show_count=count_visible)}
                  for q in report_questions(exam) for label, source in [question_fields(labels.get(str(q["id"]), ""))]]
     types = []
+    hidden_types.update(label for (_, label), members in type_members.items() if len(members) < 3)
     for label, solved in sorted(accumulated.items()):
         here = current_types[label]
+        totals = type_totals[label]
         types.append({"label": label, "correct": sum(here), "attempted": len(here),
+                      "class_wrong_pct": None if label in hidden_types else percent(totals["wrong"], totals["count"]),
                       "cumulative_correct": sum(solved), "cumulative_attempted": len(solved)})
     allow_series = not student_view or all(r["student_rank_published"] for r in rounds)
     complete = [round(sum(scores), 2) for scores in score_totals.values() if len(scores) == len(rounds)]
     return {"status": "ready", "student_name": target.student.name, "lecture": target.lecture.title,
+            "rounds": [{"number": n, "complete": value} for n, value in completion.items()],
             "sources": source_summaries(questions), "percentiles": thresholds(raw_scores[exam.pk], visible),
             "leaders": anonymous_leaders(raw_scores[exam.pk], visible),
             "cumulative_leaders": anonymous_leaders(complete, allow_series),

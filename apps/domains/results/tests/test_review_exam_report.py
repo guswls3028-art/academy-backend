@@ -116,7 +116,7 @@ class ReviewExamReportTests(TestCase):
         self.assertEqual(data["questions"][0]["label"], "독해")
         self.assertEqual(data["questions"][1]["school"], {"count": 3, "rate": 33.3})
         self.assertEqual(data["questions"][1]["class"], {"count": 6, "rate": 16.7})
-        self.assertEqual(data["types"][0], {"label": " 유형 B ", "correct": 0, "attempted": 1, "cumulative_correct": 0, "cumulative_attempted": 2})
+        self.assertEqual(data["types"][0], {"label": " 유형 B ", "correct": 0, "attempted": 1, "cumulative_correct": 0, "cumulative_attempted": 2, "class_wrong_pct": 16.7})
         self.assertNotIn("QA student 1", str(data))
         self.assertNotIn("synthetic submitted answer", str(data))
         solo = self.request(self.roster[3].student.user, mine).json()
@@ -134,6 +134,7 @@ class ReviewExamReportTests(TestCase):
         self.assertTrue(updated["questions"][1]["correct"])
         self.assertEqual(updated["questions"][1]["class"], {"count": None, "rate": None})
         self.assertFalse(updated["leaders"])
+        self.assertTrue(all(row["class_wrong_pct"] is None for row in updated["types"]))
         self.assertFalse(updated["cumulative_leaders"])
         self.assertTrue(all(value is None for value in updated["percentiles"].values()))
         self.assertIsNone(updated["sources"][0]["class_wrong_pct"])
@@ -207,3 +208,16 @@ class ReviewExamReportTests(TestCase):
         self.assertEqual(anonymous_leaders(scores, True), [])
         self.assertIsNone(top_thirty_mean(scores, False))
         self.assertIsNone(top_thirty_mean(scores[:6], True))
+
+    def test_round_status_skips_unassigned_and_unpublished_exams_and_shows_missing_score(self):
+        for i in range(3):
+            self.enable(i)
+        target = self.roster[0]
+        path = f"me/exams/{self.exams[2].pk}/review-report/"
+        Result.objects.filter(target_id=self.exams[1].pk, enrollment=target).delete()
+        expected = [{"number": 1, "complete": True}, {"number": 2, "complete": False}, {"number": 3, "complete": True}]
+        self.assertEqual(self.request(target.student.user, path).json()["rounds"], expected)
+        apps.get_model("exams", "ExamEnrollment").objects.filter(exam=self.exams[1], enrollment=target).delete()
+        self.exams[0].student_results_published = False
+        self.exams[0].save(update_fields=["student_results_published"])
+        self.assertEqual(self.request(target.student.user, path).json()["rounds"], expected[2:])

@@ -136,7 +136,13 @@ class WeeklyOmrTypeResult(serializers.Serializer):
     attempted = serializers.IntegerField()
 
 
+class WeeklyOmrWeekStatus(serializers.Serializer):
+    number = serializers.IntegerField()
+    complete = serializers.BooleanField()
+
+
 class WeeklyOmrReport(serializers.Serializer):
+    rounds = WeeklyOmrWeekStatus(many=True)
     student_name = serializers.CharField()
     school = serializers.CharField(allow_blank=True)
     grade = serializers.IntegerField(allow_null=True)

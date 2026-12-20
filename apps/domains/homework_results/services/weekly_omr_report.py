@@ -41,11 +41,14 @@ def weekly_report(tenant, anchor, *, staff):
     cohort = available.filter(homework_id__in=days).annotate(choices=Subquery(latest)).values_list(
         "homework_id", "enrollment_id", "choices",
     )
+    completion = {day.week: False for day in days.values()}
     graded_count = Counter()
     correct_sum = Counter()
     question_hits = Counter()
     personal_answers = {}
     for homework_id, enrollment_id, choices in cohort.iterator():
+        if enrollment_id == enrollment and choices is not None:
+            completion[days[homework_id].week] = True
         if not choices:
             continue
         key = days[homework_id].answer_key
@@ -110,6 +113,7 @@ def weekly_report(tenant, anchor, *, staff):
     weakest = min(rates.values(), default=None)
     revision = latest_comment(tenant, anchor)
     return {
+        "rounds": [{"number": n, "complete": value} for n, value in completion.items()],
         "session_id": anchor.session_id, "comment": revision.comment if revision else "",
         "comment_version": revision.version if revision else 0, "questions": questions,
         "enrollment_id": enrollment, "lecture": lecture.title, "lecture_id": lecture.pk, "week": week,

@@ -57,7 +57,13 @@ class ReviewItem(serializers.Serializer):
         return {**super().get_fields(), "class": ReviewBenchmark()}
 
 
+class ReviewRound(serializers.Serializer):
+    number = serializers.IntegerField()
+    complete = serializers.BooleanField()
+
+
 class ReviewTypeTotals(serializers.Serializer):
+    class_wrong_pct = serializers.FloatField(allow_null=True)
     label = serializers.CharField(allow_blank=True)
     correct = serializers.IntegerField()
     attempted = serializers.IntegerField()
@@ -74,6 +80,7 @@ class ReviewSourceTotals(serializers.Serializer):
 
 
 class ReviewExamReport(serializers.Serializer):
+    rounds = ReviewRound(many=True, required=False)
     sources = ReviewSourceTotals(many=True, required=False)
     percentiles = serializers.DictField(child=serializers.FloatField(allow_null=True), required=False)
     leaders = serializers.ListField(child=serializers.FloatField(), required=False)
