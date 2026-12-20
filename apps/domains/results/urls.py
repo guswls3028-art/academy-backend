@@ -65,6 +65,9 @@ from apps.domains.results.views.question_stats_views import (
 )
 
 from apps.domains.results.views.wrong_note_view import WrongNoteView
+from apps.domains.results.views.wrong_note_templates import (
+    WrongNoteForms, WrongNoteFormDetail, WrongNoteFormSample, WrongNotePreview,
+)
 from apps.domains.results.views.wrong_note_batch_view import (
     WrongNoteRangeView, WrongNoteBatchCreateView, WrongNoteBatchDetailView,
     WrongNoteBatchDownloadView, WrongNoteBatchRetryView,
@@ -223,6 +226,10 @@ urlpatterns = [
         name="admin-clinic-targets-waive-missing",
     ),
     path("wrong-notes", WrongNoteView.as_view(), name="wrong-note"),
+    path("wrong-notes/forms/", WrongNoteForms.as_view(), name="wrong-note-forms"),
+    path("wrong-notes/forms/sample/", WrongNoteFormSample.as_view(), name="wrong-note-form-sample"),
+    path("wrong-notes/forms/preview/", WrongNotePreview.as_view(), name="wrong-note-form-preview"),
+    path("wrong-notes/forms/<int:pk>/", WrongNoteFormDetail.as_view(), name="wrong-note-form"),
     path("wrong-notes/range/", WrongNoteRangeView.as_view(), name="wrong-note-range"),
     path("wrong-notes/batches/", WrongNoteBatchCreateView.as_view(), name="wrong-note-batch-create"),
     path("wrong-notes/batches/<int:batch_id>/", WrongNoteBatchDetailView.as_view(), name="wrong-note-batch"),

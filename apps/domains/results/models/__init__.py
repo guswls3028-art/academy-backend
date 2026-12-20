@@ -6,6 +6,7 @@ from .result_item import ResultItem
 from .result_fact import ResultFact
 from .exam_attempt import ExamAttempt
 from .wrong_note_pdf import WrongNoteBatch, WrongNotePDF
+from .wrong_note_template import WrongNoteTemplate
 from .exam_result import ExamResult
 from .score_edit_draft import ScoreEditDraft
 from .student_reported_score import StudentReportedScore
@@ -20,6 +21,7 @@ __all__ = [
     "ExamAttempt",
     "WrongNotePDF",
     "WrongNoteBatch",
+    "WrongNoteTemplate",
     "ExamResult",
     "ScoreEditDraft",
     "StudentReportedScore",

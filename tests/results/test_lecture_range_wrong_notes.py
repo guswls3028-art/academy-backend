@@ -82,11 +82,16 @@ class LectureRangePrintTests(TestCase):
         self.stack.enter_context(patch(service + "wrong_note_pdf_service.get_object_bytes_r2_storage",
                                        side_effect=lambda *, key, **kwargs: self.images.get(key)))
         self.stack.enter_context(patch(service + "wrong_note_pdf_service.upload_fileobj_to_r2_storage", side_effect=save))
-        self.stack.enter_context(patch(service + "wrong_note_pdf_service.delete_object_r2_storage"))
-        self.stack.enter_context(patch(service + "wrong_note_batch_archive.upload_fileobj_to_r2_storage", side_effect=save))
+        self.stack.enter_context(patch(service + "wrong_note_pdf_service.delete_object_r2_storage",
+                                       side_effect=lambda *, key, **kwargs: self.objects.pop(key, None)))
+        self.archive_upload = self.stack.enter_context(patch(
+            service + "wrong_note_batch_archive.upload_fileobj_to_r2_storage", side_effect=save,
+        ))
         self.stack.enter_context(patch(service + "wrong_note_batch_archive.copy_storage_object_to_file", side_effect=copy))
-        self.stack.enter_context(patch("apps.domains.results.views.wrong_note_batch_view.generate_presigned_get_url_storage",
-                                       side_effect=lambda *, key, **kwargs: key))
+        self.sign = self.stack.enter_context(patch(
+            "apps.domains.results.views.wrong_note_batch_view.generate_presigned_get_url_storage",
+            side_effect=lambda *, key, **kwargs: key,
+        ))
         self.stack.enter_context(patch("apps.domains.results.throttles.WrongNotePDFCreateThrottle.allow_request", return_value=True))
 
     def make_exam(self, title, answers):
@@ -137,8 +142,9 @@ class LectureRangePrintTests(TestCase):
                          [("Midterm", 2), ("Worksheet", 3)])
         first = self.request("post", "batches/", self.payload)
         self.assertEqual(first.status_code, 202, first.data)
+        self.assertEqual(first.data["output_format"], "pdf")
         batch_id = first.data["id"]
-        same = self.request("post", "batches/", self.payload)
+        same = self.request("post", "batches/", {**self.payload, "output_format": "pdf"})
         self.assertEqual(same.data["id"], batch_id)
         self.assertEqual(len(self.queue), 1)
         path = f"batches/{batch_id}/"
@@ -146,6 +152,7 @@ class LectureRangePrintTests(TestCase):
         self.assertEqual(self.consume(), "DONE")
         self.assertEqual(self.consume(), "DONE")
         self.assertEqual(self.request("get", path).data["status"], "DONE")
+        self.assertEqual(self.request("get", path + "download/", {"variant": "combined"}).status_code, 400)
         key = self.request("get", path + "download/").data["url"]
         with zipfile.ZipFile(io.BytesIO(self.objects[key])) as archive:
             self.assertEqual(len(archive.namelist()), 2)
@@ -249,6 +256,134 @@ class LectureRangePrintTests(TestCase):
         apps.get_model("core", "Program").objects.update_or_create(
             tenant=self.tenant, defaults={"feature_flags": {"jsw_academy": True}, "is_active": True},
         )
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_single_range_hwpx_requires_authorization_and_only_signs_the_child(self):
+        payload = {**self.payload, "students": self.payload["students"][:1], "output_format": "hwpx"}
+        for value in (None, "hwp", "zip", "PDF", ""):
+            self.assertEqual(self.request("post", "batches/", {**payload, "output_format": value}).status_code, 400)
+        self.assertEqual(self.request("post", "batches/", payload).status_code, 403)
+        self.assertFalse(WrongNoteBatch.objects.exists())
+        self.enable_custom()
+        created = self.request("post", "batches/", payload)
+        self.assertEqual(created.data["output_format"], "hwpx")
+        self.assertEqual(self.consume(), "DONE")
+        path = f"batches/{created.data['id']}/download/"
+        self.assertEqual(self.request("get", path, {"variant": "combined"}).status_code, 400)
+        result = self.request("get", path)
+        self.assertTrue(result.data["filename"].endswith(".hwpx"))
+        self.assertEqual(result.data["url"], WrongNotePDF.objects.get().file_path)
+        self.assertEqual(self.sign.call_args.kwargs["content_type"], "application/vnd.hancom.hwpx")
+        self.archive_upload.assert_not_called()
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_hwpx_batch_preserves_each_student_and_combines_the_same_sections_and_media(self):
+        from hwpx import HwpxDocument, validate_package
+        from lxml import etree
+
+        self.enable_custom()
+        payload = {**self.payload, "output_format": "hwpx", "document_options": {"title": "Final & Review"}}
+        batch_id = self.request("post", "batches/", payload).data["id"]
+        self.assertEqual(self.request("post", "batches/", payload).data["id"], batch_id)
+        path = f"batches/{batch_id}/"
+        download = path + "download/"
+        combined = {"variant": "combined"}
+        self.assertEqual(self.consume(), "DONE")
+        self.assertEqual(self.request("get", download, combined).status_code, 409)
+        self.assertEqual(self.consume(), "DONE")
+        self.assertEqual(self.request("get", path).data["output_format"], "hwpx")
+        self.assertEqual(self.request("get", download, {"variant": "other"}).status_code, 400)
+        self.assertNotEqual(self.request("post", "batches/", {**payload, "output_format": "pdf"}).data["id"], batch_id)
+        separate = self.request("get", download)
+        self.assertTrue(separate.data["filename"].endswith(".zip"))
+        self.assertEqual(self.sign.call_args.kwargs["content_type"], "application/zip")
+        single = self.request("get", download, combined)
+        self.assertEqual(single.data, self.request("get", download, combined).data)
+        self.assertTrue(single.data["filename"].endswith(".hwpx"))
+        self.assertEqual(self.sign.call_args.kwargs["content_type"], "application/vnd.hancom.hwpx")
+        merged = self.objects[single.data["url"]]
+        self.assertTrue(validate_package(merged).ok)
+
+        def read_sections(data):
+            with zipfile.ZipFile(io.BytesIO(data)) as package:
+                manifest = etree.fromstring(package.read("Contents/content.hpf"))
+                files = {item.get("id"): item.get("href") for item in manifest.findall(".//{*}item")}
+                count = int(etree.fromstring(package.read("Contents/header.xml")).get("secCnt"))
+                records = []
+                for i in range(count):
+                    section = etree.fromstring(package.read(files[f"section{i}"]))
+                    images = [package.read(files[img.get("binaryItemIDRef")]) for img in section.findall(".//{*}img")]
+                    records.append(("".join(section.itertext()), images, section.find("{*}p").get("pageBreak")))
+                return records
+
+        originals = []
+        with zipfile.ZipFile(io.BytesIO(self.objects[separate.data["url"]])) as archive:
+            self.assertEqual(len(archive.namelist()), 2)
+            docs = WrongNotePDF.objects.filter(batch_id=batch_id).order_by("pk")
+            for name, doc in zip(archive.namelist(), docs, strict=True):
+                self.assertTrue(name.endswith(".hwpx"))
+                self.assertEqual(archive.read(name), self.objects[doc.file_path])
+                originals.append(read_sections(archive.read(name)))
+        self.assertIn("Alpha Final & Review", originals[0][0][0])
+        self.assertIn("Bravo Final & Review", originals[1][0][0])
+        self.assertNotIn("EX-TWO", "".join(record[0] for record in originals[0]))
+        self.assertNotIn("HW-ONE", "".join(record[0] for record in originals[1]))
+        self.assertNotEqual(originals[0][1][1][0], originals[1][1][1][0])
+        result = read_sections(merged)
+        self.assertEqual(result[len(originals[0])][2], "1")
+        self.assertEqual([r[:2] for r in result], [r[:2] for group in originals for r in group])
+        with HwpxDocument.open(merged) as document:
+            self.assertEqual(len(document.sections), len(result))
+        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
+            self.assertEqual(self.request("get", download, combined).status_code, 403)
+            self.assertEqual(self.request("post", path + "retry/").status_code, 403)
+        docs.filter(pk=docs[0].pk).update(file_path="tenants/0/results/wrong-notes/1.hwpx")
+        self.assertEqual(self.request("get", download, combined).status_code, 404)
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_partial_hwpx_archive_failure_removes_sibling_and_retries_in_original_format(self):
+        self.enable_custom()
+        payload = {**self.payload, "output_format": "hwpx"}
+        batch_id = self.request("post", "batches/", payload).data["id"]
+        path = f"batches/{batch_id}/"
+        self.assertEqual(self.consume(), "DONE")
+        first = WrongNotePDF.objects.get(status="DONE")
+        saved = self.objects[first.file_path]
+        save = self.archive_upload.side_effect
+
+        def interrupt(**kwargs):
+            if kwargs["key"].endswith(".zip"):
+                raise OSError("Interrupted upload")
+            save(**kwargs)
+
+        self.archive_upload.side_effect = interrupt
+        self.assertEqual(self.consume(), "FAILED")
+        self.assertEqual(self.objects, {first.file_path: saved})
+        self.assertEqual(self.request("get", path + "download/", {"variant": "combined"}).status_code, 409)
+        self.archive_upload.side_effect = save
+        retried = self.request("post", path + "retry/")
+        self.assertEqual(retried.data["output_format"], "hwpx")
+        self.assertEqual(self.consume(), "DONE")
+        self.assertEqual(WrongNotePDF.objects.filter(batch_id=batch_id, output_format="hwpx").count(), 3)
+        self.assertEqual(self.objects[first.file_path], saved)
+        for params in ({}, {"variant": "combined"}):
+            self.assertIn(self.request("get", path + "download/", params).data["url"], self.objects)
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_wrong_student_file_fails_closed_before_any_archive_upload(self):
+        self.enable_custom()
+        batch_id = self.request("post", "batches/", {**self.payload, "output_format": "hwpx"}).data["id"]
+        self.assertEqual(self.consume(), "DONE")
+        key = WrongNotePDF.objects.get(status="DONE").file_path
+        invalid = io.BytesIO(self.objects[key])
+        with zipfile.ZipFile(invalid, "a") as package:
+            # A section missing from the spine must not be silently left out of the combined document.
+            package.writestr("Contents/section999.xml", package.read("Contents/section0.xml"))
+        self.objects[key] = invalid.getvalue()
+        self.assertEqual(self.consume(), "FAILED")
+        self.archive_upload.assert_not_called()
+        self.assertEqual(self.request("get", f"batches/{batch_id}/download/").status_code, 409)
+        self.sign.assert_not_called()
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_options_are_authorized_and_data_only_on_single_and_batch(self):

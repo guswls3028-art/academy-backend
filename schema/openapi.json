@@ -1128,6 +1128,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "output_format": {
+            "default": "pdf",
+            "minLength": 1,
+            "pattern": "^(pdf|hwpx)$",
+            "type": "string"
+          },
           "students": {
             "items": {
               "$ref": "#/components/schemas/StudentSelectionRequest"
@@ -1155,6 +1161,10 @@
           "id": {
             "type": "integer"
           },
+          "output_format": {
+            "pattern": "^(pdf|hwpx)$",
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/WrongNoteDocumentStatus"
           },
@@ -1168,6 +1178,7 @@
         "required": [
           "detail",
           "id",
+          "output_format",
           "status",
           "students"
         ],
@@ -5099,6 +5110,61 @@
         ],
         "type": "string"
       },
+      "FormInfo": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "readOnly": true,
+            "type": "string"
+          },
+          "id": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FormInfoKindEnum"
+          },
+          "name": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "settings": {}
+        },
+        "required": [
+          "created_at",
+          "id",
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "FormInfoKindEnum": {
+        "description": "* `design` - 기본 양식\n* `pdf` - PDF\n* `hwpx` - 한글",
+        "enum": [
+          "design",
+          "pdf",
+          "hwpx"
+        ],
+        "type": "string"
+      },
+      "FormInputRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "settings": {}
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "GenderEnum": {
         "description": "* `M` - 남\n* `F` - 여",
         "enum": [
@@ -6595,6 +6661,14 @@
         "enum": [
           "exam",
           "homework"
+        ],
+        "type": "string"
+      },
+      "LayoutEnum": {
+        "description": "* `journal` - journal\n* `compact` - compact",
+        "enum": [
+          "journal",
+          "compact"
         ],
         "type": "string"
       },
@@ -28630,6 +28704,17 @@
             "minLength": 1,
             "pattern": "^#[0-9a-fA-F]{6}$",
             "type": "string"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/LayoutEnum"
+          },
+          "prompt": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "template_id": {
+            "minimum": 1,
+            "type": "integer"
           },
           "title": {
             "maxLength": 80,
@@ -58218,6 +58303,16 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "variant",
+            "schema": {
+              "enum": [
+                "combined"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -58347,6 +58442,190 @@
         ],
         "responses": {
           "200": {
+            "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/wrong-notes/forms/": {
+      "get": {
+        "operationId": "results_wrong_notes_forms_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FormInfo"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "post": {
+        "operationId": "results_wrong_notes_forms_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/FormInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormInfo"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/wrong-notes/forms/preview/": {
+      "get": {
+        "description": "Preview the very same completed file without requiring a public/CORS-enabled bucket.",
+        "operationId": "results_wrong_notes_forms_preview_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "batch_id",
+            "schema": {
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job_id",
+            "schema": {
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/wrong-notes/forms/sample/": {
+      "get": {
+        "operationId": "results_wrong_notes_forms_sample_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.hancom.hwpx": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/wrong-notes/forms/{id}/": {
+      "delete": {
+        "operationId": "results_wrong_notes_forms_destroy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
             "description": "No response body"
           }
         },
