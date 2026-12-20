@@ -31,6 +31,7 @@ from .config_helpers import (
     TEMPLATE_META,
     backfill_missing_sections,
     default_draft_config,
+    public_landing_config,
     validate_config,
 )
 from .images import InvalidLandingImage, normalize_image_references, resolve_image_urls
@@ -97,7 +98,7 @@ class LandingPublicView(APIView):
         if not pub_config.get("brand_name"):
             return Response({"has_landing": False}, status=200)
 
-        config = resolve_image_urls(pub_config, tenant_id=tenant.id)
+        config = public_landing_config(pub_config, tenant_id=tenant.id)
         data = {
             "has_landing": True,
             "template_key": config.get("template_key", landing.template_key),

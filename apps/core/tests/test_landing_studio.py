@@ -65,8 +65,8 @@ class LandingStudioTests(TestCase):
         old = f"https://test-admin.test.r2.example.com/{photo['key']}?expired=1"
         self.draft.update(logo_url=photo["key"], hero_image_url=old, hero_images=["", photo["url"]])
         self.draft["sections"].extend([
-            {"type": "instructor_profile", "items": [{"photo_url": old}]},
-            {"type": "hero_carousel", "items": [{"image_url": photo["url"]}]},
+            {"type": "instructor_profile", "enabled": True, "items": [{"photo_url": old}]},
+            {"type": "hero_carousel", "enabled": True, "items": [{"image_url": photo["url"]}]},
         ])
         first = self.save(self.draft, expected_updated_at=None)
         self.assertEqual(self.request(LandingPublicView).data, {"has_landing": False})
@@ -86,7 +86,9 @@ class LandingStudioTests(TestCase):
         sections = {section["type"]: section for section in public["sections"]}
         self.assertEqual(sections["hero_carousel"]["items"][0]["image_url"], photo["url"])
         self.assertEqual(sections["instructor_profile"]["items"][0]["photo_url"], photo["url"])
-        self.assertEqual(self.request(LandingAdminView).data["published_config"], public)
+        admin = self.request(LandingAdminView).data["published_config"]
+        self.assertEqual(admin["hero_images"], public["hero_images"])
+        self.assertEqual(admin["studio"], public["studio"])
 
     def test_legacy_uploads_create_new_versions_without_overwriting_published_media(self):
         original = self.asset("hero_slot", slot=2)
@@ -266,3 +268,90 @@ class LandingStudioTests(TestCase):
         self.assertEqual(public["items"], [selected])
         draft = next(s for s in page.draft_config["sections"] if s["type"] == "hit_reports")
         self.assertEqual(draft["items"], section["items"])
+
+    def test_hidden_sections_and_popup_are_removed_before_signing_only_for_visitors(self):
+        key = f"landing/{self.tenant.id}/hero.png"
+        self.draft.update(
+            tagline="Shared heading", subtitle="Shared subtitle", hero_image_url=key, hero_images=[key],
+            hero_primary_cta={"link": "/hidden-action"}, cta_link="/hidden-action",
+            notice_popup={"enabled": False, "title": "Hidden popup", "link": "/hidden-link"},
+            sections=[
+                {"type": "hero", "enabled": False, "order": 1, "hero_primary_cta": {"link": "/hidden-action"}},
+                {"type": "contact", "enabled": False, "order": 2},
+                {"type": "instructor_profile", "enabled": False, "order": 3, "items": [{"photo_url": key}]},
+                {"type": "hero_carousel", "enabled": False, "order": 4, "items": [{"image_url": key}]},
+                {"type": "about", "enabled": False, "order": 5, "description": "Hidden article"},
+                {"type": "hit_reports", "enabled": False, "order": 6, "items": [{"report_id": 42}]},
+                {"type": "features", "enabled": True, "order": 7, "title": "Visible"},
+            ],
+        )
+        self.save(self.draft)
+        self.assertEqual(self.request(LandingPublishView, "post").status_code, 200)
+        snapshot = self.page().published_config
+        self.sign.reset_mock()
+        public = self.request(LandingPublicView).data["config"]
+        self.sign.assert_not_called()
+        for section in public["sections"]:
+            if not section["enabled"]:
+                self.assertEqual(set(section), {"type", "enabled", "order"})
+        for hidden in (
+            "report_id", "Hidden", "/hidden", "hero_primary_cta", self.tenant.phone, self.tenant.address, key,
+        ):
+            self.assertNotIn(hidden, str(public))
+        self.assertEqual(public["notice_popup"], {"enabled": False})
+        self.assertIn("Visible", str(public))
+        self.assertEqual(public["tagline"], "Shared heading")
+        self.assertEqual(public["subtitle"], "Shared subtitle")
+        self.assertEqual(self.page().published_config, snapshot)
+        admin = self.request(LandingAdminView).data
+        for saved in (admin["draft_config"], admin["published_config"]):
+            self.assertIn("Hidden popup", str(saved))
+            self.assertIn("Hidden article", str(saved))
+            self.assertIn("?sig=new", str(saved))
+            self.assertIn("report_id", str(saved))
+        restored = admin["draft_config"]
+        for section in restored["sections"]:
+            if section["type"] in ("hero", "contact", "hero_carousel", "instructor_profile", "about"):
+                section["enabled"] = True
+        restored["notice_popup"]["enabled"] = True
+        self.save(restored)
+        self.assertEqual(self.request(LandingPublishView, "post").status_code, 200)
+        reopened = self.request(LandingPublicView).data["config"]
+        self.assertIn("?sig=new", str(reopened))
+        self.assertIn("Hidden article", str(reopened))
+        self.assertIn("Hidden popup", str(reopened))
+        self.assertEqual(reopened["contact"]["phone"], self.tenant.phone)
+
+    def test_popup_expiry_and_legacy_global_fields(self):
+        self.draft.pop("studio")
+        self.draft["hero_image_url"] = f"landing/{self.tenant.id}/hero.png"
+        for section in self.draft["sections"]:
+            section["enabled"] = False
+        for expiry, active in [("2020-01-01T00:00:00Z", False), ("bad", False), ("2099-01-01T00:00:00Z", True)]:
+            with self.subTest(expiry=expiry):
+                self.draft["notice_popup"] = {
+                    "enabled": True, "expire_at": expiry, "content": "Popup body", "link": "/notice",
+                }
+                self.save(self.draft, template_key="premium_dark")
+                self.assertEqual(self.request(LandingPublishView, "post").status_code, 200)
+                public = self.request(LandingPublicView).data["config"]
+                self.assertEqual(public["notice_popup"], self.draft["notice_popup"] if active else {"enabled": False})
+                self.assertEqual(public["contact"], self.draft["contact"])
+                self.assertIn("?sig=new", public["hero_image_url"])
+
+    def test_only_enabled_report_registration_reaches_landing_and_sitemap(self):
+        from apps.core.landing.views_sitemap import LandingSitemapView
+        from apps.domains.landing_public.services.matchup_guard import get_published_hit_report_ids
+        from apps.domains.matchup.views_hit_report import _is_report_in_published_landing
+
+        page = LandingPage.objects.create(tenant=self.tenant, is_published=True)
+        for enabled in (False, True):
+            section = {"type": "hit_reports", "enabled": enabled, "order": 0, "items": [{"report_id": 12}]}
+            page.published_config = {"brand_name": "Studio", "sections": [section]}
+            page.save()
+            public = self.request(LandingPublicView).data["config"]
+            self.assertEqual("report_id" in str(public), enabled)
+            sitemap = self.request(LandingSitemapView)
+            self.assertEqual(b"/landing/reports/12" in sitemap.content, enabled)
+            self.assertEqual(12 in get_published_hit_report_ids(self.tenant), enabled)
+            self.assertEqual(_is_report_in_published_landing(self.tenant, 12), enabled)
