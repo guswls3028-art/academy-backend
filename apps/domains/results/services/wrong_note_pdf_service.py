@@ -845,7 +845,7 @@ def generate_and_store_wrong_note_pdf(
 ) -> str:
     deadline_monotonic = time.monotonic() + PDF_GENERATION_DEADLINE_SECONDS
     options = getattr(job, "document_options", None)
-    if options:
+    if options or (getattr(job, "batch_id", None) and getattr(job, "output_format", "pdf") == "hwpx"):
         from apps.core.services.jsw_academy import jsw_enabled
         from apps.domains.results.services.wrong_note_document_options import normalize_options
 
@@ -912,7 +912,18 @@ def generate_and_store_wrong_note_pdf(
             "채점 또는 문항이 변경되었습니다. 최신 오답으로 다시 만들어 주세요."
         )
 
-    if str(getattr(job, "output_format", "") or "pdf") == "hwpx":
+    if options and (options.get("template_id") or options.get("layout") == "journal"):
+        from apps.domains.results.services.wrong_note_forms import render_form
+
+        try:
+            pdf_bytes = render_form(
+                job=job, tenant=tenant, enrollment=enrollment, items=items,
+                options=options, deadline_monotonic=deadline_monotonic,
+            )
+        except ValueError as exc:
+            raise WrongNotePDFStaleError(str(exc)) from exc
+        content_type = "application/vnd.hancom.hwpx" if job.output_format == "hwpx" else "application/pdf"
+    elif str(getattr(job, "output_format", "") or "pdf") == "hwpx":
         pdf_bytes = build_wrong_note_hwpx(
             document_options=options,
             enrollment=enrollment,

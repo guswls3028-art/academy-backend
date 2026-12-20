@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import timedelta
 
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.utils import timezone
 
@@ -18,10 +19,31 @@ from apps.support.results.wrong_note_pdf_dependencies import (
 
 logger = logging.getLogger(__name__)
 Status = WrongNotePDF.Status
+OutputFormat = WrongNotePDF.OutputFormat
 STOPPED = "생성이 중단되었습니다. 다시 시도하면 완료된 학생의 파일은 그대로 사용합니다."
 
 
-def create_batch(*, scope, lecture_id, tenant_id, first, last, students, document_options=None):
+def authorize_batch_format(tenant, output_format):
+    if output_format == OutputFormat.HWPX:
+        from apps.core.services.jsw_academy import jsw_enabled
+
+        if not jsw_enabled(tenant):
+            raise PermissionDenied("이 학원에서는 한글 오답노트 일괄 출력을 사용할 수 없습니다.")
+    elif output_format != OutputFormat.PDF:
+        raise RangeSelectionError("출력 형식을 다시 선택해 주세요.")
+
+
+def batch_output_format(documents):
+    formats = {doc.output_format for doc in documents}
+    if len(formats) != 1 or not formats.issubset(OutputFormat.values):
+        raise RangeSelectionError("출력 형식이 일치하지 않습니다. 학생을 다시 선택해 주세요.")
+    return formats.pop()
+
+
+def create_batch(*, scope, lecture_id, tenant, first, last, students,
+                 document_options=None, output_format=OutputFormat.PDF):
+    authorize_batch_format(tenant, output_format)
+    tenant_id = tenant.pk
     prepared = {}
     for student in students:
         enrollment_id = student["enrollment_id"]
@@ -38,7 +60,9 @@ def create_batch(*, scope, lecture_id, tenant_id, first, last, students, documen
             ],
             "source_fingerprint": build_wrong_note_source_fingerprint(total=len(items), items=items),
         }
-        # Do not change legacy batch keys when the caller omits custom layout.
+        # Preserve legacy PDF request keys, including explicit PDF requests.
+        if output_format != OutputFormat.PDF:
+            prepared[enrollment_id]["output_format"] = output_format
         if document_options:
             prepared[enrollment_id]["document_options"] = document_options
     data = [prepared[k] for k in sorted(prepared)]
@@ -58,7 +82,7 @@ def current_documents(batch, tenant_id):
     latest = {}
     for doc in batch.documents.filter(
         enrollment__tenant_id=tenant_id, enrollment__student__tenant_id=tenant_id,
-        enrollment__lecture_id=batch.lecture_id, lecture_id=batch.lecture_id,
+        enrollment__lecture_id=batch.lecture_id, lecture_id=batch.lecture_id, lecture__tenant_id=tenant_id,
     ).select_related("enrollment__student").order_by("pk"):
         latest[doc.enrollment_id] = doc
     return list(latest.values())
@@ -81,6 +105,10 @@ def advance_batch(batch_id, tenant_id):
             return
         docs = current_documents(batch, tenant_id)
         if len(docs) != batch.student_count or _ai_jobs(docs, tenant_id):
+            return
+        try:
+            batch_output_format(docs)
+        except RangeSelectionError:
             return
         doc = next((d for d in docs if d.status == Status.PENDING), None)
         if not doc:
@@ -125,8 +153,14 @@ def batch_status(batch, tenant_id):
         })
     states = {row["status"] for row in students}
     message = ""
-    if len(docs) != batch.student_count:
+    try:
+        output_format = batch_output_format(docs)
+    except RangeSelectionError as exc:
+        output_format, message = OutputFormat.PDF, str(exc)
+    if not docs or len(docs) != batch.student_count:
         state, message = Status.FAILED, "수강 정보가 변경되었습니다. 학생을 다시 선택해 주세요."
+    elif message:
+        state = Status.FAILED
     elif states == {Status.DONE}:
         state = Status.DONE
     elif any(not _stopped(job) for job in jobs.values()):
@@ -137,15 +171,18 @@ def batch_status(batch, tenant_id):
         state, message = Status.FAILED, STOPPED
     else:
         state = Status.PENDING
-    return {"id": batch.pk, "status": state, "students": students, "detail": message}
+    return {"id": batch.pk, "status": state, "students": students, "detail": message,
+            "output_format": output_format}
 
 
-def retry_batch(batch, tenant_id):
+def retry_batch(batch, tenant):
+    tenant_id = tenant.pk
     with transaction.atomic():
         locked = WrongNoteBatch.objects.select_for_update().get(pk=batch.pk, lecture__tenant_id=tenant_id)
         docs = current_documents(locked, tenant_id)
         if len(docs) != batch.student_count:
             raise RangeSelectionError("수강 정보가 변경되었습니다. 학생을 다시 선택해 주세요.")
+        authorize_batch_format(tenant, batch_output_format(docs))
         jobs = _ai_jobs(docs, tenant_id)
         for doc in docs:
             if doc.status != Status.FAILED:
@@ -160,6 +197,6 @@ def retry_batch(batch, tenant_id):
                 batch=batch, enrollment_id=doc.enrollment_id, lecture_id=batch.lecture_id,
                 from_session_order=doc.from_session_order, to_session_order=doc.to_session_order,
                 source_selection=doc.source_selection, source_fingerprint=doc.source_fingerprint,
-                document_options=doc.document_options,
+                document_options=doc.document_options, output_format=doc.output_format,
             )
         transaction.on_commit(lambda: advance_batch(batch.pk, tenant_id), robust=True)

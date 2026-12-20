@@ -25,6 +25,9 @@ class WrongNotePDFStatusSerializer(serializers.Serializer):
 
 
 class WrongNoteDocumentOptions(serializers.Serializer):
+    template_id = serializers.IntegerField(required=False, min_value=1)
+    layout = serializers.ChoiceField(required=False, choices=("journal", "compact"))
+    prompt = serializers.CharField(required=False, allow_blank=True, max_length=60)
     title = serializers.CharField(required=False, allow_blank=True, max_length=80)
     accent = serializers.RegexField(r"^#[0-9a-fA-F]{6}$", required=False)
     writing_space_mm = serializers.IntegerField(required=False, min_value=0, max_value=60)
@@ -46,10 +49,12 @@ def request_document_options(request):
     form = WrongNoteDocumentOptions(data=raw)
     if not form.is_valid():
         raise serializers.ValidationError({"document_options": form.errors})
-    return authorized_document_options(request.tenant, form.validated_data)
+    return authorized_document_options(
+        request.tenant, form.validated_data, output_format=str(request.data.get("output_format") or "pdf").lower(),
+    )
 
 
-def authorized_document_options(tenant, options):
+def authorized_document_options(tenant, options, *, output_format="pdf"):
     if not options:
         return None
     from apps.core.services.jsw_academy import jsw_enabled
@@ -57,6 +62,12 @@ def authorized_document_options(tenant, options):
 
     if not jsw_enabled(tenant):
         raise PermissionDenied("이 학원에서는 맞춤 오답노트 양식을 사용할 수 없습니다.")
+    if options.get("template_id"):
+        from apps.domains.results.models import WrongNoteTemplate
+        if not WrongNoteTemplate.objects.filter(
+            tenant=tenant, pk=options["template_id"], archived_at__isnull=True, kind=output_format,
+        ).exists():
+            raise serializers.ValidationError({"detail": "양식이 없거나 출력 형식이 다릅니다. 학원 양식을 다시 선택하세요."})
     return options
 
 
