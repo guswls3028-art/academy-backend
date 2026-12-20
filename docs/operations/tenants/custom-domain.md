@@ -37,7 +37,7 @@
 | G2 DNS 준비 | Cloudflare zone 생성, NS 1·2차 전달 | zone과 발급 NS |
 | G3 소스 준비 | 개별 등록 경계와 공유 서비스 안전 기본값 | 로컬 검사와 시각 검증 |
 | G4 운영 호환성·배포 | 대상 도메인과 기능에 필요한 변경을 정식 배포 | 정확한 운영 revision과 해당 배포 증거 |
-| G5 운영 DB | 프로비저닝·구독·메시징·안전 기본값 감사 | owner 전 audit PASS |
+| G5 운영 DB | 프로비저닝·R2 읽기 자동 적용·구독·메시징·안전 기본값 감사 | owner 전 DB 및 R2 감사 PASS |
 | G6 Pages·HTTPS | G2 위임 확인 직후 apex/`www` Pages·CNAME 연결 | Pages 상태·DNS 대상·인증서와 두 URL의 응답 |
 | G7 대표 계정 | G5 후 관리명령으로 원장과 요청된 학생·보호자 직접 등록 | 소유자 수와 role `owner` |
 | G8 실제 인계 | 커스텀 도메인 로그인·최초 비밀번호 변경·격리 확인 | owner 화면과 빈 초기 데이터 |
@@ -111,6 +111,7 @@ python -B scripts/codex/watch_tenant_release.py --backend <run>:<attempt>:<sha> 
 | 알림톡 | **기본 활성**: 공용 owner 채널·exact 승인 템플릿 사용. 별도 카카오 채널은 운영자가 provider 실조회와 template fingerprint 검증 후 활성화. 대표·관리자가 제품 화면에서 전체 사용을 끌 수 있음 | `messaging_is_active=true`와 채널/승인 봉투 audit; 공급사 credential을 문서에 남기지 않음 |
 | 결제·청구 | **명시 결정**: 기간 계약 또는 승인된 과금 제외 중 하나만 선택 | 만료·다음 결제일 또는 runtime exempt ID audit |
 | Video Batch·AI·Tools·공용 큐 | **공유형**: 고객별 worker/queue 목록 추가 금지, payload·DB·R2 key의 tenant scope 사용 | 정식 배포 worker/queue gate와 역할별 기능 smoke |
+| 브라우저에서 R2 파일 읽기 | **개별 origin 자동 등록**. 운영 등록 명령이 아래 세 버킷의 apex와 `www`를 수렴 | G5·G9 `TENANT_R2_READ_PASS` 및 해당 화면 검증 |
 | 일반 R2 다운로드·문서 변환 | **공유형**: tenant-prefixed key와 서명/CDN 경계 사용, 버킷 복제 금지 | 배포의 XLSX/PPT/R2 real-use smoke |
 | 제품 분석·오류 관측 | **공유형**: runtime tenant context 사용, 고객별 SDK 키 추가 금지 | 이벤트·로그의 tenant 식별과 타 tenant 미노출 |
 | 학생가입·클리닉 자동승인·영상 동시접속 제한 | **안전 기본값**: 수동승인, 수동승인, 제한 없음(0); 별도 승인 기능은 기본 온보딩 봉인 뒤 변경 | `safety.defaults` audit |
@@ -257,8 +258,9 @@ exact object delete를 실행한다. 같은 실행에서 별도 multipart upload
 서명 query, R2 credential은 출력하거나 증거 파일에 저장하지 않는다.
 
 공개 게시판의 PDF·변환 문서는 `R2_ADMIN_BUCKET`(운영 기본값 `academy-admin`)의
-서명된 GET URL을 사용한다. 홈페이지 테넌트를 추가할 때는 이 버킷의 기존 CORS도
-읽고, 신규 apex/`www`의 GET·HEAD와 `Range` 요청 헤더가 허용되는지 확인한다.
+서명된 GET URL을 사용한다. 홈페이지 사용 여부와 관계없이 모든 운영 테넌트에
+이 버킷과 설문 첨부·커뮤니티 미디어(`academy-storage`), 과제 미디어(`academy-ai`)의
+HTTPS apex 및 `www`에서 GET·HEAD와 `Range` 요청 헤더를 허용한다.
 부분 읽기를 위해 `Accept-Ranges`, `Content-Length`, `Content-Range`, `Content-Type`,
 `Content-Encoding` 응답 헤더를 노출한다. 기존 origin·메서드·규칙을 보존한 상태로
 정확한 신규 origin의 읽기 규칙을 수렴하며, 영상 업로드용 정책으로 전체 admin
@@ -403,6 +405,34 @@ cd C:\academy\backend
 ```powershell
 .\scripts\v1\run-api-management-remote.ps1 -Command 'provision_tenant saebom --tenant-id 10 --name "새봄수학" --domain saebom.com --login-title "새봄수학" --login-subtitle "saebom.com" --window-title "새봄수학" --logo-url /tenants/saebom/logo.png --primary-color "#123456"'
 ```
+
+### 운영 등록 시 R2 읽기 자동 설정
+
+전용 도메인과 공유 하위 주소 모두 위 `run-api-management-remote.ps1` 경로를 사용한다.
+등록은 운영자 환경의 최신 깨끗한 main에서 실행한다. `--dry-run`과 실패한 DB 명령은
+R2에 접근하지 않는다. 실제 `provision_tenant` 성공 뒤 운영자 스크립트가 배포 원본과
+공유 잠금을 확인하고 SSM에서 활성 테넌트 ID·코드·두 도메인의 소유 관계, 운영
+host/CORS/CSRF, 버킷명을 다시 읽는다. 기존 운영자 Cloudflare 인증으로 동일 계정의
+Academy Pages 프로젝트와 두 활성 바인딩을 확인한다. 공유 하위 주소는 G5에서
+DNS 공개 전일 수 있다. 동일 계정의 활성 `hakwonplus.com` 영역과 정확한 두 바인딩을
+확인한 경우에만 공개 전 `pending`을 허용한다. G6에서 HTTPS를 확인하고 G9 인계
+감사에서는 반드시 두 바인딩이 모두 활성 상태여야 한다. 앱이나 워커에 관리 키를 넣지 않는다.
+
+세 버킷의 정책을 먼저 읽고, 누락된 HTTPS 출처에만 위 읽기 권한을 추가한다.
+기존 쓰기 규칙을 확장하지 않는다. 저장 직전 재조회, 전체 정책 대조와 각 출처의
+GET·HEAD + Range OPTIONS를 통과해야 `TENANT_R2_READ_PASS`가 나온다. 객체 자체의
+인증과 테넌트별 키, 서명 URL, 별도 영상 업로드 절차는 그대로 유지한다.
+
+DB 커밋과 외부 정책 변경은 별개다. Pages 활성화 대기, 잠금 경합, 기존 규칙 충돌,
+정책 조회·적용 또는 검증 실패 시 G5를 미완료로 두고 현재 상태를 먼저 확인한다.
+시간 초과 시 기존 SSM 실행 결과부터 대조한다. 원인을 해소한 뒤 같은 등록 명령을 다시
+실행하면 기존 계정과 데이터를 보존하며 누락분만 반영한다. 기존 권한과 충돌하거나
+다른 변경이 감지되면 해당 규칙을 검토한다. 기존 정책 전체를 덮어쓰지 않는다.
+
+운영 `audit_tenant_onboarding`도 같은 스크립트로 실행한다. 읽기 전용으로 세 정책과
+실제 OPTIONS를 재검사하며 `TENANT_ONBOARDING_AUDIT_PASS`와 `TENANT_R2_READ_PASS`
+두 결과가 필요하다. Django 관리 명령 단독 실행은 외부 설정을 수행하지 않는다.
+오프라인 회귀 검사는 `scripts/v1/test-tenant-r2-read.ps1`을 사용한다.
 
 ### 대표 계정 표준 절차
 
@@ -583,7 +613,7 @@ cd C:\academy\backend
 .\scripts\v1\run-api-management-remote.ps1 -Command 'audit_tenant_onboarding saebom --tenant-id 10 --domain saebom.com --billing-mode contract --messaging-mode approved --require-owner --require-owner-handoff'
 ```
 
-G9 완료 증거에는 `TENANT_ONBOARDING_AUDIT_PASS`, backend/frontend 배포 revision,
+G9 완료 증거에는 `TENANT_ONBOARDING_AUDIT_PASS`, `TENANT_R2_READ_PASS`, backend/frontend 배포 revision,
 DNS·HTTPS, R2 probe, 1366/390 역할별 화면, 합성 QA tenant/user/object 0 readback을
 함께 연결한다. 하나라도 없으면 “부분 완료”이며 신규 테넌트 운영 완료로 보고하지
 않는다.

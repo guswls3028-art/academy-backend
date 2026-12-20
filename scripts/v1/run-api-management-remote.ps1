@@ -23,6 +23,11 @@ $wait = 0
 while ($wait -lt 60) {
     $inv = Invoke-AwsJson @("ssm", "get-command-invocation", "--command-id", $cid, "--instance-id", $ids[0], "--region", $script:Region, "--output", "json")
     if ($inv.Status -eq "Success") {
+        if ($Command.Trim() -cmatch '^(provision_tenant|audit_tenant_onboarding)(?:\s|$)') {
+            $operation = $Matches[1]
+            . (Join-Path $PSScriptRoot 'core/tenant-r2-read.ps1')
+            Complete-TenantReadAccess $operation $inv.StandardOutputContent
+        }
         Write-Host "Status: $($inv.Status)"
         Write-Host $inv.StandardOutputContent
         if ($inv.StandardErrorContent) { Write-Host $inv.StandardErrorContent -ForegroundColor Yellow }
