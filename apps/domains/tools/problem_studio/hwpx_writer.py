@@ -933,6 +933,8 @@ def build_hwpx_editable_wrong_note_document(
     meta_lines: list[str],
     problem_pages: list[dict[str, Any]],
     solution_pages: list[dict[str, Any]],
+    accent: str | None = None,
+    writing_space_mm: int | None = None,
 ) -> bytes:
     """Build a source-faithful wrong-note HWPX with editable annotation fields."""
 
@@ -969,11 +971,13 @@ def build_hwpx_editable_wrong_note_document(
         title_style_id = document.styles.ensure_run(
             bold=True,
             font=style.title_font_family,
+            color=accent,
             size=20,
         )
         heading_style_id = document.styles.ensure_run(
             bold=True,
             font=style.body_font_family,
+            color=accent,
             size=15,
         )
         body_style_id = document.styles.ensure_run(
@@ -1052,13 +1056,18 @@ def build_hwpx_editable_wrong_note_document(
                     visual=visual,
                     page_layout=problem_layout,
                     section=problem_section,
-                    max_height_mm=205.0,
+                    max_height_mm=205.0 if writing_space_mm is None else min(205.0, 217.0 - writing_space_mm),
                     height_fraction=0.72,
                 )
                 preview_lines.append(f"[{index}번 문제 원본 이미지]")
             else:
                 append_text(problem_section, "등록된 문제 이미지가 없습니다.")
-            append_text(problem_section, "내 풀이 메모: ")
+            if writing_space_mm is None or writing_space_mm >= 8:
+                append_text(problem_section, "내 풀이 메모: ")
+            if writing_space_mm:
+                # Editable lines keep the writing area below the problem inside the same column.
+                for _ in range(max(0, writing_space_mm // 8 - 1)):
+                    append_text(problem_section, "_____________________________")
 
         divider_section = document.add_section()
         _apply_page_layout_to_paragraph(divider_section.paragraphs[0], page_layout)

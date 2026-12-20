@@ -21,7 +21,7 @@ Status = WrongNotePDF.Status
 STOPPED = "생성이 중단되었습니다. 다시 시도하면 완료된 학생의 파일은 그대로 사용합니다."
 
 
-def create_batch(*, scope, lecture_id, tenant_id, first, last, students):
+def create_batch(*, scope, lecture_id, tenant_id, first, last, students, document_options=None):
     prepared = {}
     for student in students:
         enrollment_id = student["enrollment_id"]
@@ -38,6 +38,9 @@ def create_batch(*, scope, lecture_id, tenant_id, first, last, students):
             ],
             "source_fingerprint": build_wrong_note_source_fingerprint(total=len(items), items=items),
         }
+        # Do not change legacy batch keys when the caller omits custom layout.
+        if document_options:
+            prepared[enrollment_id]["document_options"] = document_options
     data = [prepared[k] for k in sorted(prepared)]
     names = [scope.students[k].student.name for k in sorted(prepared)]
     key = hashlib.sha256(json.dumps([tenant_id, names, data], sort_keys=True).encode()).hexdigest()
@@ -157,5 +160,6 @@ def retry_batch(batch, tenant_id):
                 batch=batch, enrollment_id=doc.enrollment_id, lecture_id=batch.lecture_id,
                 from_session_order=doc.from_session_order, to_session_order=doc.to_session_order,
                 source_selection=doc.source_selection, source_fingerprint=doc.source_fingerprint,
+                document_options=doc.document_options,
             )
         transaction.on_commit(lambda: advance_batch(batch.pk, tenant_id), robust=True)

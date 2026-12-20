@@ -1,5 +1,7 @@
 """Exercise the candidate's public API and verify the two students' actual ZIP members."""
 import io
+import os
+import uuid
 import re
 import time
 import zipfile
@@ -15,7 +17,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-from apps.core.models import OpsAuditLog
+from apps.core.models import OpsAuditLog, Program, TenantMembership
+from apps.core.services.development_qa_ownership import WRONG_NOTE_SETUP_SCHEMA
 from apps.core.models.user import user_display_username
 from apps.core.services.development_qa_queue_ack import require_acks
 from apps.domains.ai.models import AIJobModel
@@ -220,7 +223,7 @@ def verify_roster_and_homework(http, tenant, lesson, enrollment):
             require(homework.assignments.get().pk == original.pk, "Unchanged homework assignment replaced")
 
 
-def verify_offline_answers(http, exam, enrollment):
+def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
     path = f"results/admin/exams/{exam.pk}/enrollments/{enrollment.pk}/manual-answers/"
     questions = list(ExamQuestion.objects.filter(sheet__exam=exam).order_by("number"))
     answers = {str(q.pk): expected_answer(q.number) for q in questions}
@@ -232,6 +235,9 @@ def verify_offline_answers(http, exam, enrollment):
         saved = api(http, "POST", path, json={**payload, "preview_token": preview["preview_token"], "apply": True})
         require(saved["applied"] and saved["total_score"] == preview["total_score"], "Offline grade differs")
         version = saved["expected_version"]
+        if first_answer == "2" and on_first_save:
+            # The initial submission has a genuine wrong answer, unlike the corrected submission.
+            on_first_save()
     summary = api(http, "POST", f"exams/{exam.pk}/recalculate/", json={})
     require(summary["manual_graded"] == 1 and not summary["failed"], "Offline regrade failed")
     require(api(http, "GET", path)["answers"] == answers, "Regrade changed student answers")
@@ -436,6 +442,116 @@ def verify_student_exam(tenant, password, student, exam, first_session, graded_e
             "listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
 
 
+def enable_jsw_scenario(tenant, seal):
+    """Only the sealed, disposable wrong-note run may opt into the extra exercises."""
+    require(os.environ.get("ACADEMY_RUNTIME_ENV") == "development"
+            and tenant.code.startswith("qa-ymath-realuse-wn-")
+            and seal.action == "development.wrong-note.setup" and seal.result == "success"
+            and seal.target_tenant_id == tenant.pk and seal.payload.get("tenant_id") == tenant.pk
+            and seal.payload.get("tenant_code") == tenant.code and seal.payload.get("schema") == WRONG_NOTE_SETUP_SCHEMA,
+            "Unexpected development report scope")
+    program = Program.objects.get(tenant=tenant, is_active=True)
+    program.feature_flags = {**program.feature_flags, "jsw_academy": True}
+    program.save(update_fields=["feature_flags"])
+
+
+def download_custom_hwpx(url, key):
+    target = urlsplit(url)
+    require(target.scheme == "https" and target.netloc == urlsplit(settings.R2_ENDPOINT).netloc
+            and unquote(target.path) == f"/{settings.R2_STORAGE_BUCKET}/{key}", "Unexpected HWPX destination")
+    with requests.Session() as download:
+        download.trust_env = False
+        try:
+            response = download.get(url, timeout=(5, 45), allow_redirects=False)
+        except requests.RequestException:
+            raise CommandError("Development HWPX download failed") from None
+    require(response.status_code == 200 and len(response.content) < 20_000_000, "Invalid development HWPX")
+    return response.content
+
+
+def verify_custom_hwpx(http, tenant, exam, enrollment, seal):
+    path = "results/wrong-notes/documents/"
+    options = {"title": "QA English", "accent": "#16465C", "writing_space_mm": 48}
+    requested = api(http, "POST", path, 202, json={
+        "enrollment_id": enrollment.pk, "exam_id": exam.pk, "output_format": "hwpx", "document_options": options,
+    })
+    pk = requested["job_id"]
+    status = poll(lambda: api(http, "GET", f"{path}{pk}/"), lambda row: row["status"] == "DONE",
+                  lambda row: row["status"] == "FAILED", "Customized HWPX")
+    doc = WrongNotePDF.objects.get(pk=pk, enrollment=enrollment, enrollment__tenant=tenant, exam=exam)
+    key = f"tenants/{tenant.pk}/results/wrong-notes/{pk}.hwpx"
+    require(doc.file_path == key and doc.document_options == options and status["output_format"] == "hwpx",
+            "Saved custom print settings differ")
+    content = download_custom_hwpx(status["file_url"], key)
+    with zipfile.ZipFile(io.BytesIO(content)) as package:
+        require("QA English" in package.read("Contents/section0.xml").decode()
+                and "#16465C" in package.read("Contents/header.xml").decode().upper()
+                and package.read("Contents/section1.xml").count(b"_____________________________") == 5,
+                "Custom HWPX title, accent or writing space differs")
+    job_id = f"wrong-note-pdf-{pk}"
+    jobs = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id=job_id,
+                                     job_type="wrong_note_pdf_generation", source_id=str(pk))
+    job = poll(jobs.get, lambda row: row.status == "DONE" and row.completed_at is not None,
+               lambda row: row.status == "FAILED", "Custom HWPX terminal receipt", 45)
+    require_acks(seal, [job])
+    return job_id
+
+
+def verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer):
+    root = f"homeworks/{homework.pk}/weekly-omr/"
+    target = {"enrollment_id": enrollment.pk}
+    day = api(staff, "PUT", root, json={
+        "revision": None, "week": 1, "day": 1, "first_number": 1, "answer_key": "123",
+        "question_types": ["Grammar | QA", "Reading | QA", "Grammar | QA"], "threshold": 70, "online": True,
+    })["day"]
+    report = root + "report/"
+    comment = {**target, "comment": "QA teacher feedback", "comment_version": 0}
+    api(staff, "PUT", report, json=comment)
+    api(staff, "PUT", report, 409, json=comment)
+    base = f"results/admin/exams/{exam.pk}/review-report/"
+    settings_path = base + "settings/"
+    original = api(staff, "GET", settings_path)
+    api(staff, "PUT", settings_path, json={
+        "version": original["version"], "enabled": True,
+        "questions": [{"id": row["id"], "label": "Reading | QA"} for row in original["questions"]],
+    })
+    teacher_report = api(staff, "GET", base + f"{enrollment.pk}/")
+    require(teacher_report["status"] == "ready" and teacher_report["questions"][0]["source"] == "QA",
+            "Teacher report did not retain the paper source")
+    person = TenantMembership.objects.get(tenant=tenant, role="student", is_active=True, user=enrollment.student.user)
+    chat = "community/review-chat/"
+    room = api(staff, "POST", chat + "direct/", json={"member_ids": [person.pk]})["rooms"][0]["id"]
+    messages = chat + f"rooms/{room}/messages/"
+    message = {"client_id": str(uuid.uuid4()), "body": "QA staff message"}
+    sent = api(staff, "POST", messages, 201, json=message)
+    require(sent["id"] == api(staff, "POST", messages, json=message)["id"], "Message was not idempotent")
+    with requests.Session() as student:
+        login(student, tenant, user_display_username(enrollment.student.user), password)
+        api(student, "GET", report, 404, params={"enrollment_id": peer.pk})
+        api(student, "PUT", report, 403, json=comment)
+        api(student, "GET", settings_path, 403)
+        answer = {**target, "revision": day["revision"], "choices": "121"}
+        api(student, "POST", root + "submit/", 201, json=answer)
+        require(api(student, "POST", root + "submit/", json=answer)["attempt"] == 1, "Duplicate booklet attempt")
+        own = api(student, "GET", report, params=target)
+        require(own["comment"] == comment["comment"] and own["days"][0]["correct"] == 2
+                and own["rounds"] == [{"number": 1, "complete": True}]
+                and own["days"][0]["class_average_pct"] is None and "answer_key" not in own,
+                "Weekly answer readback or small-cohort privacy differs")
+        exam_report = api(student, "GET", f"results/me/exams/{exam.pk}/review-report/")
+        require(exam_report["status"] == "ready" and exam_report["rounds"] == teacher_report["rounds"]
+                and exam_report["trends"][-1]["score"] == exam.max_score
+                and exam_report["questions"][0]["class"]["rate"] is None, "Student report differs")
+        inbox = api(student, "GET", messages)["messages"]
+        require(len(inbox) == 1 and inbox[0]["body"] == message["body"], "Missing private teacher message")
+        api(student, "POST", chat + f"rooms/{room}/read/", json={"message_id": sent["id"]})
+        api(student, "POST", messages, 201, json={"client_id": str(uuid.uuid4()), "body": "QA student reply"})
+    history = api(staff, "GET", messages)["messages"]
+    require(len(history) == 2 and history[-1]["body"] == "QA student reply", "Private reply missing after reload")
+    require(api(staff, "GET", report, params=target)["days"][0]["correct"] == 2, "Teacher missing student response")
+    return {"weekly": True, "mock_exam": True, "private_chat": True}
+
+
 def run(tenant, password):
     lecture = Lecture.objects.filter(tenant=tenant).order_by("pk").first()
     lessons = list(Session.objects.filter(lecture=lecture, session_type="REGULAR").order_by("regular_order"))
@@ -517,11 +633,18 @@ def run(tenant, password):
         require(grading_state() == before, "Printing changed the approved keys or student grades")
         checks = verify_domain_lists(http, tenant, enrollments[0])
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
-        verify_offline_answers(http, exam, enrollments[0])
+        enable_jsw_scenario(tenant, seal)
+        custom = {}
+
+        def verify_first_print():
+            custom["acknowledged_hwpx_job"] = verify_custom_hwpx(http, tenant, exam, enrollments[0], seal)
+
+        verify_offline_answers(http, exam, enrollments[0], on_first_save=verify_first_print)
+        custom.update(verify_jsw_reports(http, tenant, password, exam, homework, *enrollments))
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)
     return {"exam_questions": 25, "homework_questions": 5, "approved_answers": 30, "students": 2, "pdf_members": 2,
-            "student_exam": student_exam, "domain_lists_verified": True,
+            "student_exam": student_exam, "domain_lists_verified": True, "jsw": custom,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}

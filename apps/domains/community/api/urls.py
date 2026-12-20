@@ -1,5 +1,8 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .views.review_chat import (
+    ReviewChatRoomsView, ReviewChatContactsView, ReviewChatDirectView, ReviewChatMessagesView, ReviewChatReadView,
+)
 from .views import (
     PostViewSet, AdminPostViewSet, AdminReportsViewSet, CommunityStatsView, CommunityUserBlockView, ScopeNodeViewSet, PostTemplateViewSet,
     PlatformInboxListView, PlatformInboxReplyView,
@@ -21,6 +24,11 @@ admin_router.register("posts", AdminPostViewSet, basename="community-admin-post"
 admin_router.register("reports", AdminReportsViewSet, basename="community-admin-report")
 
 urlpatterns = [
+    path("review-chat/rooms/", ReviewChatRoomsView.as_view(), name="review-chat-rooms"),
+    path("review-chat/contacts/", ReviewChatContactsView.as_view(), name="review-chat-contacts"),
+    path("review-chat/direct/", ReviewChatDirectView.as_view(), name="review-chat-direct"),
+    path("review-chat/rooms/<slug:room_id>/messages/", ReviewChatMessagesView.as_view(), name="review-chat-messages"),
+    path("review-chat/rooms/<slug:room_id>/read/", ReviewChatReadView.as_view(), name="review-chat-read"),
     path("", include(router.urls)),
     path("admin/", include(admin_router.urls)),
     path("admin/stats/", CommunityStatsView.as_view(), name="community-admin-stats"),

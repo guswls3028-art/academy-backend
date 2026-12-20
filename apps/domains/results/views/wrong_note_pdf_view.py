@@ -9,6 +9,7 @@ from typing import Any
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
+from drf_spectacular.utils import extend_schema
 
 from rest_framework import status
 from rest_framework.views import APIView
@@ -28,6 +29,9 @@ from apps.domains.results.services.selected_wrong_note_service import (
     WrongNoteSourceSelectionError,
     list_wrong_notes_for_selection,
     normalize_wrong_note_source_selection,
+)
+from apps.domains.results.serializers.wrong_note_pdf_serializers import (
+    WrongNoteDocumentCreated, WrongNoteDocumentRequest, request_document_options,
 )
 from apps.domains.results.throttles import WrongNotePDFCreateThrottle
 from apps.support.results.wrong_note_pdf_dependencies import (
@@ -101,7 +105,9 @@ class WrongNotePDFCreateView(APIView):
 
         return lecture_id_i, exam_id_i
 
+    @extend_schema(request=WrongNoteDocumentRequest, responses={202: WrongNoteDocumentCreated})
     def post(self, request):
+        options = request_document_options(request)
         enrollment_id = request.data.get("enrollment_id")
         raw_source_selection = request.data.get("source_selection")
         selected_mode = raw_source_selection is not None
@@ -252,6 +258,7 @@ class WrongNotePDFCreateView(APIView):
                 to_session_order=to_order,
                 status=WrongNotePDF.Status.PENDING,
                 output_format=output_format,
+                document_options=options,
                 source_fingerprint=source_fingerprint,
                 source_selection=normalized_selection,
             )

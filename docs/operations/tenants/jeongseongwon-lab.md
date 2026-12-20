@@ -17,9 +17,9 @@
 
 ## 개발 검수 환경의 영상 처리
 
-정성원 개발 검수 API(`academy-jsw-review`)는 영상 작업을 전용 AWS Batch 큐에 제출한다. 큐와 연결된 Fargate 컴퓨팅 환경은 CloudFormation 스택 `academy-jsw-review-video`가 관리한다. 두 리소스의 이름과 소유 태그는 [인프라 기준 목록](../../ssot/params.yaml)의 `jswReviewVideoDevelopment`에 기록한다.
+정성원 개발 검수 전용 CloudFormation 스택 `academy-jsw-review-video`는 운영 전환 뒤 정리할 예정이다. [인프라 기준 목록](../../ssot/params.yaml)의 `jswReviewVideoDevelopment.lifecycle`에 `retiring`을 명시했다. 이 표시는 정리 완료나 삭제 권한을 뜻하지 않는다. 검수 API `academy-jsw-review`의 큐 참조와 대기·실행 중인 작업이 해소됐는지 먼저 확인한다. 정리 전까지 인벤토리는 지정된 이름을 보존하며 운영 배포가 검수용 리소스를 생성하거나 삭제하지 않는다.
 
-인벤토리는 이 두 이름을 보존 대상으로 분류한다. 배포 점검은 두 리소스의 활성 상태와 소유 태그, 컴퓨팅 유형, 큐가 같은 계정·리전의 지정 환경 한 곳에 연결되는지 확인한다. 경고가 발생하면 스택의 실제 리소스와 개발 API의 `VIDEO_BATCH_JOB_QUEUE`를 대조한다. 작업 수가 0이어도 API가 이 큐를 참조하면 다음 영상 처리에 필요하다.
+배포 점검은 두 상태를 허용한다. 두 리소스가 남았다면 같은 계정·리전의 정확한 ARN과 소유 태그, 활성 상태, 관리형 Fargate 환경과 단일 큐 연결이 일치해야 한다. 둘 다 정리했다면 컴퓨팅 환경과 큐의 전체 목록을 모두 정상 조회하고 두 이름이 없을 때만 각각 `both absent (verified)`로 기록한다. 하나만 남거나 조회 실패·잘린 목록·소유 불일치가 있으면 `Review`다. 스택과 Batch 목록을 대조하고 필요한 조치가 끝나면 다시 조회한다. 별도 숙제 호환 영상용 개발 리소스와 운영 리소스의 필수 검사는 그대로 유지한다.
 
 ## 집중 검증
 
