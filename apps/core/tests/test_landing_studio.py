@@ -157,7 +157,10 @@ class LandingStudioTests(TestCase):
         published = self.request(LandingPublishView, "post", expected_updated_at=fresh["updated_at"])
         self.assertEqual(published.status_code, 200)
         self.assertEqual(self.request(LandingPublicView).data["template_key"], "premium_dark")
-        stopped = self.request(LandingUnpublishView, "post")
+        stale = self.request(LandingUnpublishView, "post", expected_updated_at=fresh["updated_at"])
+        self.assertEqual(stale.status_code, 409)
+        self.assertTrue(self.page().is_published)
+        stopped = self.request(LandingUnpublishView, "post", expected_updated_at=published.data["updated_at"])
         self.assertNotEqual(stopped.data["updated_at"], published.data["updated_at"])
         self.assertFalse(self.request(LandingPublicView).data["has_landing"])
 
@@ -249,3 +252,17 @@ class LandingStudioTests(TestCase):
         self.toggle_report()
         public = self.page().published_config
         self.assertEqual(public["sections"][0]["items"], section["items"])
+
+    def test_first_report_already_in_draft_publishes_only_requested_id_and_deadline(self):
+        section = next(s for s in self.draft["sections"] if s["type"] == "hit_reports")
+        selected = {"report_id": 12, "published_until": "2030-01-01"}
+        section.update(enabled=True, items=[{"report_id": 7}, selected])
+        self.save(self.draft)
+        self.toggle_report()
+        page = self.page()
+        self.assertTrue(page.is_published)
+        public = next(s for s in page.published_config["sections"] if s["type"] == "hit_reports")
+        self.assertTrue(public["enabled"])
+        self.assertEqual(public["items"], [selected])
+        draft = next(s for s in page.draft_config["sections"] if s["type"] == "hit_reports")
+        self.assertEqual(draft["items"], section["items"])

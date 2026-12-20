@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 
 def _check_revision(data, landing, *, created=False):
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        raise serializers.ValidationError({"detail": "요청 형식이 잘못되었습니다."})
     if "expected_updated_at" not in data:
         return
     expected = serializers.DateTimeField(allow_null=True).run_validation(data["expected_updated_at"])
@@ -211,8 +215,6 @@ class LandingPublishView(APIView):
         except LandingPage.DoesNotExist:
             return Response({"detail": "랜딩페이지가 아직 생성되지 않았습니다."}, status=404)
 
-        if not isinstance(request.data, dict):
-            return Response({"detail": "게시 요청 형식이 잘못되었습니다."}, status=400)
         _check_revision(request.data, landing)
         if not landing.draft_config:
             return Response({"detail": "저장된 초안이 없습니다."}, status=400)
@@ -289,13 +291,15 @@ class LandingUnpublishView(APIView):
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied("랜딩페이지 편집은 원장/관리자만 가능합니다.")
 
+    @transaction.atomic
     def post(self, request):
         tenant = request.tenant
         try:
-            landing = LandingPage.objects.get(tenant=tenant)
+            landing = LandingPage.objects.select_for_update().get(tenant=tenant)
         except LandingPage.DoesNotExist:
             return Response({"detail": "랜딩페이지가 아직 생성되지 않았습니다."}, status=404)
 
+        _check_revision(request.data, landing)
         landing.unpublish()
         logger.info("Landing page unpublished: tenant=%s", tenant.id)
         return Response({
@@ -305,7 +309,7 @@ class LandingUnpublishView(APIView):
 
 
 class LandingUploadImageView(APIView):
-    """POST /api/v1/core/landing/upload-image/ — asset/hero/logo/hero_slot 이미지 업로드 → R2."""
+    """POST /api/v1/core/landing/upload-image/ — hero/logo/hero_slot 이미지 업로드 → R2."""
     permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
 
     def initial(self, request, *args, **kwargs):
@@ -357,6 +361,7 @@ class LandingUploadImageView(APIView):
         url = r2_storage.generate_presigned_get_url_admin(key=key, expires_in=86400 * 7)
 
         result = {"key": key, "url": url, "field": field}
+        # The editor uses field=asset to preview an upload before saving its draft.
         if field == "asset":
             return Response(result)
 

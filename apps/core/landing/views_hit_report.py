@@ -163,9 +163,8 @@ def _edit_hit_reports(config: dict, report_id: int, action: str):
     return result, True, len(items)
 
 
-def _first_report_page(tenant, draft: dict) -> dict:
-    # First-time report publishing keeps the existing active report list and expiry
-    # policy. Never copy draft branding, uploads, links or private tenant contacts.
+def _first_report_page(tenant) -> dict:
+    # Only the explicitly requested report may enter a first-time publication.
     defaults = default_draft_config(tenant)
     page = {key: defaults[key] for key in ("brand_name", "primary_color", "cta_text", "cta_link")}
     page["contact"] = {"phone": "", "address": "", "email": ""}
@@ -173,15 +172,6 @@ def _first_report_page(tenant, draft: dict) -> dict:
     page["sections"] = [
         section for section in defaults["sections"] if section["type"] in ("hero", "hit_reports")
     ]
-    reports = next(s for s in page["sections"] if s["type"] == "hit_reports")
-    for section in draft.get("sections") or []:
-        if section["type"] == "hit_reports" and section.get("enabled"):
-            reports["enabled"] = True
-            reports["items"] = [
-                {key: item[key] for key in ("report_id", "published_until") if key in item}
-                for item in section.get("items") or []
-            ]
-            break
     return page
 
 
@@ -219,7 +209,7 @@ def toggle_hit_report_on_landing(
     next_public = None
     public_changed = False
     if auto_publish and (landing.published_config or action == "add"):
-        previous = landing.published_config or _first_report_page(tenant, landing.draft_config)
+        previous = landing.published_config or _first_report_page(tenant)
         next_public, public_changed, count = _edit_hit_reports(previous, report_id, action)
         if action == "add" and public_changed and not draft_changed:
             # A report already selected in the draft can have a disclosure deadline.
