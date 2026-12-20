@@ -347,6 +347,7 @@ def build_wrong_note_pdf(
     exam_id: int | None,
     source_selection_count: int = 0,
     lecture_range: bool = False,
+    document_options: dict | None = None,
     deadline_monotonic: float | None = None,
 ) -> bytes:
     from PIL import Image
@@ -373,17 +374,35 @@ def build_wrong_note_pdf(
     output = io.BytesIO()
     page_w, page_h = A4
     pdf = canvas.Canvas(output, pagesize=A4, pageCompression=1)
-    pdf.setTitle(f"{student_name} 오답노트")
+    options = document_options or {}
+    title = options.get("title", "오답노트")
+    accent = options.get("accent", _INK)
+    foreground = white
+    if "accent" in options:
+        from apps.domains.results.services.wrong_note_document_options import light_background
+
+        if light_background(accent):
+            foreground = HexColor("#000000")
+    pdf.setTitle(f"{student_name} {title}")
     pdf.setAuthor(tenant_name)
 
     # Cover
-    pdf.setFillColor(HexColor(_INK))
+    pdf.setFillColor(HexColor(accent))
     pdf.rect(0, page_h - 78 * mm, page_w, 78 * mm, fill=1, stroke=0)
-    pdf.setFillColor(white)
+    pdf.setFillColor(foreground)
     pdf.setFont(bold_font, 10)
     pdf.drawString(20 * mm, page_h - 22 * mm, tenant_name)
-    pdf.setFont(bold_font, 30)
-    pdf.drawString(20 * mm, page_h - 45 * mm, "오답노트")
+    if "title" in options:
+        for size in range(30, 8, -1):
+            lines = wordSplit(title, page_w - 40 * mm, bold_font, size)
+            if len(lines) <= 2:
+                break
+        pdf.setFont(bold_font, size)
+        for index, (_, line) in enumerate(lines):
+            pdf.drawString(20 * mm, page_h - 45 * mm + (len(lines) - 1 - index) * 1.15 * size, line)
+    else:
+        pdf.setFont(bold_font, 30)
+        pdf.drawString(20 * mm, page_h - 45 * mm, title)
     pdf.setFont(regular_font, 12)
     pdf.drawString(
         20 * mm,
@@ -469,9 +488,9 @@ def build_wrong_note_pdf(
     problem_page_count = (len(rows) + 1) // 2
     for problem_page_index, pair_start in enumerate(range(0, len(rows), 2), start=1):
         _remaining_seconds(deadline_monotonic)
-        pdf.setFillColor(HexColor(_INK))
+        pdf.setFillColor(HexColor(accent))
         pdf.rect(0, page_h - 20 * mm, page_w, 20 * mm, fill=1, stroke=0)
-        pdf.setFillColor(white)
+        pdf.setFillColor(foreground)
         pdf.setFont(bold_font, 11)
         pdf.drawString(margin, page_h - 12.5 * mm, "문제 다시 풀기")
         pdf.setFont(regular_font, 9)
@@ -523,7 +542,7 @@ def build_wrong_note_pdf(
             )
             image_top = page_h - 46 * mm
             work_y = 24 * mm
-            reserved_work_h = 48 * mm
+            reserved_work_h = options.get("writing_space_mm", 48) * mm
             image_floor = work_y + reserved_work_h + 7 * mm
             max_draw_h = image_top - image_floor
             if image is None:
@@ -580,12 +599,19 @@ def build_wrong_note_pdf(
                 finally:
                     image.close()
 
-            work_h = max(image_y - work_y - 6 * mm, reserved_work_h)
+            if "writing_space_mm" in options:
+                work_h = reserved_work_h
+                if not work_h:
+                    continue
+                work_y = image_y - work_h - 6 * mm
+            else:
+                work_h = max(image_y - work_y - 6 * mm, reserved_work_h)
             pdf.setFillColor(HexColor(_PAPER))
             pdf.roundRect(column_x, work_y, column_w, work_h, 2 * mm, fill=1, stroke=0)
             pdf.setFillColor(HexColor(_MUTED))
             pdf.setFont(regular_font, 7.5)
-            pdf.drawString(column_x + 4 * mm, work_y + work_h - 6 * mm, "풀이 공간")
+            if work_h >= 9 * mm:
+                pdf.drawString(column_x + 4 * mm, work_y + work_h - 6 * mm, "풀이 공간")
             pdf.setStrokeColor(HexColor(_LINE))
             pdf.setLineWidth(0.35)
             line_y = work_y + work_h - 13 * mm
@@ -600,9 +626,9 @@ def build_wrong_note_pdf(
 
     # Answers never leak into the worksheet section. Teacher-authored source
     # explanations are collected after a clear divider.
-    pdf.setFillColor(HexColor(_INK))
+    pdf.setFillColor(HexColor(accent))
     pdf.rect(0, 0, page_w, page_h, fill=1, stroke=0)
-    pdf.setFillColor(white)
+    pdf.setFillColor(foreground)
     pdf.setFont(bold_font, 28)
     pdf.drawString(20 * mm, page_h - 52 * mm, "정답 및 해설")
     pdf.setFont(regular_font, 12)
@@ -641,9 +667,9 @@ def build_wrong_note_pdf(
 
         for part_index, explanation_part in enumerate(explanation_parts, start=1):
             _remaining_seconds(deadline_monotonic)
-            pdf.setFillColor(HexColor(_INK))
+            pdf.setFillColor(HexColor(accent))
             pdf.rect(0, page_h - 23 * mm, page_w, 23 * mm, fill=1, stroke=0)
-            pdf.setFillColor(white)
+            pdf.setFillColor(foreground)
             pdf.setFont(bold_font, 11)
             section_label = "정답 및 해설"
             if len(explanation_parts) > 1:
@@ -734,6 +760,7 @@ def build_wrong_note_hwpx(
     enrollment: Any,
     tenant_name: str,
     items: list[dict[str, Any]],
+    document_options: dict | None = None,
     deadline_monotonic: float | None = None,
 ) -> bytes:
     from apps.domains.tools.contracts import (
@@ -784,8 +811,18 @@ def build_wrong_note_hwpx(
             )
             if part is not None:
                 part.close()
+    options = document_options or {}
+    accent = options.get("accent")
+    if accent:
+        from apps.domains.results.services.wrong_note_document_options import light_background
+
+        if light_background(accent):
+            # Keep colored headings readable against the white page.
+            accent = "#" + "".join(f"{int(accent[i:i + 2], 16) // 2:02X}" for i in (1, 3, 5))
     return build_hwpx_editable_wrong_note_document(
-        title=f"{student_name} 오답노트",
+        title=f"{student_name} {options.get('title', '오답노트')}",
+        accent=accent,
+        writing_space_mm=options.get("writing_space_mm"),
         meta_lines=[
             f"{tenant_name} · 문제 {len(rows)}문항",
             "틀린 문제를 다시 풀고, 뒤쪽에서 선생님 해설을 확인하세요.",
@@ -807,6 +844,17 @@ def generate_and_store_wrong_note_pdf(
     tenant: Any,
 ) -> str:
     deadline_monotonic = time.monotonic() + PDF_GENERATION_DEADLINE_SECONDS
+    options = getattr(job, "document_options", None)
+    if options:
+        from apps.core.services.jsw_academy import jsw_enabled
+        from apps.domains.results.services.wrong_note_document_options import normalize_options
+
+        if not jsw_enabled(tenant):
+            raise WrongNotePDFStaleError("학원의 맞춤 양식 사용 권한을 확인해 주세요.")
+        try:
+            options = normalize_options(options)
+        except ValueError as exc:
+            raise WrongNotePDFStaleError(str(exc)) from exc
     source_selection = list(getattr(job, "source_selection", None) or [])
     if getattr(job, "batch_id", None):
         from apps.domains.results.services.range_wrong_note_service import RangeSelectionError, WrongNoteRange
@@ -866,6 +914,7 @@ def generate_and_store_wrong_note_pdf(
 
     if str(getattr(job, "output_format", "") or "pdf") == "hwpx":
         pdf_bytes = build_wrong_note_hwpx(
+            document_options=options,
             enrollment=enrollment,
             tenant_name=str(getattr(tenant, "name", "") or "학원"),
             items=items,
@@ -874,6 +923,7 @@ def generate_and_store_wrong_note_pdf(
         content_type = "application/vnd.hancom.hwpx"
     else:
         pdf_bytes = build_wrong_note_pdf(
+            document_options=options,
             enrollment=enrollment,
             tenant_name=str(getattr(tenant, "name", "") or "학원"),
             items=items,

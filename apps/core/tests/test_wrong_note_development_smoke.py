@@ -58,11 +58,13 @@ class WrongNoteDevelopmentScopeTests(SimpleTestCase):
 class WrongNoteStudentReadbackTests(LiveServerTestCase):
     host = "127.0.0.1"
 
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_approved_exam_reads_once_as_student_and_login_is_cleaned(self):
         from apps.core.management.commands.verify_development_wrong_notes import setup
         from apps.core.services.wrong_note_development_scenario import (
             api, expected_answer, login, verify_manual_grades, verify_student_exam,
             verify_roster_and_homework, verify_offline_answers, verify_domain_lists,
+            enable_jsw_scenario, verify_jsw_reports, verify_custom_hwpx,
         )
         from apps.domains.enrollment.models import Enrollment
         from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestionProposal
@@ -73,7 +75,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         first, second = enrollment.lecture.sessions.order_by("regular_order")
         exam = Exam.objects.create(tenant=tenant, title="합성 시험", exam_type="regular", grading_mode="choice",
                                    segmentation_status="review_required", choice_question_count=25, max_score=99.99, pass_score=50.5)
-        exam.sessions.add(first, second)
+        exam.sessions.add(first)
         ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
         proposals = [ExamQuestionProposal.objects.create(exam=exam, position=n, number=n) for n in range(1, 26)]
         items = [{"id": p.pk, "number": p.number, "answer": expected_answer(p.number)} for p in proposals]
@@ -101,7 +103,50 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
                 copy.assert_called_once()
                 cleanup.assert_called_once()
             verify_roster_and_homework(staff, tenant, first, enrollment)
-            verify_offline_answers(staff, exam, enrollment)
+            from apps.domains.homework_results.models import Homework
+            from apps.domains.results.models import WrongNotePDF
+            from apps.domains.results.services.wrong_note_pdf_worker import handle_wrong_note_pdf_generation_job
+            from apps.shared.contracts.ai_job import AIJob
+
+            seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant)
+            with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"), self.assertRaises(CommandError):
+                enable_jsw_scenario(tenant, seal)
+            enable_jsw_scenario(tenant, seal)
+            objects = {}
+
+            def consume(model):
+                job = AIJob(id=model.job_id, type=model.job_type, tenant_id=model.tenant_id,
+                            source_domain=model.source_domain, source_id=model.source_id, payload=model.payload)
+                from apps.domains.ai.callbacks import _handle_wrong_note_pdf_result
+
+                result = handle_wrong_note_pdf_generation_job(job)
+                _handle_wrong_note_pdf_result(job_id=job.id, source_id=job.source_id,
+                                              status=result.status, error=result.error, result_payload=result.result)
+                AIJobModel.objects.filter(pk=model.pk).update(status=result.status, completed_at=timezone.now())
+                return True
+
+            def save(*, fileobj, key, **kwargs):
+                objects[key] = fileobj.read()
+
+            scenario = "apps.core.services.wrong_note_development_scenario."
+            views = "apps.domains.results.views."
+            with (
+                patch(views + "wrong_note_pdf_view.publish_wrong_note_pdf_ai_job", side_effect=consume),
+                patch(views + "wrong_note_pdf_status_view.generate_presigned_get_url_storage", return_value="qa-link"),
+                patch.object(pdf, "upload_fileobj_to_r2_storage", side_effect=save),
+                patch(scenario + "download_custom_hwpx", side_effect=lambda url, key: objects[key]),
+                patch(scenario + "require_acks") as confirm,
+            ):
+                verify_offline_answers(staff, exam, enrollment, on_first_save=lambda: verify_custom_hwpx(
+                    staff, tenant, exam, enrollment, seal,
+                ))
+                confirm.assert_called_once()
+                self.assertEqual(WrongNotePDF.objects.get(enrollment=enrollment).status, "DONE")
+            peer = Enrollment.objects.filter(tenant=tenant, lecture=enrollment.lecture).exclude(pk=enrollment.pk).get()
+            homework = Homework.objects.get(session=first, tenant=tenant, title="합성 배정")
+            receipt = verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer)
+            self.assertTrue(all(receipt.values()))
+            exam.sessions.add(second)
             graded_exam_id = verify_manual_grades(staff, tenant, enrollment, first)
             receipt = verify_student_exam(tenant, password, enrollment.student, exam, first, graded_exam_id, checks)
             self.assertEqual(receipt, {"manual_score": 95, "offline_score": 99.99, "listed": 1,
@@ -110,7 +155,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         out = StringIO()
         call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=out)
         cleanup = json.loads(out.getvalue().splitlines()[-1])
-        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 2)
+        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 3)
         self.assertGreaterEqual(cleanup["deleted"]["activity_audits"], 1)
         self.assertEqual(cleanup["remaining"], {"tenants": 0, "users": 0})
         self.assertEqual(cleanup["residue"], {"outstanding_tokens": 0, "activity_audits": 0})

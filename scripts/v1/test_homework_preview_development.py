@@ -282,7 +282,8 @@ class HomeworkPreviewDriftTests(unittest.TestCase):
             "params": {
                 "homeworkPreviewDevelopment": {"computeEnvironmentName": self.CE, "queueName": self.QUEUE},
                 "jswReviewVideoDevelopment": {"computeEnvironmentName": self.REVIEW_CE, "queueName": self.REVIEW_QUEUE,
-                                             "managedBy": review_tags["ManagedBy"], "tenant": review_tags["Tenant"]},
+                                             "managedBy": review_tags["ManagedBy"], "tenant": review_tags["Tenant"],
+                                             "lifecycle": "retiring"},
             },
             "ces": [{"computeEnvironmentName": name, "status": "VALID", "state": "ENABLED",
                      "computeResources": {"type": "EC2", "allocationStrategy": "BEST_FIT_PROGRESSIVE", "maxvCpus": 4, "instanceTypes": ["c6a.large"]}}
@@ -322,8 +323,14 @@ function Get-ParamsYaml { return $script:params }
 function Invoke-AwsJson {
     param([object[]]$Arguments)
     switch ("$($Arguments[0]):$($Arguments[1])") {
-        'batch:describe-compute-environments' { return [pscustomobject]@{computeEnvironments=$script:fixture.ces} }
-        'batch:describe-job-queues' { return [pscustomobject]@{jobQueues=$script:fixture.queues} }
+        'batch:describe-compute-environments' {
+            if ($script:fixture.failed -eq 'ces') { return $null }
+            return [pscustomobject]@{computeEnvironments=$script:fixture.ces; nextToken=$script:fixture.ceToken}
+        }
+        'batch:describe-job-queues' {
+            if ($script:fixture.failed -eq 'queues') { return $null }
+            return [pscustomobject]@{jobQueues=$script:fixture.queues; nextToken=$script:fixture.queueToken}
+        }
         'autoscaling:describe-auto-scaling-groups' { return [pscustomobject]@{AutoScalingGroups=@()} }
         'ec2:describe-launch-templates' { return [pscustomobject]@{LaunchTemplates=@()} }
         default { throw 'Unexpected AWS operation in readonly drift' }
@@ -331,7 +338,11 @@ function Invoke-AwsJson {
 }
 . (Join-Path $env:DRIFT_ROOT 'scripts/v1/core/diff.ps1')
 $rows = @(Get-StructuralDrift)
-'DRIFT_RESULT=' + (@{rows=$rows; productionCE=$script:SSOT_CE; productionQueue=$script:SSOT_Queue} | ConvertTo-Json -Depth 10 -Compress)
+. (Join-Path $env:DRIFT_ROOT 'scripts/v1/core/verify_decision.ps1')
+$pairCount = @(Get-DevelopmentBatchInventory).Count
+$ceOk = Test-VerifyDriftRows $rows 'Batch CE' ($script:SSOT_CE.Count + $pairCount)
+$qOk = Test-VerifyDriftRows $rows 'Batch Queue' ($script:SSOT_Queue.Count + $pairCount)
+'DRIFT_RESULT=' + (@{rows=$rows; verified=($ceOk -and $qOk); productionCE=$script:SSOT_CE; productionQueue=$script:SSOT_Queue} | ConvertTo-Json -Depth 10 -Compress)
 '''
         env = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "ACADEMY_"))}
         env.update(DRIFT_ROOT=str(ROOT), DRIFT_FIXTURE=json.dumps(self.fixture))
@@ -343,6 +354,7 @@ $rows = @(Get-StructuralDrift)
         data = json.loads(lines[0].split("=", 1)[1])
         self.assertEqual(data["productionCE"], ["academy-video-ce", "academy-ops-ce"])
         self.assertEqual(data["productionQueue"], ["academy-video-queue", "academy-ops-queue"])
+        self.verified = data["verified"]
         self.drift_rows = {row["Name"]: row for row in data["rows"]}
         return {row["Name"]: row["Action"] for row in data["rows"]}
 
@@ -371,6 +383,71 @@ $rows = @(Get-StructuralDrift)
                     rows = self.drift()
                     for name in names:
                         self.assertEqual(rows[name], "Review")
+
+    def test_retiring_pair_allows_only_a_complete_read_of_both_absent(self):
+        self.fixture["ces"].pop()
+        self.fixture["queues"].pop()
+        rows = self.drift()
+        self.assertTrue(self.verified)
+        for name in (self.REVIEW_CE, self.REVIEW_QUEUE):
+            self.assertEqual(rows[name], "NoOp")
+            self.assertEqual(self.drift_rows[name]["Actual"], "both absent (verified)")
+        for key, value in (("failed", "ces"), ("failed", "queues"), ("ceToken", "next"),
+                           ("queueToken", "next"), ("queues", None), ("ces", [{}])):
+            with self.subTest(field=key, value=value):
+                original = deepcopy(self.fixture)
+                self.fixture[key] = value
+                rows = self.drift()
+                self.assertFalse(self.verified)
+                for name in (self.REVIEW_CE, self.REVIEW_QUEUE):
+                    self.assertEqual(rows[name], "Review")
+                self.fixture = original
+
+    def test_absent_pair_requires_the_exact_retiring_declaration(self):
+        self.fixture["ces"].pop()
+        self.fixture["queues"].pop()
+        spec = self.fixture["params"]["jswReviewVideoDevelopment"]
+        spec.pop("lifecycle")
+        for state in (None, "active", "RETiRING", "unknown"):
+            with self.subTest(state=state):
+                if state is not None:
+                    spec["lifecycle"] = state
+                rows = self.drift()
+                self.assertFalse(self.verified)
+                if state in (None, "active"):
+                    self.assertEqual(rows[self.REVIEW_CE], "Review")
+                    self.assertEqual(rows[self.REVIEW_QUEUE], "Review")
+                else:
+                    self.assertEqual(rows["jswReviewVideoDevelopment"], "Review")
+
+    def test_partial_retirement_and_unrelated_homework_removal_fail(self):
+        original = deepcopy(self.fixture)
+        for group in ("ces", "queues"):
+            with self.subTest(group=group):
+                self.fixture = deepcopy(original)
+                self.fixture[group].pop()
+                rows = self.drift()
+                self.assertFalse(self.verified)
+                self.assertEqual(rows[self.REVIEW_CE], "Review")
+                self.assertEqual(rows[self.REVIEW_QUEUE], "Review")
+        self.fixture = original
+        self.fixture["ces"].pop(2)
+        self.fixture["queues"].pop(2)
+        self.fixture["params"]["homeworkPreviewDevelopment"]["lifecycle"] = "retiring"
+        rows = self.drift()
+        self.assertFalse(self.verified)
+        for name in (self.CE, self.QUEUE):
+            self.assertEqual(rows[name], "Review")
+
+    def test_remaining_review_resources_require_their_own_arns_and_managed_type(self):
+        self.fixture["ces"][-1]["computeEnvironmentArn"] = self.REVIEW_CE_ARN.replace("123456789012", "999999999999")
+        self.fixture["queues"][-1]["jobQueueArn"] = self.BATCH_ARN + "job-queue/other"
+        rows = self.drift()
+        for name in (self.REVIEW_CE, self.REVIEW_QUEUE):
+            self.assertEqual(rows[name], "Review")
+        self.fixture["ces"][-1]["computeEnvironmentArn"] = self.REVIEW_CE_ARN
+        self.fixture["ces"][-1]["type"] = "UNMANAGED"
+        self.assertEqual(self.drift()[self.REVIEW_CE], "Review")
 
     def test_unknown_similarly_named_resources_are_not_exempt(self):
         for group, field in (("ces", "computeEnvironmentName"), ("queues", "jobQueueName")):

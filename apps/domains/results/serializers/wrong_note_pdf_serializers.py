@@ -22,3 +22,60 @@ class WrongNotePDFStatusSerializer(serializers.Serializer):
     filename = serializers.CharField()
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+
+
+class WrongNoteDocumentOptions(serializers.Serializer):
+    title = serializers.CharField(required=False, allow_blank=True, max_length=80)
+    accent = serializers.RegexField(r"^#[0-9a-fA-F]{6}$", required=False)
+    writing_space_mm = serializers.IntegerField(required=False, min_value=0, max_value=60)
+
+    def to_internal_value(self, data):
+        from apps.domains.results.services.wrong_note_document_options import normalize_options
+
+        try:
+            return normalize_options(data) or {}
+        except ValueError as exc:
+            raise serializers.ValidationError({"non_field_errors": [str(exc)]}) from exc
+
+
+def request_document_options(request):
+    """Missing options must not add any tenant lookup to the existing request."""
+    raw = request.data.get("document_options")
+    if raw is None:
+        return None
+    form = WrongNoteDocumentOptions(data=raw)
+    if not form.is_valid():
+        raise serializers.ValidationError({"document_options": form.errors})
+    return authorized_document_options(request.tenant, form.validated_data)
+
+
+def authorized_document_options(tenant, options):
+    if not options:
+        return None
+    from apps.core.services.jsw_academy import jsw_enabled
+    from rest_framework.exceptions import PermissionDenied
+
+    if not jsw_enabled(tenant):
+        raise PermissionDenied("이 학원에서는 맞춤 오답노트 양식을 사용할 수 없습니다.")
+    return options
+
+
+class WrongNoteDocumentRequest(serializers.Serializer):
+    enrollment_id = serializers.IntegerField(required=False, min_value=1)
+    student_id = serializers.IntegerField(required=False, min_value=1)
+    lecture_id = serializers.IntegerField(required=False, min_value=1)
+    exam_id = serializers.IntegerField(required=False, min_value=1)
+    from_session_order = serializers.IntegerField(required=False, min_value=1)
+    to_session_order = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    source_selection = serializers.ListField(child=serializers.DictField(), required=False)
+    source_fingerprint = serializers.CharField(required=False)
+    output_format = serializers.RegexField(r"^(pdf|hwpx)$", required=False)
+    document_options = WrongNoteDocumentOptions(required=False, allow_null=True)
+
+
+class WrongNoteDocumentCreated(serializers.Serializer):
+    job_id = serializers.IntegerField()
+    status = serializers.CharField()
+    status_url = serializers.URLField()
+    output_format = serializers.CharField()
+    source_fingerprint = serializers.CharField()
