@@ -55,6 +55,10 @@ def production_cors():
     ("https://xn--2e0bx88a3ha28m85ax5c.com", False),
     ("https://www.xn--2e0bx88a3ha28m85ax5c.com", False),
     ("https://academy-frontend-26b.pages.dev", True),
+    ("https://parkhong.hakwonplus.com", True),
+    ("https://www.parkhong.hakwonplus.com", True),
+    ("https://parkhong.hakwonplus.com.external.example", False),
+    ("https://unknown.hakwonplus.com", False),
     ("https://a1b2c3d4.academy-frontend-26b.pages.dev", True),
     ("https://production-candidate-123-1.academy-frontend-26b.pages.dev", True),
     ("https://academy-frontend-attacker.pages.dev", False),
@@ -94,6 +98,10 @@ def test_production_cors_origin_boundary(production_cors, method, origin, allowe
 
 @pytest.mark.parametrize("host,allowed", [
     ("academy-frontend-26b.pages.dev", True),
+    ("parkhong.hakwonplus.com", True),
+    ("www.parkhong.hakwonplus.com", True),
+    ("parkhong.hakwonplus.com.external.example", False),
+    ("unknown.hakwonplus.com", False),
     ("academy-frontend.pages.dev", False),
     ("xn--oj4bo6fugp3an0c.com", True),
     ("www.xn--oj4bo6fugp3an0c.com", True),

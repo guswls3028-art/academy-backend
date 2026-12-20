@@ -54,6 +54,8 @@ ALLOWED_HOSTS = [
     "api.hakwonplus.com",
     "hakwonplus.com",
     "www.hakwonplus.com",
+    "parkhong.hakwonplus.com",
+    "www.parkhong.hakwonplus.com",
     "limglish.kr",
     "www.limglish.kr",
     "tchul.com",
@@ -97,6 +99,8 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
 CORS_ALLOWED_ORIGINS = [
     "https://hakwonplus.com",
     "https://www.hakwonplus.com",
+    "https://parkhong.hakwonplus.com",
+    "https://www.parkhong.hakwonplus.com",
     "https://dev.hakwonplus.com",
     "https://academy-frontend-26b.pages.dev",
     "https://limglish.kr",
@@ -144,6 +148,8 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
 CSRF_TRUSTED_ORIGINS = [
     "https://hakwonplus.com",
     "https://www.hakwonplus.com",
+    "https://parkhong.hakwonplus.com",
+    "https://www.parkhong.hakwonplus.com",
     "https://dev.hakwonplus.com",
     "https://academy-frontend-26b.pages.dev",
     "https://limglish.kr",
