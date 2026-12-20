@@ -267,4 +267,5 @@ Assert-True ($pinAsgSource.Contains('Waiting for pre-pin runtime container')) "A
 $workflowSource = Get-Content -Raw -LiteralPath (Join-Path $ScriptRoot "..\..\.github\workflows\v1-build-and-push-latest.yml")
 Assert-True ($workflowSource.Contains('Deploy verification FAILED: an owning deploy job ended as $deploy_result')) "manifest promotion must fail closed after any owning deploy-job failure"
 
+& (Join-Path $PSScriptRoot 'test-tenant-r2-read.ps1')
 Write-Host "Verification contract checks passed." -ForegroundColor Green

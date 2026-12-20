@@ -1215,6 +1215,7 @@ class Command(BaseCommand):
             f"tenants/{tenant_id}/",
             f"excel/{tenant_id}/",
             f"tenant-logos/{tenant_id}/",
+            f"landing/{tenant_id}/assets/",
             f"landing-public/reviews/{tenant_id}/",
             f"landing-public/resources/{tenant_id}/",
             f"matchup-showcase-snapshots/tenant_{tenant_id}/",

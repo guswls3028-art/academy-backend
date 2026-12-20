@@ -52,7 +52,7 @@ function Invoke-Cloudflare($Path, $Method = 'Get', $Payload) {
     $params = @{ Uri = "https://api.cloudflare.com/client/v4/$Path"; Headers = $access.Headers; Method = $Method }
     if ($null -ne $Payload) {
         $params.ContentType = 'application/json'
-        $params.Body = ConvertTo-Json $Payload -Compress
+        $params.Body = ConvertTo-Json $Payload -Depth 32 -Compress
     }
     try { $response = Invoke-RestMethod @params } catch {
         throw "Cloudflare $Method $Path failed. Check provider state before retrying."

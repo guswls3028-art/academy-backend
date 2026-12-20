@@ -513,6 +513,20 @@ class SetupYmathRealuseScenarioTests(TestCase):
             },
         )
 
+    def test_destroy_removes_only_owned_landing_snapshots(self):
+        self._call_command()
+        tenant = Tenant.objects.get(code="qa-ymath-realuse-20260805")
+        LandingPage = apps.get_model("core", "LandingPage")
+        other = Tenant.objects.create(code="unrelated-landing", name="Unrelated landing")
+        owned = LandingPage.objects.create(
+            tenant=tenant, draft_config={"brand_name": "Draft"},
+            published_config={"brand_name": "Public"}, is_published=True,
+        )
+        preserved = LandingPage.objects.create(tenant=other, draft_config={"brand_name": "Other"})
+        self._call_command(tenant_code=tenant.code, destroy=True)
+        self.assertFalse(LandingPage.objects.filter(pk=owned.pk).exists())
+        self.assertEqual(LandingPage.objects.get(pk=preserved.pk).draft_config, {"brand_name": "Other"})
+
     def test_resource_board_has_two_owned_publishers_and_exact_storage_cleanup_prefix(self):
         self._call_command()
         tenant = Tenant.objects.get(code="qa-ymath-realuse-20260805")
@@ -1422,6 +1436,7 @@ class SetupYmathRealuseScenarioTests(TestCase):
             f"tenants/{tenant_id}/",
             f"excel/{tenant_id}/",
             f"tenant-logos/{tenant_id}/",
+            f"landing/{tenant_id}/assets/",
             f"landing-public/reviews/{tenant_id}/",
             f"landing-public/resources/{tenant_id}/",
             f"matchup-showcase-snapshots/tenant_{tenant_id}/",
@@ -1492,7 +1507,10 @@ class SetupYmathRealuseScenarioTests(TestCase):
         tenant_id = 712
         exact_prefixes = Command._qa_r2_prefixes(tenant_id)
         self.assertIn(f"exports/{tenant_id}/", exact_prefixes)
+        landing_prefix = f"landing/{tenant_id}/assets/"
+        asset = landing_prefix + "a" * 32 + ".webp"
         objects = {
+            landing_prefix: [asset],
             exact_prefixes[0]: [f"{exact_prefixes[0]}one", f"{exact_prefixes[0]}two"],
             exact_prefixes[1]: [f"{exact_prefixes[1]}three"],
             f"exports/{tenant_id}/": [f"exports/{tenant_id}/payroll.xlsx"],
@@ -1516,12 +1534,13 @@ class SetupYmathRealuseScenarioTests(TestCase):
         with patch("boto3.client", return_value=client):
             result = Command._cleanup_qa_r2_objects(tenant_id=tenant_id)
 
-        self.assertEqual(result, {"deleted": 4, "remaining": 0})
+        self.assertEqual(result, {"deleted": 5, "remaining": 0})
+        self.assertEqual(objects[landing_prefix], [])
         self.assertEqual(
             [call.kwargs["Prefix"] for call in client.list_objects_v2.call_args_list],
             [
                 item for prefix in exact_prefixes
-                for item in [prefix] * (2 if prefix in {exact_prefixes[0], exact_prefixes[1], f"exports/{tenant_id}/"} else 1)
+                for item in [prefix] * (2 if prefix in objects else 1)
             ],
         )
         deleted_keys = [
@@ -1536,6 +1555,7 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 f"{exact_prefixes[0]}two",
                 f"{exact_prefixes[1]}three",
                 f"exports/{tenant_id}/payroll.xlsx",
+                asset,
             ]),
         )
         self.assertTrue(all(call.kwargs["Bucket"] == "test-storage" for call in client.delete_objects.call_args_list))

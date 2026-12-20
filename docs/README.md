@@ -67,6 +67,7 @@ backend/docs/
 | 시험 생성·혼합 채점·오답노트 | [domain/exam-grading.md](domain/exam-grading.md) |
 | 데이터 목록 정렬·필터·페이지네이션 | [domain/data-list-ordering.md](domain/data-list-ordering.md) |
 | 대시보드 질문·상담·제출 처리 대기 전체 집계 | [domain/operational-dashboard-counts.md](domain/operational-dashboard-counts.md) |
+| 홈페이지 초안·게시·이미지 버전과 적중보고서 반영 | [domain/landing-page.md](domain/landing-page.md) |
 | 홈페이지 상담 수신함 전체 집계·페이지·읽음/메모 동시 저장 | [domain/landing-consult-inbox.md](domain/landing-consult-inbox.md) |
 | 출결 명단 정렬·페이지네이션 | [domain/attendance.md](domain/attendance.md) |
 | 학생 QR 출석·클리닉 등원/하원 | [domain/attendance-qr.md](domain/attendance-qr.md) |
