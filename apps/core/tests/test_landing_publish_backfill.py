@@ -247,6 +247,8 @@ class LandingPublishBackfillTests(TestCase):
             tenant=self.tenant,
             template_key="minimal_tutor",
             draft_config=draft,
+            published_config=deepcopy(draft),
+            is_published=True,
         )
 
         with (
@@ -302,6 +304,8 @@ class LandingPublishBackfillTests(TestCase):
             tenant=self.tenant,
             template_key="minimal_tutor",
             draft_config=draft,
+            published_config=deepcopy(draft),
+            is_published=True,
         )
 
         def mutate_draft(_tenant, prepared_config):
@@ -333,7 +337,8 @@ class LandingPublishBackfillTests(TestCase):
 
         self.assertEqual(raised.exception.status_code, 409)
         landing = LandingPage.objects.get(tenant=self.tenant)
-        self.assertFalse(landing.is_published)
+        self.assertTrue(landing.is_published)
+        self.assertEqual(landing.published_config, draft)
         hit_section = next(
             section
             for section in landing.draft_config["sections"]

@@ -9,13 +9,17 @@
 헬퍼:
 - default_draft_config(tenant): 새 랜딩 기본 config
 - backfill_missing_sections(draft): 기존 학원 draft에 신규 섹션 자동 추가
-- resolve_image_urls(config): R2 key → presigned URL
+- resolve_image_urls(config, *, tenant_id): R2 key → presigned URL
 - validate_config(data): draft 유효성 검증 (색상 / sections / cta_link / 개인 번호 가드)
 """
 from __future__ import annotations
 
-import copy
 import re
+
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from .images import resolve_image_urls as resolve_image_urls
 
 
 # ─────────────────────────────────────────────────
@@ -173,31 +177,53 @@ def backfill_missing_sections(draft: dict) -> dict:
     return draft
 
 
-def resolve_image_urls(config: dict) -> dict:
-    """R2 key → presigned URL 변환."""
-    from apps.infrastructure.storage import r2 as r2_storage
+def _popup_is_public(popup) -> bool:
+    if not isinstance(popup, dict) or not popup.get("enabled"):
+        return False
+    expires = popup.get("expire_at")
+    if not expires:
+        return True
+    try:
+        deadline = parse_datetime(expires)
+        if deadline is None:
+            return False
+        if timezone.is_naive(deadline):
+            deadline = timezone.make_aware(deadline)
+        return deadline > timezone.now()
+    except (TypeError, ValueError, OverflowError):
+        return False
 
-    result = copy.deepcopy(config)
-    for field in ("hero_image_url", "logo_url"):
-        val = result.get(field, "")
-        if val and val.startswith("landing/"):
-            result[field] = r2_storage.generate_presigned_get_url_admin(
-                key=val, expires_in=86400 * 7
-            )
-    hero_images = result.get("hero_images") or []
-    if isinstance(hero_images, list):
-        resolved = []
-        for v in hero_images:
-            if isinstance(v, str) and v.startswith("landing/"):
-                resolved.append(
-                    r2_storage.generate_presigned_get_url_admin(
-                        key=v, expires_in=86400 * 7
-                    )
-                )
-            elif isinstance(v, str):
-                resolved.append(v)
-        result["hero_images"] = resolved
-    return result
+
+def public_landing_config(snapshot: dict, *, tenant_id: int) -> dict:
+    """Filter the visitor response before signing images. Leave both saved copies intact."""
+    config = dict(snapshot)
+    sections = []
+    hidden = set()
+    visible = set()
+    for section in snapshot.get("sections") or []:
+        if not isinstance(section, dict) or not isinstance(section.get("type"), str):
+            continue
+        section_type = section["type"]
+        if section.get("enabled"):
+            visible.add(section_type)
+            sections.append(section)
+        else:
+            hidden.add(section_type)
+            sections.append({"type": section_type, "enabled": False, "order": section.get("order", 0)})
+    config["sections"] = sections
+    if "notice_popup" in config and not _popup_is_public(config["notice_popup"]):
+        config["notice_popup"] = {"enabled": False}
+
+    # Legacy tenant templates also use these fields in global navigation and footers.
+    studio = config.get("studio")
+    if isinstance(studio, dict) and studio.get("layout") in ("portrait", "classroom"):
+        hidden -= visible
+        if "hero" in hidden:
+            config.update(hero_images=[], hero_image_url="", cta_text="", cta_link="")
+            config.pop("hero_primary_cta", None)
+        if "contact" in hidden:
+            config["contact"] = {"phone": "", "address": "", "email": ""}
+    return resolve_image_urls(config, tenant_id=tenant_id)
 
 
 _PERSONAL_MOBILE_RE = re.compile(r"01[016789][- ]?\d{3,4}[- ]?\d{4}")

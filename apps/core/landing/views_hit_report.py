@@ -21,7 +21,7 @@ from apps.core.models import LandingPage
 from apps.core.permissions import TenantResolvedAndStaff
 
 from ._helpers import check_landing_admin_role
-from .config_helpers import backfill_missing_sections, default_draft_config
+from .config_helpers import MAX_SECTION_ITEMS, backfill_missing_sections, default_draft_config
 
 
 class LandingHitReportError(Exception):
@@ -132,6 +132,49 @@ def verify_prepared_hit_report_previews(
         )
 
 
+def _edit_hit_reports(config: dict, report_id: int, action: str):
+    """Edit one entry in a copy. Draft and published sections may have diverged."""
+    result = deepcopy(config)
+    sections = result.setdefault("sections", [])
+    section = next((s for s in sections if s["type"] == "hit_reports"), None)
+    if section is None:
+        section = next(
+            s for s in backfill_missing_sections(result)["sections"] if s["type"] == "hit_reports"
+        )
+        sections.append(section)
+    items = section.get("items") or []
+    matching = [item for item in items if str(item.get("report_id")) == str(report_id)]
+    if action == "add":
+        if matching:
+            return result, False, len(items)
+        if len(items) >= MAX_SECTION_ITEMS:
+            raise LandingHitReportError(
+                400,
+                f"홈페이지에는 최대 {MAX_SECTION_ITEMS}개 보고서까지 노출 가능합니다.",
+                code="max_reached",
+            )
+        items.append({"report_id": report_id})
+        section["enabled"] = True
+    else:
+        if not matching:
+            return result, False, len(items)
+        items = [item for item in items if item not in matching]
+    section["items"] = items
+    return result, True, len(items)
+
+
+def _first_report_page(tenant) -> dict:
+    # Only the explicitly requested report may enter a first-time publication.
+    defaults = default_draft_config(tenant)
+    page = {key: defaults[key] for key in ("brand_name", "primary_color", "cta_text", "cta_link")}
+    page["contact"] = {"phone": "", "address": "", "email": ""}
+    page["template_key"] = LandingPage.TemplateKey.MINIMAL_TUTOR
+    page["sections"] = [
+        section for section in defaults["sections"] if section["type"] in ("hero", "hit_reports")
+    ]
+    return page
+
+
 def toggle_hit_report_on_landing(
     tenant, report_id: int, action: str,
     *, auto_publish: bool = True,
@@ -160,102 +203,57 @@ def toggle_hit_report_on_landing(
         tenant=tenant,
         defaults={"draft_config": default_draft_config(tenant)},
     )
-    # backfill — hit_reports section이 없으면 추가
-    landing.draft_config = backfill_missing_sections(landing.draft_config)
-    original_draft_config = deepcopy(landing.draft_config)
-    sections = list(landing.draft_config.get("sections") or [])
-    hit_idx = None
-    for i, s in enumerate(sections):
-        if s.get("type") == "hit_reports":
-            hit_idx = i
-            break
-    if hit_idx is None:
-        raise LandingHitReportError(500, "hit_reports 섹션 누락(backfill 실패)")
-    hit_sec = dict(sections[hit_idx])
-    items = list(hit_sec.get("items") or [])
-    existing_ids = [
-        int(it.get("report_id"))
-        for it in items
-        if isinstance(it.get("report_id"), int)
-    ]
+    next_draft, draft_changed, count = _edit_hit_reports(
+        backfill_missing_sections(landing.draft_config), report_id, action,
+    )
+    next_public = None
+    public_changed = False
+    if auto_publish and (landing.published_config or action == "add"):
+        previous = landing.published_config or _first_report_page(tenant)
+        next_public, public_changed, count = _edit_hit_reports(previous, report_id, action)
+        if action == "add" and public_changed and not draft_changed:
+            # A report already selected in the draft can have a disclosure deadline.
+            source = next(s for s in next_draft["sections"] if s["type"] == "hit_reports")
+            target = next(s for s in next_public["sections"] if s["type"] == "hit_reports")
+            for item in source["items"]:
+                if str(item.get("report_id")) == str(report_id) and item.get("published_until"):
+                    target["items"][-1]["published_until"] = item["published_until"]
+                    break
+        next_public.setdefault("template_key", landing.template_key)
+        prepared_previews = prewarm_hit_report_previews_for_landing(tenant, next_public)
 
-    changed = False
-    MAX_REPORTS = 12
-    rid = int(report_id)
-    if action == "add":
-        if rid in existing_ids:
-            if auto_publish:
-                prewarm_hit_report_previews_for_landing(
-                    tenant,
-                    landing.draft_config,
-                )
-            return {"ok": True, "noop": True, "registered": True,
-                    "total_registered": len(existing_ids),
-                    "published": landing.is_published}
-        if len(existing_ids) >= MAX_REPORTS:
-            raise LandingHitReportError(
-                400,
-                f"홈페이지에는 최대 {MAX_REPORTS}개 보고서까지 노출 가능합니다.",
-                code="max_reached",
-            )
-        items.append({"report_id": rid})
-        hit_sec["items"] = items
-        hit_sec["enabled"] = True  # auto-enable
-        changed = True
-    else:  # remove
-        if rid not in existing_ids:
-            if auto_publish:
-                prewarm_hit_report_previews_for_landing(
-                    tenant,
-                    landing.draft_config,
-                )
-            return {"ok": True, "noop": True, "registered": False,
-                    "total_registered": len(existing_ids),
-                    "published": landing.is_published}
-        items = [it for it in items if int(it.get("report_id") or -1) != rid]
-        hit_sec["items"] = items
-        changed = True
-
+    changed = draft_changed or public_changed
     if changed:
-        sections[hit_idx] = hit_sec
-        next_draft_config = {**landing.draft_config, "sections": sections}
-        prepared_previews = (
-            prewarm_hit_report_previews_for_landing(
-                tenant,
-                next_draft_config,
-            )
-            if auto_publish
-            else {}
-        )
         with transaction.atomic():
-            locked = LandingPage.objects.select_for_update().get(pk=landing.pk)
-            current_draft_config = backfill_missing_sections(locked.draft_config)
-            if current_draft_config != original_draft_config:
+            locked = LandingPage.objects.select_for_update().get(pk=landing.pk, tenant=tenant)
+            if (
+                locked.updated_at != landing.updated_at
+                or locked.draft_config != landing.draft_config
+                or locked.published_config != landing.published_config
+                or locked.template_key != landing.template_key
+                or locked.is_published != landing.is_published
+            ):
                 raise LandingHitReportError(
                     409,
                     "홈페이지 초안이 변경되었습니다. 다시 시도해 주세요.",
                     code="draft_changed",
                 )
-            if auto_publish:
-                verify_prepared_hit_report_previews(
-                    tenant,
-                    next_draft_config,
-                    prepared_previews,
-                )
-            locked.draft_config = next_draft_config
-            locked.save(update_fields=["draft_config", "updated_at"])
-            if auto_publish:
-                locked.publish()
+            fields = ["draft_config", "updated_at"]
+            if next_public is not None:
+                verify_prepared_hit_report_previews(tenant, next_public, prepared_previews)
+                locked.published_config = next_public
+                locked.is_published = landing.is_published or action == "add"
+                fields.extend(("published_config", "is_published"))
+            locked.draft_config = next_draft
+            locked.save(update_fields=fields)
             landing = locked
 
     return {
         "ok": True,
+        **({} if changed else {"noop": True}),
         "registered": action == "add",
-        "total_registered": len([
-            it for it in (hit_sec.get("items") or [])
-            if isinstance(it.get("report_id"), int)
-        ]),
-        "published": auto_publish and landing.is_published,
+        "total_registered": count,
+        "published": landing.is_published and (auto_publish or not changed),
     }
 
 
