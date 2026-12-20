@@ -210,7 +210,7 @@ jobs:
           if grep -qE \
             -e '^academy/application/use_cases/ai/pipelines/(pdf_question|paired_source)_pipeline\.py$' \
             -e '^academy/(adapters/ai/detection/|domain/tools/question_splitter\.py$|framework/workers/ai_sqs_worker\.py$)' \
-            -e '^apps/domains/(ai/callbacks\.py$|results/(urls\.py$|models/wrong_note_pdf\.py$|(services|views)/[^/]*(wrong_note|answer_matching)))' \
+            -e '^apps/domains/(ai/callbacks\.py$|results/(urls\.py$|(models|serializers)/wrong_note[^/]*\.py$|(services|views)/[^/]*(wrong_note|answer_matching)))' \
             -e '^apps/domains/exams/views/(segmentation_review|pdf_question_extract)_view\.py$' \
             -e '^apps/(support/(ai/callback_dependencies\.py$|results/[^/]*wrong_note)|infrastructure/storage/r2\.py$)' \
             -e '^apps/core/(services/(wrong_note_development_scenario|development_qa_(ownership|ai_cleanup|queue_ack))|management/commands/verify_development_wrong_notes)\.py$' \
@@ -378,7 +378,7 @@ jobs:
           # ai_sqs_worker and worker_job_types import these modules outside queueing/.
           changed_matches "^apps/domains/ai/(callbacks|job_types)\.py$" && TOOLS=true
           changed_matches "^apps/domains/ai/gateway\.py$" && TOOLS=true
-          changed_matches "^apps/domains/results/services/(wrong_note_pdf_(service|worker)|wrong_note_batch_(archive|service)|range_wrong_note_service|wrong_note_service|answer_matching)\.py$" && TOOLS=true
+          changed_matches "^apps/domains/results/services/(wrong_note_pdf_(service|worker)|wrong_note_batch_(archive|service)|wrong_note_(document_options|forms|native_form|hwpx_merge)|range_wrong_note_service|wrong_note_service|answer_matching)\.py$" && TOOLS=true
           changed_matches "^apps/domains/assets/omr/renderer/fonts/" && TOOLS=true
           changed_matches "^apps/domains/submissions/services/(ai_omr_result_mapper|lifecycle)\.py$" && TOOLS=true
           changed_matches "^apps/support/ai/callback_dependencies\.py$" && TOOLS=true

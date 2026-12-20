@@ -118,6 +118,10 @@ def test_previous_base_source_does_not_reintroduce_already_shipped_app_changes(t
     "apps/domains/landing_public/services/resource_reader.py",
     "apps/domains/results/services/wrong_note_batch_service.py",
     "apps/domains/results/services/wrong_note_batch_archive.py",
+    "apps/domains/results/services/wrong_note_forms.py",
+    "apps/domains/results/services/wrong_note_native_form.py",
+    "apps/domains/results/services/wrong_note_hwpx_merge.py",
+    "apps/domains/results/services/wrong_note_document_options.py",
     "apps/domains/results/services/range_wrong_note_service.py",
 ])
 def test_domain_formatter_change_rebuilds_its_tools_consumer(tmp_path, tools_only, path):
@@ -266,6 +270,8 @@ def test_unshipped_base_change_still_rebuilds_all_when_runtime_diff_is_empty(tmp
     ("apps/domains/ai/callbacks.py", "", "true"),
     ("apps/support/ai/callback_dependencies.py", "", "true"),
     ("apps/domains/results/models/wrong_note_pdf.py", "", "true"),
+    ("apps/domains/results/models/wrong_note_template.py", "", "true"),
+    ("apps/domains/results/serializers/wrong_note_pdf_serializers.py", "", "true"),
     ("academy/domain/tools/question_splitter.py", "", "true"),
     ("apps/domains/results/services/wrong_note_batch_service.py", "", "true"),
     ("academy/application/use_cases/ai/pipelines/paired_source_pipeline.py", "", "true"),

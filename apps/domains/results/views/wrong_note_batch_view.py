@@ -1,5 +1,5 @@
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -9,9 +9,11 @@ from rest_framework.views import APIView
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.results.models import WrongNoteBatch, WrongNotePDF
 from apps.domains.results.services.range_wrong_note_service import RangeSelectionError, WrongNoteRange
-from apps.domains.results.services.wrong_note_batch_archive import batch_archive_key, student_filename
+from apps.domains.results.services.wrong_note_batch_archive import (
+    HWPX_CONTENT_TYPE, batch_archive_key, student_filename,
+)
 from apps.domains.results.services.wrong_note_batch_service import (
-    batch_status, create_batch, current_documents, retry_batch,
+    authorize_batch_format, batch_output_format, batch_status, create_batch, current_documents, retry_batch,
 )
 from apps.domains.results.services.wrong_note_pdf_service import wrong_note_pdf_storage_key
 from apps.domains.results.serializers.wrong_note_pdf_serializers import WrongNoteDocumentOptions, authorized_document_options
@@ -45,6 +47,7 @@ class StudentSelection(serializers.Serializer):
 
 
 class BatchInput(RangeParams):
+    output_format = serializers.RegexField(r"^(pdf|hwpx)$", default=WrongNotePDF.OutputFormat.PDF)
     document_options = WrongNoteDocumentOptions(required=False, allow_null=True)
     students = StudentSelection(many=True, allow_empty=False, max_length=200)
 
@@ -80,6 +83,7 @@ class BatchStudentStatus(serializers.Serializer):
 
 class BatchResponse(serializers.Serializer):
     id = serializers.IntegerField()
+    output_format = serializers.RegexField(r"^(pdf|hwpx)$")
     status = serializers.ChoiceField(choices=WrongNotePDF.Status.choices)
     students = BatchStudentStatus(many=True)
     detail = serializers.CharField(allow_blank=True)
@@ -124,12 +128,13 @@ class WrongNoteBatchCreateView(APIView):
         form = BatchInput(data=request.data)
         form.is_valid(raise_exception=True)
         data = form.validated_data
-        options = authorized_document_options(request.tenant, data.get("document_options"))
+        output_format = data["output_format"]
+        options = authorized_document_options(request.tenant, data.get("document_options"), output_format=output_format)
         scope = get_range(request, data)
         try:
             batch = create_batch(
-                scope=scope, tenant_id=request.tenant.pk, lecture_id=data["lecture_id"],
-                document_options=options,
+                scope=scope, tenant=request.tenant, lecture_id=data["lecture_id"],
+                document_options=options, output_format=output_format,
                 first=data["from_session_order"], last=data["to_session_order"], students=data["students"],
             )
         except RangeSelectionError as exc:
@@ -156,29 +161,40 @@ class WrongNoteBatchRetryView(WrongNoteBatchDetailView):
     def post(self, request, batch_id):
         batch = self.get_batch(request, batch_id)
         try:
-            retry_batch(batch, request.tenant.pk)
+            retry_batch(batch, request.tenant)
         except RangeSelectionError as exc:
             raise ValidationError({"detail": str(exc)}) from exc
         return Response(batch_status(batch, request.tenant.pk), status=202)
 
 
 class WrongNoteBatchDownloadView(WrongNoteBatchDetailView):
-    @extend_schema(responses=BatchDownload)
+    @extend_schema(parameters=[OpenApiParameter("variant", str, enum=["combined"])], responses=BatchDownload)
     def get(self, request, batch_id):
         batch = self.get_batch(request, batch_id)
         docs = current_documents(batch, request.tenant.pk)
         if len(docs) != batch.student_count or not docs or any(d.status != WrongNotePDF.Status.DONE for d in docs):
             return Response({"detail": "모든 학생의 오답노트가 완료된 후 내려받을 수 있습니다."}, status=409)
+        try:
+            output_format = batch_output_format(docs)
+        except RangeSelectionError as exc:
+            raise NotFound("파일을 찾을 수 없습니다.") from exc
+        authorize_batch_format(request.tenant, output_format)
+        if any(d.file_path != wrong_note_pdf_storage_key(job=d, tenant=request.tenant) for d in docs):
+            raise NotFound("파일을 찾을 수 없습니다.")
+        variants = request.query_params.getlist("variant")
+        hwpx = output_format == WrongNotePDF.OutputFormat.HWPX
+        if variants and (variants != ["combined"] or not hwpx or len(docs) < 2):
+            raise ValidationError({"variant": "한글 합본은 두 명 이상을 한글로 출력할 때 받을 수 있습니다."})
         if len(docs) == 1:
             doc = docs[0]
-            key = wrong_note_pdf_storage_key(job=doc, tenant=request.tenant)
-            if key != doc.file_path:
-                raise NotFound("파일을 찾을 수 없습니다.")
-            filename, content_type = student_filename(doc), "application/pdf"
+            key = doc.file_path
+            filename = student_filename(doc)
+            content_type = HWPX_CONTENT_TYPE if hwpx else "application/pdf"
         else:
-            key = batch_archive_key(batch.pk, request.tenant.pk, docs)
-            filename = f"{docs[0].from_session_order}-{docs[0].to_session_order}차시_학생별_오답노트.zip"
-            content_type = "application/zip"
+            key = batch_archive_key(batch.pk, request.tenant.pk, docs, combined=bool(variants))
+            prefix = f"{docs[0].from_session_order}-{docs[0].to_session_order}차시"
+            filename = prefix + ("_오답노트_합본.hwpx" if variants else "_학생별_오답노트.zip")
+            content_type = HWPX_CONTENT_TYPE if variants else "application/zip"
         url = generate_presigned_get_url_storage(
             key=key, filename=filename, content_type=content_type, expires_in=600,
         )

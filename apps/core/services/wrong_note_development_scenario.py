@@ -87,7 +87,7 @@ class UncertainWrite(CommandError):
     """A disconnected HTTP writer can still commit after the client returns."""
 
 
-def api(session, method, path, expected=200, **kwargs):
+def api(session, method, path, expected=200, *, binary=False, **kwargs):
     try:
         response = session.request(method, f"http://127.0.0.1:8000/api/v1/{path}",
                                    timeout=(5, 60), allow_redirects=False, **kwargs)
@@ -96,7 +96,7 @@ def api(session, method, path, expected=200, **kwargs):
             raise UncertainWrite(f"Unconfirmed development write to {path}") from None
         raise CommandError(f"Development read failed for {path}") from None
     require(response.status_code == expected, f"{method} {path} returned {response.status_code}")
-    return response.json()
+    return response.content if binary else response.json()
 
 
 def login(http, tenant, username, password):
@@ -455,18 +455,23 @@ def enable_jsw_scenario(tenant, seal):
     program.save(update_fields=["feature_flags"])
 
 
-def download_custom_hwpx(url, key):
+def download_print_file(url, key, label):
     target = urlsplit(url)
     require(target.scheme == "https" and target.netloc == urlsplit(settings.R2_ENDPOINT).netloc
-            and unquote(target.path) == f"/{settings.R2_STORAGE_BUCKET}/{key}", "Unexpected HWPX destination")
+            and unquote(target.path) == f"/{settings.R2_STORAGE_BUCKET}/{key}", f"Unexpected {label} destination")
+    # Never send the API session's authorization header to the signed attachment.
     with requests.Session() as download:
         download.trust_env = False
         try:
             response = download.get(url, timeout=(5, 45), allow_redirects=False)
         except requests.RequestException:
-            raise CommandError("Development HWPX download failed") from None
-    require(response.status_code == 200 and len(response.content) < 20_000_000, "Invalid development HWPX")
+            raise CommandError(f"Development {label} download failed") from None
+    require(response.status_code == 200 and 0 < len(response.content) < 20_000_000, f"Invalid development {label}")
     return response.content
+
+
+def download_custom_hwpx(url, key):
+    return download_print_file(url, key, "HWPX")
 
 
 def verify_custom_hwpx(http, tenant, exam, enrollment, seal):
@@ -495,6 +500,95 @@ def verify_custom_hwpx(http, tenant, exam, enrollment, seal):
                lambda row: row.status == "FAILED", "Custom HWPX terminal receipt", 45)
     require_acks(seal, [job])
     return job_id
+
+
+def _form_sections(data):
+    from hwpx import validate_package
+    from lxml import etree
+
+    require(validate_package(data).ok, "Generated HWPX package is incomplete")
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        manifest = etree.fromstring(package.read("Contents/content.hpf"))
+        files = {item.get("id"): item.get("href") for item in manifest.findall(".//{*}item")}
+        count = int(etree.fromstring(package.read("Contents/header.xml")).get("secCnt"))
+        sections = []
+        for index in range(count):
+            section = etree.fromstring(package.read(files[f"section{index}"]))
+            tables = section.findall(".//{*}tbl")
+            images = [package.read(files[img.get("binaryItemIDRef")]) for img in section.findall(".//{*}img")]
+            text = "".join(section.itertext())
+            require(len(tables) == 2 and images and "{{" not in text and "RETRY" in text,
+                    "HWPX lost its template tables, fields or problem image")
+            require(not index or section.find("{*}p").get("pageBreak") == "1", "Missing HWPX page break")
+            sections.append(("".join(tables[0].itertext()), text, images))
+    return sections
+
+
+def verify_form_batches(http, tenant, payload, seal):
+    from apps.domains.results.services.wrong_note_native_form import sample_hwpx
+    from apps.domains.results.services.wrong_note_pdf_service import wrong_note_pdf_storage_key
+
+    root = "results/wrong-notes/"
+    name = "QA English handout"
+    form = api(http, "POST", root + "forms/", 201, data={"name": name},
+               files={"file": ("academy-form.hwpx", sample_hwpx(), "application/vnd.hancom.hwpx")})
+    require(form["kind"] == "hwpx" and form["name"] == name and form in api(http, "GET", root + "forms/"),
+            "Uploaded HWPX was not persisted in the academy forms list")
+    options = {"template_id": form["id"]}
+    api(http, "POST", root + "batches/", 400, json={**payload, "output_format": "pdf", "document_options": options})
+
+    def create(students, output_format, settings):
+        requested = api(http, "POST", root + "batches/", 202, json={
+            **payload, "students": students, "output_format": output_format, "document_options": settings,
+        })
+        pk = requested["id"]
+        path = root + f"batches/{pk}/"
+        status = poll(lambda: api(http, "GET", path), lambda row: row["status"] == "DONE",
+                      lambda row: row["status"] == "FAILED", f"Form batch {output_format}")
+        docs = list(WrongNotePDF.objects.filter(
+            batch_id=pk, enrollment__tenant=tenant, lecture__tenant=tenant, lecture_id=payload["lecture_id"],
+        ).select_related("enrollment__student").order_by("pk"))
+        require(status["output_format"] == output_format
+                and sorted(doc.enrollment_id for doc in docs) == sorted(s["enrollment_id"] for s in students)
+                and all(doc.status == "DONE" and doc.document_options == settings and doc.output_format == output_format
+                        and doc.file_path == wrong_note_pdf_storage_key(job=doc, tenant=tenant) for doc in docs),
+                "Saved form batch settings or membership differ")
+        return pk, path + "download/", docs
+
+    batch_id, path, docs = create(payload["students"], "hwpx", options)
+    require(len(docs) == 2, "Expected two HWPX student files")
+    separate = api(http, "GET", path)
+    data = download_print_file(separate["url"], batch_archive_key(batch_id, tenant.pk, docs), "HWPX ZIP")
+    expected = []
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        require(sorted(archive.namelist()) == sorted(student_filename(d) for d in docs), "Unexpected HWPX ZIP members")
+        for doc in docs:
+            sections = _form_sections(archive.read(student_filename(doc)))
+            require(len(sections) == 2 and all(doc.enrollment.student.name in s[0] for s in sections),
+                    "HWPX student name or question count differs")
+            expected.extend(sections)
+    combined = api(http, "GET", path, params={"variant": "combined"})
+    key = batch_archive_key(batch_id, tenant.pk, docs, combined=True)
+    require(_form_sections(download_custom_hwpx(combined["url"], key)) == expected,
+            "Combined HWPX differs from the student documents")
+
+    journal = {"layout": "journal", "title": "QA Journal", "prompt": "Try again"}
+    single, path, (doc,) = create(payload["students"][:1], "pdf", journal)
+    data = download_print_file(api(http, "GET", path)["url"], doc.file_path, "journal PDF")
+    preview = api(http, "GET", root + "forms/preview/", params={"batch_id": single}, binary=True)
+    require(preview == data, "The private preview differs from the downloaded student file")
+    with fitz.open(stream=data, filetype="pdf") as pdf:
+        text = "".join(page.get_text() for page in pdf)
+        require(all(value in text for value in (journal["title"], journal["prompt"], doc.enrollment.student.name))
+                and sum(len(page.get_images()) for page in pdf) >= 2, "Journal PDF fields or images differ")
+    ids = {f"wrong-note-pdf-{d.pk}" for d in [*docs, doc]}
+    jobs = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id__in=ids,
+                                     job_type="wrong_note_pdf_generation", source_domain="results_wrong_note_pdf")
+    completed = poll(lambda: list(jobs.all()),
+                     lambda rows: len(rows) == len(ids) and all(j.status == "DONE" and j.completed_at for j in rows),
+                     lambda rows: any(j.status == "FAILED" for j in rows), "Form terminal receipts", 45)
+    require_acks(seal, completed)
+    return sorted(ids)
 
 
 def verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer):
@@ -600,19 +694,8 @@ def run(tenant, password):
         docs = list(WrongNotePDF.objects.filter(batch_id=batch["id"], lecture=lecture).select_related("enrollment__student"))
         require(len(docs) == 2, "Unexpected number of student PDFs")
         link = api(http, "GET", path + "download/")["url"]
-        target = urlsplit(link)
         key = batch_archive_key(batch["id"], tenant.pk, docs)
-        require(target.scheme == "https" and target.netloc == urlsplit(settings.R2_ENDPOINT).netloc
-                and unquote(target.path) == f"/{settings.R2_STORAGE_BUCKET}/{key}", "Unexpected ZIP download destination")
-        # Never send the API session's authorization header to the signed attachment.
-        with requests.Session() as download:
-            download.trust_env = False
-            try:
-                response = download.get(link, timeout=(5, 45), allow_redirects=False)
-            except requests.RequestException:
-                raise CommandError("Development ZIP download failed") from None
-        require(response.status_code == 200 and len(response.content) < 20_000_000, "Invalid development ZIP")
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        with zipfile.ZipFile(io.BytesIO(download_print_file(link, key, "ZIP"))) as archive:
             names = [student_filename(d) for d in docs]
             require(sorted(archive.namelist()) == sorted(names), "ZIP members differ from the two enrolled students")
             for doc in docs:
@@ -634,7 +717,9 @@ def run(tenant, password):
         checks = verify_domain_lists(http, tenant, enrollments[0])
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
         enable_jsw_scenario(tenant, seal)
-        custom = {}
+        before = grading_state()
+        custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, payload, seal)}
+        require(grading_state() == before, "Form printing changed the approved keys or student grades")
 
         def verify_first_print():
             custom["acknowledged_hwpx_job"] = verify_custom_hwpx(http, tenant, exam, enrollments[0], seal)
