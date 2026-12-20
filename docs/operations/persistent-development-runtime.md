@@ -287,7 +287,8 @@ Inspect/Setup/Cleanup 출력은 tenant/user 수와 별도로 `outstanding_tokens
 먼저 exact R2 prefix의 object만 삭제하고, 각 prefix를 다시 열거해 strong-consistency
 0을 확인한다. R2 실패 시 DB tenant와 소유권 seal은 보존되어 같은 exact target으로
 안전하게 재시도할 수 있다. R2는 `tenants/<id>/`, `excel/<id>/`,
-`tenant-logos/<id>/`, `landing-public/reviews/<id>/`,
+`tenant-logos/<id>/`, [홈페이지 이미지](../domain/landing-page.md#이미지)의 `landing/<id>/assets/`,
+`landing-public/reviews/<id>/`, `landing-public/resources/<id>/`,
 `matchup-showcase-snapshots/tenant_<id>/`, 급여·출결 엑셀의 `exports/<id>/`만 열거·삭제하며 broad prefix나 다른 tenant
 object는 건드리지 않는다. process/listener 수는 원격 development API container 경계다. runner 로컬
 tunnel/process와 AWS Session tuple은 frontend 계약이 별도로 종료·증명한다. 이 변경은
