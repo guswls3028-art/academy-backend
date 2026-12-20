@@ -193,7 +193,7 @@ class ReviewChatTests(TestCase):
         self.api(self.student, "post", f"rooms/{group}/read/", {"message_id": peer_post})
         soft_delete_student(student_profile, tenant=self.tenant)
         bad = ReviewChatMessage.objects.create(room=unrelated, sender=self.student, client_id=uuid4(), body="QA mismatch")
-        with self.assertRaisesMessage(ValueError, "개발 대화"):
+        with self.assertRaisesMessage(ValueError, "대화와 학생 멤버십"):
             permanently_delete_students(tenant=self.tenant, student_ids=[student_profile.pk])
         self.assertTrue(ReviewChatRoom.objects.filter(key=direct).exists())
         bad.delete()
