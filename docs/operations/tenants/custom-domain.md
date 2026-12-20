@@ -55,6 +55,47 @@ G7은 운영 관리명령으로 직접 진행한다. 인증된 개발자 콘솔�
 외부 DNS/HTTPS가 준비됐다는 증거가 아니다. 운영 화면에서 발견한 경우 새 owner를
 먼저 만들지 말고 G0~G5의 입력·충돌·배포·프로비저닝·감사 상태부터 대조한다.
 
+### 신규 등록 시 작업 순서와 재개
+
+- 전용 도메인과 `<code>.hakwonplus.com`을 먼저 구분한다. 기존 공용 영역의
+  하위 주소는 도메인 구매, 새 영역 생성, 등록기관 위임과 NS 회신을 생략한다.
+  기존 `hakwonplus.com`의 소유 계정·위임과 두 대상 호스트의 충돌은 확인한다.
+  부모 영역 전체에 대한 DNS 변경이나 와일드카드 추가는 하지 않는다.
+- G1 직후 독립적인 두 저장소의 변경과 PR 검사를 동시에 시작한다. 운영에서
+  해당 호스트와 브랜드를 이미 지원하는 쪽은 버전과 실제 응답을 확인해
+  그대로 사용한다. 설정·계정·기간만 바뀌면 제품 재배포가 필요 없다.
+  새 주소가 정적 허용 목록이나 화면 레지스트리에 없으면 해당 배포가 필요하다.
+- 두 배포가 필요하면 백엔드가 실제로 진행 중이고 호환성이 확인된 뒤,
+  프런트의 백엔드 확인 대기 한도 안에 끝날 때 빌드와 프리뷰를 겹친다.
+  [프런트 배포 계약](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/DEPLOYMENT-OPERATIONS.md)의
+  동일 산출물 실사용과 정리 검사는 유지한다. 백엔드 반영 뒤 프런트 검사를
+  기다리는 동안 G5와 G7을 순서대로 실행하고 영상 업로드 검증도 진행한다.
+- 공유 하위 주소는 Pages에 먼저 등록할 수 있다. 7절의 전용 도메인 스크립트에
+  부모 도메인을 넣지 않는다. 신규 호스트가 이전 프런트에서 부모 학원으로
+  해석될 수 있으므로 두 호스트의 `core/og-meta` 코드·표시명, 배포된 프런트
+  revision과 호스트별 코드 매핑이 맞을 때만 해당 CNAME을 공개한다.
+  공개 직후에는 해당 두 URL만 추가 점검하고 실제 로그인까지 확인해 안내한다.
+- 같은 배포 파일과 입력에서 통과한 결과는 재사용한다. 실패 후에는 실패한
+  경계와 영향을 받는 결과만 다시 확인한다. 기간은 실제 만료일을 먼저 확인한다.
+  한 달과 2주 계약은 `extend_subscription --months 1 --days 14`로 한 번만 계산한다.
+  입금 사실만으로 임의 청구서를 만들거나 이미 반영한 기간을 다시 연장하지 않는다.
+
+정식 배포 담당자는 기존 감시가 없을 때만 아래 읽기 전용 명령을 실행한다.
+각 인수는 GitHub의 운영 실행 번호, 시도 번호, 전체 main SHA 순이다.
+한 저장소만 대기 중이면 해당 인수만 전달한다.
+
+```powershell
+python -B scripts/codex/watch_tenant_release.py --backend <run>:<attempt>:<sha> --frontend <run>:<attempt>:<sha> --wait 7200
+```
+
+30초마다 두 상태를 병렬로 조회하며 조치할 일이 생기면 바로 반환한다.
+종료 코드 3은 운영 승인 대기다. [승인 절차](../github-governance.md)에 따라
+정확한 환경과 선행 검사를 대조한다. 4는 한쪽 성공이므로 그쪽의 운영 실측을
+시작하고 나머지 실행만 추적한다. 0은 지정한 실행 모두 성공, 1은 대기 중,
+2는 실행 불일치·실패·조회 오류로 재확인이 필요하다는 뜻이다.
+이 도구는 승인, 배포, 데이터 변경을 수행하지 않는다. 실행 성공 뒤에도 실제
+반영 버전과 고객 동선, 잠금과 임시 자원 정리를 확인한다.
+
 ### 서비스 전수 매트릭스
 
 새 기능이 추가되면 이 표에서 어느 경계에 속하는지 먼저 정하고, 고객별 등록이
@@ -88,7 +129,7 @@ G7은 운영 관리명령으로 직접 진행한다. 인증된 개발자 콘솔�
 | 대표 로그인 ID | 별도 전달 | 문서·커밋에 기록하지 않음 |
 | 과금 모드 | `contract` | `contract` 또는 승인 근거가 있는 `exempt` |
 | 초기 이용기간 | 30일 | `contract`의 계약값. 추정하지 않음 |
-| 메시징 모드 | `disabled` | 별도 승인이 있을 때만 `approved` |
+| 메시징 모드 | `approved` | 공용 채널과 승인 양식이 기본이며 고객이 전체 사용을 중지하면 `disabled` |
 | 브랜드 색상 | `#123456`, `#fedcba` | 로고 실측 또는 고객 지정 |
 | 로고 원본 | PNG/SVG | 고객 제공 원본 보존 |
 | 안전 기본값 | 수동/수동/0 | 학생가입·클리닉·영상 제한. 변경은 별도 승인 |
@@ -127,7 +168,7 @@ zone과 Pages 스크립트는 같은 운영 Cloudflare 인증 설정을 사용�
 - apex/`www` CNAME 생성
 - 외부 HTTPS 성공 판정
 
-위임을 기다리는 동안 운영 DB 충돌 확인, 프로비저닝 dry-run 준비, 구독·owner 입력 확인과 필요한 코드 변경·검증을 진행한다.
+전용 도메인의 위임을 기다리는 동안 운영 DB 충돌 확인, 프로비저닝 dry-run 준비, 구독·owner 입력 확인과 필요한 코드 변경·검증을 진행한다.
 
 ### 메일 발신과 도메인 사칭 방지
 
@@ -480,7 +521,7 @@ owner 생성 전 G5 읽기 전용 감사를 실행한다. `contract`/`exempt`와
 기본 `approved`를 사용하되 고객이 명시적으로 전체 사용을 끈 경우에만 `disabled`로 감사한다.
 
 ```powershell
-.\scripts\v1\run-api-management-remote.ps1 -Command 'audit_tenant_onboarding saebom --tenant-id 10 --domain saebom.com --billing-mode contract --messaging-mode disabled'
+.\scripts\v1\run-api-management-remote.ps1 -Command 'audit_tenant_onboarding saebom --tenant-id 10 --domain saebom.com --billing-mode contract --messaging-mode approved'
 ```
 
 `TENANT_ONBOARDING_AUDIT_PASS`가 아니면 owner를 만들지 않는다. 실패 key에 해당하는
@@ -488,7 +529,7 @@ G1·G3·G5 경계를 고친 뒤 같은 읽기 전용 명령을 다시 실행한�
 
 ## 7. Pages·DNS 활성화
 
-4절의 공용 NS 위임을 확인한 즉시 Cloudflare에서 정확한 zone·계정, Pages 프로젝트와 할당된 target, 기존 apex/`www` 레코드를 읽는다. 대상이 일치하고 기존 서비스와 충돌하지 않으면 DB·애플리케이션 배포와 병행해 아래 명령을 실행한다. 기존 운영 서비스를 교체해야 하거나 소유 관계가 불명확한 레코드는 보존하고 해당 대상의 전환 범위를 먼저 확정한다.
+전용 도메인은 4절의 공용 NS 위임을 확인한 즉시 Cloudflare에서 정확한 zone·계정, Pages 프로젝트와 할당된 target, 기존 apex/`www` 레코드를 읽는다. 대상이 일치하고 기존 서비스와 충돌하지 않으면 DB·애플리케이션 배포와 병행해 아래 명령을 실행한다. 기존 운영 서비스를 교체해야 하거나 소유 관계가 불명확한 레코드는 보존하고 해당 대상의 전환 범위를 먼저 확정한다.
 
 ```powershell
 cd C:\academy\backend
@@ -539,7 +580,7 @@ Remove-Item Env:TENANT_AVAILABILITY_URLS
 
 ```powershell
 cd C:\academy\backend
-.\scripts\v1\run-api-management-remote.ps1 -Command 'audit_tenant_onboarding saebom --tenant-id 10 --domain saebom.com --billing-mode contract --messaging-mode disabled --require-owner --require-owner-handoff'
+.\scripts\v1\run-api-management-remote.ps1 -Command 'audit_tenant_onboarding saebom --tenant-id 10 --domain saebom.com --billing-mode contract --messaging-mode approved --require-owner --require-owner-handoff'
 ```
 
 G9 완료 증거에는 `TENANT_ONBOARDING_AUDIT_PASS`, backend/frontend 배포 revision,
