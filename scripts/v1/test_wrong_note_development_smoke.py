@@ -33,6 +33,11 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
         self.assertIn("deployment_lock.py renew", steps[weekly]["run"])
         self.assertIn("weekly_guide_development_scenario", detect)
         self.assertIn("class_attendance_delivery", detect)
+        recovery = next(line for line in detect.splitlines() if "owner_recovery_development_scenario" in line)
+        rule = recovery.split("'")[1]
+        for path in ("auth_urls", "views/owner_recovery", "models/owner_recovery", "services/owner_recovery",
+                     "services/owner_recovery_development_scenario", "management/commands/setup_ymath_realuse_scenario"):
+            self.assertRegex(f"apps/core/{path}.py", rule)
 
     def test_legacy_rejection_requires_definitive_pre_provider_evidence(self):
         fields = dict(status="failed", success=False, failure_reason=recovery.REASON, amount_deducted=0,

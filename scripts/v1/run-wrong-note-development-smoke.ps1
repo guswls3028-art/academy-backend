@@ -207,6 +207,12 @@ if ($EnrollmentNotices) {
         @($receipt.log_ids | Sort-Object -Unique).Count -ne 5 -or @($receipt.outbox_ids | Sort-Object -Unique).Count -ne 5)) {
         throw "Incomplete weekly report, attendance or mock worker readback."
     }
+    $ownerProof = if (-not $CleanupOnly) { $receipt.owner_recovery }
+    if (-not $CleanupOnly -and ($ownerProof.mock_calls -ne 1 -or $ownerProof.deleted_mock_receipts -ne 1 -or
+        $ownerProof.rejected_proofs -ne 1 -or $ownerProof.outbox_id -lt 1 -or $ownerProof.log_id -lt 1 -or
+        $ownerProof.outbox_id -in $receipt.outbox_ids -or $ownerProof.log_id -in $receipt.log_ids)) {
+        throw "Incomplete owner recovery or mock worker readback."
+    }
 } elseif ($ClinicNotices) {
     foreach ($field in @("clinic_sessions","clinic_participants","notice_outboxes","owner_notice_logs","worker_evidence","messaging_redis")) {
         if ($null -eq $receipt.remaining.$field -or $receipt.remaining.$field -ne 0) { throw "Clinic residue: $field." }

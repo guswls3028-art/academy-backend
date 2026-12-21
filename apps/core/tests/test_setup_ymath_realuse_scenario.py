@@ -325,9 +325,13 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 "registration_approved_parent",
                 "password_reset_student",
                 "password_reset_parent",
+                "password_find_otp",
             },
         ).select_related("template")
-        self.assertEqual(configs.count(), 4)
+        self.assertEqual(configs.count(), 5)
+        otp = configs.get(trigger="password_find_otp").template
+        self.assertEqual(otp.solapi_template_id, "development-mock-password_find_otp")
+        self.assertEqual(otp.body, "인증번호 #{인증번호}")
         for config in configs:
             self.assertTrue(config.enabled)
             self.assertEqual(config.message_mode, "alimtalk")
@@ -338,7 +342,7 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 tenant=owner,
                 solapi_template_id__startswith="development-mock-",
             ).count(),
-            3,
+            4,
         )
 
     def test_development_messaging_baseline_bootstraps_missing_exact_owner(self):
@@ -360,7 +364,7 @@ class SetupYmathRealuseScenarioTests(TestCase):
         self.assertEqual(owner.code, "academy-development-owner")
         self.assertEqual(owner.name, "Academy Development Owner")
         self.assertTrue(owner.is_active)
-        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 4)
+        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 5)
 
     def test_development_clinic_cancellation_fixture_is_idempotent_and_tenant_scoped(self):
         tenant = Tenant.objects.create(
@@ -1649,7 +1653,7 @@ class SetupYmathRealuseScenarioPostgresLockTests(TransactionTestCase):
         self.assertEqual(owner.code, "academy-development-owner")
         self.assertEqual(owner.name, "Academy Development Owner")
         self.assertTrue(owner.is_active)
-        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 4)
+        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 5)
 
         later = Tenant.objects.create(code="after-development-owner", name="Later tenant")
         self.assertGreater(later.pk, owner.pk)
