@@ -11,6 +11,7 @@ from .ops_audit import OpsAuditLog
 from .platform_inbox import PlatformInboxIncidentState
 from .platform_push_outbox import PlatformPushOutbox
 from .worker_heartbeat import WorkerHeartbeatModel
+from .owner_recovery import OwnerRecovery
 from .login_throttle import LoginThrottleBucket
 from .product_analytics import ProductUsageDailyActor, ProductUsageEvent
 
@@ -30,6 +31,7 @@ __all__ = [
     "PlatformInboxIncidentState",
     "PlatformPushOutbox",
     "WorkerHeartbeatModel",
+    "OwnerRecovery",
     "LoginThrottleBucket",
     "ProductUsageEvent",
     "ProductUsageDailyActor",

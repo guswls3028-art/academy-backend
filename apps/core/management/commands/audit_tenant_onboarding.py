@@ -213,6 +213,15 @@ class Command(BaseCommand):
                 f"{str(credential_ready).lower()}",
             )
 
+            if options["messaging_mode"] == "approved" and credential_ready:
+                from apps.core.services.owner_recovery import recovery_ready
+
+                record(
+                    "owner.recovery",
+                    recovery_ready(tenant),
+                    "verified representative contact and approved recovery channel required",
+                )
+
             if options["require_owner_handoff"]:
                 must_change_password = bool(
                     getattr(owner_user, "must_change_password", True)
