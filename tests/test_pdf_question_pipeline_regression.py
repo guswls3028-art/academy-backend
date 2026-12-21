@@ -47,6 +47,13 @@ def test_embedded_choice_key_requires_matching_distinct_numbers_and_no_later_pap
     for changed in ("1. [답] ④", "3. [답] ④", "1. [보기] 새 시험"):
         assert _find_embedded_choice_key({**texts, 2: changed}, pages) == (None, [])
     assert _find_embedded_choice_key({**texts, 3: "1. 다음 문제"}, pages) == (None, [])
+    surplus = []
+    longer = {**texts, 3: "3. [답] ③\n4. [답] ④"}
+    assert _find_embedded_choice_key(longer, pages) == (None, [])
+    assert _find_embedded_choice_key({**longer, 4: "1. 다음 문제"}, pages, surplus=surplus) == (None, [])
+    assert surplus == []
+    assert _find_embedded_choice_key(longer, pages, surplus=surplus) == (1, [])
+    assert surplus == [3, 4]
 
 
 @pytest.mark.parametrize("layout", ["two_columns", "single_column", "marked_divider"])

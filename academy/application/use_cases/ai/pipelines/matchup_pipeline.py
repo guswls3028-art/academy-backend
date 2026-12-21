@@ -569,6 +569,8 @@ def run_matchup_pipeline(
         paper_type_summary=paper_type_summary,
     )
 
+    _check_uploaded_crops(pages, questions_raw)
+
     # 이미지 CLIP 임베딩 — cropped 영역을 시각 임베딩으로 변환. 카메라 사진/
     # 스캔본의 OCR이 약해도 이미지 유사도로 매칭 보강 (find_similar_problems
     # ensemble 가중평균).
@@ -621,6 +623,8 @@ def run_matchup_pipeline(
             meta["shared_with"] = list(q["shared_with"])
         # format(essay/choice) 등은 _generate_embeddings에서 채워둠
         meta.update(meta_extra)
+        if q.get("bbox") and not q.get("image_key"):
+            meta["segmentation_flags"] = sorted(set(meta.get("segmentation_flags") or []) | {"image_missing"})
         problems.append({
             "number": q["number"],
             "text": q.get("text", ""),
@@ -1305,6 +1309,9 @@ def _boxes_to_questions(pages: List[Dict]) -> List[Dict]:
             }
             region_meta = bbox_meta[i] if i < len(bbox_meta) and isinstance(bbox_meta[i], dict) else {}
             semantic_flags = list(region_meta.get("semantic_flags") or [])
+            warnings = page.get("quality_flags") or []
+            if i < len(warnings):
+                semantic_flags.extend(warnings[i])
             if use_segment_numbers:
                 entry["meta_extra"] = {"number_source": "segment"}
             else:
@@ -2876,6 +2883,43 @@ def _clip_student_photo_columns(questions: List[Dict]) -> None:
         clip_photo_column_boxes(path, page_questions)
 
 
+def _check_uploaded_crops(pages, questions):
+    """Recheck only pages whose final crop changed after dispatch (VLM, merges or padding)."""
+    from academy.adapters.ai.detection.question_crop_quality import crop_warnings
+    from academy.domain.tools.segmentation_review import CROP_WARNINGS
+
+    by_page = {}
+    for q in questions:
+        box = q.pop("_uploaded_box", None)
+        if box and q.get("image_key"):
+            by_page.setdefault(q.get("page_index", 0), []).append((q, box))
+    for page in pages:
+        rows = by_page.get(page["page_index"])
+        if not rows:
+            continue
+        boxes = [box for _, box in rows]
+        original = [tuple(box) for box in page.get("boxes") or []]
+        if boxes == original and not any(q.get("shared_with") for q, _ in rows):
+            continue
+        flags = []
+        old_meta = dict(zip(original, page.get("bbox_meta") or []))
+        for q, _ in rows:
+            original_meta = old_meta.get(tuple(q["bbox"])) or {}
+            flags.append({
+                "context_box": q.get("shared_with") or original_meta.get("context_box"),
+                "semantic_flags": (q.get("meta_extra") or {}).get("segmentation_flags") or [],
+            })
+        warnings = crop_warnings(page, boxes, flags)
+        for i, (q, _) in enumerate(rows):
+            meta = q.setdefault("meta_extra", {})
+            keep = [f for f in meta.get("segmentation_flags") or [] if f not in CROP_WARNINGS]
+            updated = keep + (warnings[i] if warnings else [])
+            if updated:
+                meta["segmentation_flags"] = updated
+            else:
+                meta.pop("segmentation_flags", None)
+
+
 def _upload_cropped_images(
     questions: List[Dict],
     tenant_id: str | None,
@@ -2976,8 +3020,11 @@ def _upload_cropped_images(
 
                 x, y = max(0, int(x)), max(0, int(y))
                 x2, y2 = min(img_w, x + int(w)), min(img_h, y + int(h))
-                if x2 > x and y2 > y:
-                    img = img[y:y2, x:x2]
+                if x2 <= x or y2 <= y:
+                    # Never substitute an entire page for an invalid crop.
+                    continue
+                q["_uploaded_box"] = (x, y, x2 - x, y2 - y)
+                img = img[y:y2, x:x2]
 
             success, buf = cv2.imencode(
                 ".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 6]

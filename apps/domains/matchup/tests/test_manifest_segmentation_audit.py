@@ -1,6 +1,8 @@
 from django.test import SimpleTestCase
 
 from apps.domains.matchup.management.commands.matchup_manifest_segmentation_audit import (
+    _doc_summary,
+    _stratified_metrics,
     _manifest_quality_grade,
     _select_documents,
     _structural_flags,
@@ -15,6 +17,31 @@ from apps.domains.matchup.management.commands.matchup_manual_gt_eval import (
 
 
 class ManifestSegmentationAuditHelperTests(SimpleTestCase):
+    def test_subject_medium_counts_weight_boxes_and_exclude_missing_or_unlabelled_truth(self):
+        def row(subject, text, gt=None, flags=(), **kwargs):
+            return _doc_summary(
+                {"subject": subject, **kwargs},
+                metric={"page_count": 2, "text_page_count": text, "crop_warning_counts": {"figure_clipped": 1}},
+                gt_metric=gt, structural_flags=list(flags),
+            )
+
+        groups = _stratified_metrics([
+            row("수학", 2, {"gt_count": 1, "matched_count": 1, "numbered_matches": 1, "number_match_count": 1}),
+            row("math", 2, {"gt_count": 3, "matched_count": 1, "missed_count": 2, "extra_count": 2}),
+            row("math", 2, flags=["eval_exception"]),
+            row("science", 0),
+            row("영어", 0, meta_source_type="student_exam_photo"),
+            row("", 1, title="math.pdf"),
+        ])
+        self.assertEqual(groups["math/text_pdf"]["recall"], 0.5)
+        self.assertEqual(groups["subject/math"]["precision"], 0.5)
+        self.assertEqual(groups["medium/text_pdf"]["number_match_ratio"], 1.0)
+        self.assertEqual(groups["math/text_pdf"]["crop_warning_counts"], {"figure_clipped": 2})
+        self.assertEqual(groups["math/text_pdf"]["evaluated_docs"], 2)
+        self.assertIsNone(groups["science/scan"]["recall"])
+        self.assertIsNone(groups["english/photo"]["precision"])
+        self.assertEqual(groups["unknown/mixed"]["gt_docs"], 0)
+
     def test_select_documents_defaults_to_non_photo_targets(self):
         manifest = {
             "documents": [

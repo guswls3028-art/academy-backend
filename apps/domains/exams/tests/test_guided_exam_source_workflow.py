@@ -754,6 +754,7 @@ class GuidedExamSourceWorkflowTests(TestCase):
                         "number": 2,
                         "original_number": 2,
                         "bbox": [10, 120, 100, 80],
+                        "quality_flags": ["figure_clipped"],
                         "page_index": 2,
                     },
                 ],
@@ -788,6 +789,8 @@ class GuidedExamSourceWorkflowTests(TestCase):
                 "answer_source_requested": True,
                 "explanation_source_requested": True,
                 "missing_answer_numbers": [2],
+                "unmatched_answer_numbers": [3, 3],
+                "unmatched_teacher_explanation_numbers": [5],
                 "missing_explanation_numbers": [1],
                 "source_issues": [
                     "answer_coverage_incomplete",
@@ -830,6 +833,10 @@ class GuidedExamSourceWorkflowTests(TestCase):
         )
         self.assertEqual(proposals[0].region_meta["answer_candidate"], "4")
         self.assertTrue(proposals[1].region_meta["answer_missing"])
+        self.assertEqual(proposals[0].region_meta["unmatched_answer_numbers"], [3])
+        self.assertEqual(proposals[0].region_meta["unmatched_teacher_explanation_numbers"], [5])
+        self.assertNotIn("unmatched_answer_numbers", proposals[1].region_meta)
+        self.assertEqual(proposals[1].region_meta["quality_flags"], ["figure_clipped"])
         self.assertTrue(proposals[0].region_meta["explanation_missing"])
         self.assertEqual(
             proposals[0].region_meta["paired_source_status"],

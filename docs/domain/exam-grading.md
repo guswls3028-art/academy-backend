@@ -949,6 +949,26 @@ python manage.py reconcile_mixed_omr_projections --tenant <tenant-id> --apply --
 시작을 제공한다. 빠른 시작은 시험 자체 문항 구조를 먼저 만든 뒤 같은
 채점 표를 다시 불러온다.
 
+## 문항 누락과 이미지 검수
+
+문제지 PDF·이미지를 새로 분리할 때 원래 문항 번호로 정답·해설을 양방향 대조한다.
+교직원 검수 조회에는 정답에만 있는 번호 `unmatched_answer_numbers`, 해설에만 있는
+번호 `unmatched_teacher_explanation_numbers`와 내부 공백 `missing_question_numbers`를
+나눠 보낸다. 시작·끝은 추정하지 않고 10개 이하의 내부 공백만 표시한다.
+101·201처럼 서술형 구간이 시작되는 번호 앞은 제외한다. 같은 PDF의 명시된
+정답표가 모든 문제 번호와 추가 번호를 포함하면 추가 번호만 알리고 불완전한
+키를 자동 입력하지 않는다. 별도 첨부 파일이 우선이다. 정답지에만 있는 번호로
+문항이나 정답을 새로 만들지 않는다.
+
+문항별 `quality_flags`는 [이미지 검수 기준](matchup.md#3-문항-분리의-현재-상태)을
+따른다. 번호 또는 이미지 경고가 있으면 `paired_source_status=partial`,
+`requires_segmentation_acknowledgement=true`가 된다. 원본과 대조해 필요하면
+다시 업로드하거나 번호·제외를 조정한다. 해당 후보 확정 요청은
+`acknowledge_segmentation_warnings=true`가 있어야 한다. 미확인은 HTTP 400으로
+후보를 유지하며 저장 전 잠금을 얻은 뒤에도 다시 검사한다. 기존 확정본과 이전
+경고 없는 요청은 유지한다. 격리 개발 검증은 정상 25문항과 6번 정답만 더 있는
+5문항에서 미확인 거부, 재조회, 확인 후 확정과 오답노트 생성을 검사한다.
+
 ## 확인과 확정의 분리
 
 `GET /results/admin/exams/{exam_id}/manual-grading/`은 tenant 안의 시험
