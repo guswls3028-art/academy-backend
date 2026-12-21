@@ -34,7 +34,7 @@ from apps.core.services.platform_inbox import (
 )
 from apps.core.services.ops_audit import record_audit
 from apps.domains.community.api.serializers import PostReplySerializer
-from apps.domains.community.api.support_ticket_contract import serialize_support_ticket
+from apps.domains.community.api.support_ticket_contract import landing_design_requests, serialize_support_ticket
 from apps.domains.community.models import (
     PostAttachment,
     PostEntity,
@@ -290,6 +290,11 @@ class PlatformInboxListView(APIView):
         start = (page - 1) * page_size
         fetch_limit = start + page_size
         support_qs = _filtered_support_queryset(inbox_type, inbox_status, query)
+        topic = request.query_params.get("topic")
+        if topic:
+            if topic != "landing-design" or inbox_type != "feedback":
+                return Response({"detail": "지원하지 않는 문의 분류입니다."}, status=status.HTTP_400_BAD_REQUEST)
+            support_qs = landing_design_requests(support_qs)
         lead_qs = _filtered_lead_queryset(inbox_type, inbox_status, query)
         incident_qs = _filtered_incident_queryset(inbox_type, inbox_status, query)
         count = support_qs.count() + lead_qs.count() + incident_qs.count()
