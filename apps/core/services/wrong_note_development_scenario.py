@@ -61,8 +61,10 @@ def synthetic_paper(count):
         for slot, n in enumerate(range(first, min(first + 5, count + 1))):
             column, row = (0, slot) if slot < 3 else (1, slot - 3)
             x, y = 48 + column * 255, 110 + row * 220
+            # The short form exercises two alternate labels in the deployed worker.
+            label = {1: "[1]", 4: "Q4."}.get(n, f"{n}.") if count == 5 else f"{n}."
             if n in (1, 4):
-                lines.append((x, y, f"{n}. ({n} + 1) 의 값은?", 9))
+                lines.append((x, y, f"{label} ({n} + 1) 의 값은?", 9))
             elif n in (2, 5):
                 lines.extend([(x, y, f"{n}. Let x be {n}.", 9), (x, y + 11, "What is x + 1?", 9)])
             else:

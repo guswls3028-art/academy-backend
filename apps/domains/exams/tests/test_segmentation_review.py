@@ -19,6 +19,7 @@ from apps.domains.exams.models import (
 from apps.domains.exams.views.segmentation_review_view import (
     ExamSegmentationApproveView,
     ExamSegmentationReviewView,
+    _retire_replaced_crops,
 )
 
 
@@ -300,6 +301,53 @@ class ExamSegmentationReviewTests(TestCase):
         self.assertEqual(self.exam.question_proposals.count(), 2)
         self.assertFalse(ExamQuestion.objects.filter(sheet__exam=self.exam).exists())
 
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_choice_repair_preserves_printed_number_and_matches_omr(self, _dispatch):
+        self.exam.grading_mode = Exam.GradingMode.CHOICE
+        self.exam.save(update_fields=["grading_mode", "updated_at"])
+        items = [
+            {"id": self.p1.id, "number": 3, "included": True, "answer": "2"},
+            {"id": self.p2.id, "number": 2, "included": False},
+        ]
+        approve = ExamSegmentationApproveView.as_view()
+        denied = approve(self._request("post", "/approve", {"items": items}), exam_id=self.exam.id)
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn("OMR", str(denied.data["items"]))
+        self.assertFalse(ExamQuestion.objects.filter(sheet__exam=self.exam).exists())
+        self.assertEqual(self.exam.question_proposals.count(), 2)
+        items[0]["number"] = 1
+        saved = approve(self._request("post", "/approve", {"items": items}), exam_id=self.exam.id)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        q = ExamQuestion.objects.get(sheet__exam=self.exam)
+        self.assertEqual((q.number, q.sheet.total_questions, q.question_kind), (1, 1, "choice"))
+        self.assertEqual(q.region_meta["detected_number"], self.p1.detected_number)
+        self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers[str(q.pk)], "2")
+
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_mixed_approval_uses_final_number_for_kind_and_answer(self, _dispatch):
+        self.exam.grading_mode = Exam.GradingMode.MIXED
+        self.exam.choice_question_count = 1
+        self.exam.save(update_fields=["grading_mode", "choice_question_count", "updated_at"])
+        items = [
+            {"id": self.p1.id, "number": 2, "included": True, "answer": ""},
+            {"id": self.p2.id, "number": 1, "included": True, "answer": "4"},
+        ]
+        single = [{**items[0], "included": False}, items[1]]
+        rejected = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": single}), exam_id=self.exam.id,
+        )
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("혼합형", str(rejected.data["items"]))
+        self.assertEqual(self.exam.question_proposals.count(), 2)
+        saved = ExamSegmentationApproveView.as_view()(
+            self._request("post", "/approve", {"items": items}), exam_id=self.exam.id,
+        )
+        self.assertEqual(saved.status_code, 200, saved.data)
+        a, b = ExamQuestion.objects.filter(sheet__exam=self.exam).order_by("number")
+        self.assertEqual((a.question_kind, b.question_kind), ("choice", "essay"))
+        self.assertEqual(a.image_key, self.p2.problem_image_key)
+        self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers, {str(a.pk): "4"})
+
     def test_choice_approval_fails_closed_when_requested_answer_is_missing(self):
         self.exam.grading_mode = Exam.GradingMode.CHOICE
         self.exam.save(update_fields=["grading_mode", "updated_at"])
@@ -384,24 +432,26 @@ class ExamSegmentationReviewTests(TestCase):
         self.p1.problem_crop_ratio = 0.3
         self.p1.save(update_fields=["problem_crop_ratio", "updated_at"])
 
-        response = ExamSegmentationApproveView.as_view()(
-            self._request(
-                "post",
-                "/approve",
-                {
-                    "items": [
-                        {
-                            "id": self.p1.id,
-                            "number": 1,
-                            "included": True,
-                            "problem_crop_ratio": 0.62,
-                        },
-                        {"id": self.p2.id, "number": 2, "included": False},
-                    ]
-                },
-            ),
-            exam_id=self.exam.id,
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = ExamSegmentationApproveView.as_view()(
+                self._request(
+                    "post",
+                    "/approve",
+                    {
+                        "items": [
+                            {
+                                "id": self.p1.id,
+                                "number": 1,
+                                "included": True,
+                                "problem_crop_ratio": 0.62,
+                            },
+                            {"id": self.p2.id, "number": 2, "included": False},
+                        ]
+                    },
+                ),
+                exam_id=self.exam.id,
+            )
+            delete_object.assert_not_called()
 
         self.assertEqual(response.status_code, 200, response.data)
         question = ExamQuestion.objects.get(sheet__exam=self.exam)
@@ -413,6 +463,19 @@ class ExamSegmentationReviewTests(TestCase):
         with Image.open(BytesIO(uploaded)) as crop:
             self.assertEqual(crop.size, (100, 620))
         delete_object.assert_called_once_with(key=self.p1.problem_image_key)
+
+    @patch("apps.domains.exams.views.segmentation_review_view.delete_object_r2_storage")
+    def test_replaced_crops_keep_referenced_and_retryable_images(self, delete_object):
+        prefix = f"tenants/{self.tenant.pk}/exams/questions/{self.exam.pk}/"
+        shared_key = prefix + "q003.png"
+        ExamQuestion.objects.create(
+            sheet=Sheet.objects.get(exam=self.exam), number=3, image_key=shared_key, score=1,
+        )
+        _retire_replaced_crops(self.tenant.pk, self.exam.pk, {
+            shared_key, self.p1.problem_image_key, prefix + "a" * 64 + "/q004.png",
+            f"tenants/{self.other.pk}/exams/questions/{self.exam.pk}/q005.png",
+        })
+        delete_object.assert_not_called()
 
     def test_other_tenant_exam_fails_closed(self):
         other_exam = Exam.objects.create(

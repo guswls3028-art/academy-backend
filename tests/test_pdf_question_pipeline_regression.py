@@ -31,12 +31,12 @@ def _page(page_index: int, number: int | None, bbox: tuple[int, int, int, int]):
     }
 
 
-def test_embedded_choice_key_requires_matching_distinct_numbers_and_no_later_paper():
+def test_embedded_key_pages_end_before_next_paper_even_when_numbers_do_not_match():
     pages = [{"page_index": 0, "numbers": [1, 2]}]
     texts = {0: "1. 첫 문제\n2. 둘째 문제", 1: "빠른 정답 (2회)\n1. [답] ①\n첫 해설",
              2: "둘째 줄\n2. [답] ④\n두 번째 해설"}
-    start, answers = _find_embedded_choice_key(texts, pages)
-    assert start == 1
+    key_pages, answers = _find_embedded_choice_key(texts, pages)
+    assert key_pages == {1, 2}
     assert [entry["answer"] for entry in answers] == ["1", "4"]
     assert _check_choice_summary(answers, "번호1\n2\n정답①\n③") == answers[:1]
     explanations = _extract_labelled_choice_explanations(
@@ -44,16 +44,36 @@ def test_embedded_choice_key_requires_matching_distinct_numbers_and_no_later_pap
     )
     assert explanations[0]["text"] == "첫 해설\n둘째 줄"
     assert explanations[0]["continues_on_next_page"]
-    for changed in ("1. [답] ④", "3. [답] ④", "1. [보기] 새 시험"):
-        assert _find_embedded_choice_key({**texts, 2: changed}, pages) == (None, [])
-    assert _find_embedded_choice_key({**texts, 3: "1. 다음 문제"}, pages) == (None, [])
-    surplus = []
+    assert _find_embedded_choice_key({**texts, 2: "1. [보기] 새 시험"}, pages)[0] == {1}
+    assert _find_embedded_choice_key({**texts, 3: "1. 다음 문제"}, pages)[0] == {1, 2}
     longer = {**texts, 3: "3. [답] ③\n4. [답] ④"}
-    assert _find_embedded_choice_key(longer, pages) == (None, [])
-    assert _find_embedded_choice_key({**longer, 4: "1. 다음 문제"}, pages, surplus=surplus) == (None, [])
-    assert surplus == []
-    assert _find_embedded_choice_key(longer, pages, surplus=surplus) == (1, [])
-    assert surplus == [3, 4]
+    assert _find_embedded_choice_key({**longer, 4: "1. 다음 문제"}, pages)[0] == {1, 2, 3}
+    assert _find_embedded_choice_key({0: texts[1]}, pages) == (set(), [])
+
+
+@pytest.mark.parametrize("prefix,continued", [
+    ("선생님 풀이", ""),
+    ("선생님 풀이\n나머지 계산", "나머지 계산"),
+    ("선생님 풀이와 비교한다.", "선생님 풀이와 비교한다."),
+])
+def test_following_solution_page_header_is_not_a_continuation(prefix, continued):
+    explanations = _extract_labelled_choice_explanations(
+        {1: [{"text": "8. [답] ③\n여덟째 풀이"}], 2: [{"text": f"{prefix}\n9. [답] ④\n아홉째 풀이"}]},
+        [{"page_index": 1}, {"page_index": 2}],
+    )
+    assert explanations[0]["text"] == f"여덟째 풀이\n{continued}".strip()
+    assert bool(explanations[0].get("continues_on_next_page")) == bool(continued)
+    assert explanations[1]["text"] == "아홉째 풀이"
+
+
+@pytest.mark.parametrize("role", ["answer", "explanation"])
+def test_support_entries_keep_repeated_numbers_for_pairing_review(role):
+    entries = _extract_numbered_support_entries(
+        {0: "1. ①\n2. ②", 1: "1. ③\n2. ④"}, source_role=role,
+    )
+    assert [(e["question_number"], e["page_index"]) for e in entries] == [
+        (1, 0), (2, 0), (1, 1), (2, 1),
+    ]
 
 
 @pytest.mark.parametrize("layout", ["two_columns", "single_column", "marked_divider"])

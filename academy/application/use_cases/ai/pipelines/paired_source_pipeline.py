@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, Optional
 
-from academy.domain.tools.segmentation_review import NUMBER_WARNINGS, internal_number_gaps
+from academy.domain.tools.segmentation_review import (
+    NUMBER_WARNINGS, internal_number_gaps, match_numbered_source,
+)
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
 from academy.adapters.ai.storage.downloader import cleanup_tmp_for_path, download_to_tmp
@@ -34,9 +36,10 @@ def attach_paired_source_results(
     this boundary never asks a generative model to fill or rewrite content.
     """
     result_payload = dict(primary_result.result or {})
+    questions = result_payload.get("questions") or []
     detected_numbers = {
         int(question.get("original_number") or question.get("number"))
-        for question in (result_payload.get("questions") or [])
+        for question in questions
         if question.get("original_number") or question.get("number")
     }
     source_issues: list[str] = []
@@ -96,25 +99,17 @@ def attach_paired_source_results(
     elif explanation_requested:
         source_issues.append("explanation_source_preserved_manual_review")
 
-    matched_explanations = [
-        explanation
-        for explanation in teacher_explanations
-        if int(explanation.get("question_number") or 0) in detected_numbers
-    ]
-    if explanation_requested or explanation_download_url:
-        result_payload["explanations"] = matched_explanations
-    else:
-        # The problem source may contain its own trusted explanation tail.
-        matched_explanations = list(result_payload.get("explanations") or [])
+    if not (explanation_requested or explanation_download_url):
+        teacher_explanations = list(result_payload.get("explanations") or [])
+    matched_explanations, ambiguous, extra_explanations = match_numbered_source(
+        questions, teacher_explanations,
+    )
+    result_payload["explanations"] = list(matched_explanations.values())
     result_payload["teacher_explanation_count"] = len(matched_explanations)
     embedded_extras = [] if explanation_requested or explanation_download_url else (
         result_payload.get("unmatched_teacher_explanation_numbers") or []
     )
-    result_payload["unmatched_teacher_explanation_numbers"] = embedded_extras + [
-        int(explanation.get("question_number") or 0)
-        for explanation in teacher_explanations
-        if int(explanation.get("question_number") or 0) not in detected_numbers
-    ]
+    result_payload["unmatched_teacher_explanation_numbers"] = sorted(set(embedded_extras) | extra_explanations)
 
     answer_download_url = str(payload.get("answer_download_url") or "").strip()
     answer_filename = str(payload.get("answer_filename") or "").lower()
@@ -155,22 +150,16 @@ def attach_paired_source_results(
     else:
         answers = list(result_payload.get("answers") or [])
         source_issues.extend(result_payload.get("source_issues") or [])
+        ambiguous.update(result_payload.get("ambiguous_question_numbers") or [])
 
-    matched_answers = [
-        answer
-        for answer in answers
-        if int(answer.get("question_number") or 0) in detected_numbers
-    ]
-    result_payload["answers"] = matched_answers
+    matched_answers, ambiguous_answers, extra_answers = match_numbered_source(questions, answers)
+    result_payload["answers"] = list(matched_answers.values())
+    result_payload["ambiguous_question_numbers"] = sorted(ambiguous | ambiguous_answers)
     result_payload["answer_count"] = len(matched_answers)
     embedded_extras = [] if answer_requested or answer_download_url else (
         result_payload.get("unmatched_answer_numbers") or []
     )
-    result_payload["unmatched_answer_numbers"] = embedded_extras + [
-        int(answer.get("question_number") or 0)
-        for answer in answers
-        if int(answer.get("question_number") or 0) not in detected_numbers
-    ]
+    result_payload["unmatched_answer_numbers"] = sorted(set(embedded_extras) | extra_answers)
     # The approval endpoint persists AnswerKey only for an identified answer
     # source. An embedded key has the same review and completeness contract.
     has_answer_source = answer_requested or bool(answer_download_url) or (
@@ -178,21 +167,13 @@ def attach_paired_source_results(
     )
     result_payload["answer_source_requested"] = has_answer_source
     result_payload["explanation_source_requested"] = explanation_requested
-    matched_answer_numbers = {
-        int(answer.get("question_number") or 0)
-        for answer in matched_answers
-    }
-    matched_explanation_numbers = {
-        int(explanation.get("question_number") or 0)
-        for explanation in matched_explanations
-    }
     result_payload["missing_answer_numbers"] = (
-        sorted(detected_numbers - matched_answer_numbers)
+        sorted(detected_numbers - matched_answers.keys())
         if has_answer_source
         else []
     )
     result_payload["missing_explanation_numbers"] = (
-        sorted(detected_numbers - matched_explanation_numbers)
+        sorted(detected_numbers - matched_explanations.keys())
         if explanation_requested
         else []
     )

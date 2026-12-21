@@ -8,7 +8,9 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from sys import platform
 from typing import Dict, List, Optional, Tuple
 
 import cv2  # type: ignore
@@ -1425,6 +1427,9 @@ def _pdf_to_images(
         TextBlock as SplitterTextBlock,
     )
 
+    from academy.adapters.ai.detection.pdf_layout_recovery import (
+        extend_owned_figures, recover_grid_regions, recover_printed_rows,
+    )
     results: List[Dict] = []
     tmp_dir = tempfile.mkdtemp(prefix="pdf-seg-")
     # 즉시 추적 등록 — 이후 PDF 렌더 중 예외가 나도 dispatcher finally가 정리.
@@ -1481,9 +1486,13 @@ def _pdf_to_images(
             is_skip_page = False
             page_text = ""
             sparse_problem_anchors: List[Dict[str, float | int]] = []
+            figures = []
             if has_text:
                 try:
-                    raw_blocks = _separate_paired_pdf_columns(doc, i, raw_blocks, physical_width)
+                    rows = recover_printed_rows(doc, i, raw_blocks, physical_width)
+                    if rows is raw_blocks:
+                        rows = _separate_paired_pdf_columns(doc, i, raw_blocks, physical_width)
+                    raw_blocks = rows
                     tbs = [
                         SplitterTextBlock(text=b.text, x0=b.x0, y0=b.y0, x1=b.x1, y1=b.y1)
                         for b in raw_blocks
@@ -1551,7 +1560,13 @@ def _pdf_to_images(
                         "PDF_TEXT_CLASSIFY_ERROR | page=%d | error=%s", i, e,
                     )
 
+            if has_text and tbs and not is_skip_page and hasattr(doc, "figure_boxes"):
+                try:
+                    figures = doc.figure_boxes(i)
+                except Exception:
+                    logger.warning("PDF_FIGURE_GEOMETRY_UNAVAILABLE | page=%d", i)
             phase1.append({
+                "figures": figures,
                 "page_index": i,
                 "image_path": out_path,
                 "render_scale_x": render_scale_x,
@@ -1693,6 +1708,8 @@ def _pdf_to_images(
                     source_type=source_type,
                     workbook_doc=workbook_doc,
                 )
+                regions = recover_grid_regions(p, regions)
+                extend_owned_figures(p, regions)
                 text_regions = list(regions)
                 scales = {
                     "scale_x": p["render_scale_x"],
@@ -1715,6 +1732,9 @@ def _pdf_to_images(
 
         results.append({
             "image_path": p["image_path"],
+            "text_blocks": p["text_blocks"],
+            "render_scale_x": p["render_scale_x"],
+            "render_scale_y": p["render_scale_y"],
             "has_embedded_text": p["has_text"],
             "text_boxes": text_boxes,
             "text_box_meta": text_box_meta,
@@ -2213,6 +2233,45 @@ def _collect_pdf_pages(
     return page_infos, boxes_per_page, validated_regions, tmp_dir
 
 
+def _opencv_temp_path(directory: str) -> str:
+    """A Windows profile name can make the temporary root itself non-ASCII."""
+    if directory.isascii():
+        return directory
+    import ctypes
+
+    short_path = ctypes.windll.kernel32.GetShortPathNameW
+    size = short_path(directory, None, 0)
+    if size:
+        buffer = ctypes.create_unicode_buffer(size)
+        if 0 < short_path(directory, buffer, size) < size and buffer.value.isascii():
+            return buffer.value
+    raise OSError("OpenCV requires an ASCII-accessible temporary directory on Windows")
+
+
+@contextmanager
+def _single_image_input(image_path: str, *, keep_for_crops: bool):
+    """Windows OpenCV opens narrow paths. Copy bytes without decoding or re-encoding."""
+    if platform != "win32" or image_path.isascii():
+        yield image_path, []
+        return
+
+    dirs = [tempfile.mkdtemp(prefix="pdf-seg-")]
+    completed = False
+    try:
+        if keep_for_crops:
+            register_pdf_seg_tmp_dirs(dirs)
+        suffix = Path(image_path).suffix
+        if not re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", suffix):
+            suffix = ".img"
+        staged = os.path.join(_opencv_temp_path(dirs[0]), f"page_000{suffix}")
+        shutil.copyfile(image_path, staged)
+        yield staged, dirs
+        completed = True
+    finally:
+        if not keep_for_crops or not completed:
+            cleanup_pdf_seg_tmp_dirs(dirs)
+
+
 def segment_questions(image_path: str, *, source_type: Optional[str] = None) -> List[BBox]:
     """
     worker-side segmentation single entrypoint.
@@ -2243,11 +2302,12 @@ def segment_questions(image_path: str, *, source_type: Optional[str] = None) -> 
 
     # 단일 이미지 (학생 시험지 사진 등) — source_type 신호 그대로 전달.
     # has_embedded_text 는 단일 이미지엔 없음 (False) → scan_only 모드에서 CLAHE 활성화.
-    return _segment_single_image(
-        image_path,
-        source_type=source_type,
-        has_embedded_text=False,
-    )
+    with _single_image_input(image_path, keep_for_crops=False) as (path, _):
+        return _segment_single_image(
+            path,
+            source_type=source_type,
+            has_embedded_text=False,
+        )
 
 
 def segment_questions_multipage(
@@ -2330,37 +2390,38 @@ def segment_questions_multipage(
             })
             total += len(boxes)
 
+        from academy.adapters.ai.detection.question_fragments import link_fragments
+
+        link_fragments(pages, page_infos)
         return {"pages": pages, "total_boxes": total, "is_pdf": True, "tmp_dirs": [tmp_dir]}
 
-    # 단일 이미지 — 번호 없음. tmp_dir 없음(원본 image_path 그대로 사용).
-    # source_type=student_exam_photo 면 scan_only 게이트가 mild CLAHE 활성화 (Stage 6.3Q).
-    boxes = _segment_single_image(
-        image_path,
-        source_type=source_type,
-        has_embedded_text=False,
-        prefer_exam_raster=prefer_exam_raster,
-    )
-    # 단일 이미지 경로에서도 paper_type을 분류 — 학생답안지 폰사진이 보통 단일 이미지.
-    # source_type=student_exam_photo + handwriting_bias로 STUDENT_ANSWER_PHOTO 강제.
-    single_info: Dict = {"image_path": image_path}
-    _classify_and_record_paper_type(
-        single_info, image_path,
-        has_embedded_text=False,
-        handwriting_bias=_bias_handwriting_score(source_type),
-    )
-    return {
-        "pages": [{
-            "page_index": 0,
-            "image_path": image_path,
-            "boxes": boxes,
-            "numbers": [None] * len(boxes),
-            "bbox_meta": [],
-            "quality_flags": crop_warnings(single_info, boxes, []),
-            "has_embedded_text": False,
-            "paper_type": single_info.get("paper_type") or "unknown",
-            "paper_type_debug": single_info.get("paper_type_debug") or {},
-        }],
-        "total_boxes": len(boxes),
-        "is_pdf": False,
-        "tmp_dirs": [],
-    }
+    # 단일 이미지도 후속 크롭과 품질 검사가 같은 경로를 읽어야 한다.
+    with _single_image_input(image_path, keep_for_crops=True) as (path, dirs):
+        boxes = _segment_single_image(
+            path,
+            source_type=source_type,
+            has_embedded_text=False,
+            prefer_exam_raster=prefer_exam_raster,
+        )
+        single_info: Dict = {"image_path": path}
+        _classify_and_record_paper_type(
+            single_info, path,
+            has_embedded_text=False,
+            handwriting_bias=_bias_handwriting_score(source_type),
+        )
+        return {
+            "pages": [{
+                "page_index": 0,
+                "image_path": path,
+                "boxes": boxes,
+                "numbers": [None] * len(boxes),
+                "bbox_meta": [],
+                "quality_flags": crop_warnings(single_info, boxes, []),
+                "has_embedded_text": False,
+                "paper_type": single_info.get("paper_type") or "unknown",
+                "paper_type_debug": single_info.get("paper_type_debug") or {},
+            }],
+            "total_boxes": len(boxes),
+            "is_pdf": False,
+            "tmp_dirs": dirs,
+        }

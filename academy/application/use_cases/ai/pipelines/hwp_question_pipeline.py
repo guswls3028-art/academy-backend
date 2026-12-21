@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from io import BytesIO
 import logging
 from typing import Any, Callable, Dict, Optional
 
@@ -10,6 +9,7 @@ from apps.shared.contracts.ai_result import AIResult
 from academy.adapters.tools.hwp_endnote_images import (
     extract_document_endnotes,
 )
+from academy.application.use_cases.ai.pipelines.exam_image_storage import upload_exam_png
 
 logger = logging.getLogger(__name__)
 
@@ -44,31 +44,26 @@ def extract_and_upload_hwp_explanations(
             "번호가 있는 모든 미주에서 선생님 해설 원문을 재현하지 못했습니다."
         )
 
+    return extraction, _upload_explanations(extraction, paired_visuals, tenant_id, exam_id)
+
+
+def _upload_explanations(extraction, visuals, tenant_id, exam_id) -> list[dict[str, Any]]:
     explanations: list[dict[str, Any]] = []
     raw_visuals_by_number = {
         int(visual.number): visual for visual in extraction.visuals
     }
-    for visual in paired_visuals:
-        explanation_key = (
-            f"tenants/{tenant_id}/exams/explanations/"
-            f"{exam_id}/q{visual.number:03d}.png"
-        )
-        upload_fileobj_to_r2_storage(
-            fileobj=BytesIO(visual.png_bytes),
-            key=explanation_key,
-            content_type="image/png",
+    for visual in visuals:
+        explanation_key = upload_exam_png(
+            upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+            category="explanations", filename=f"q{visual.number:03d}.png", png=visual.png_bytes,
         )
         raw_visual = raw_visuals_by_number.get(int(visual.number))
         source_attachment_key = ""
         if raw_visual is not None and raw_visual.png_bytes != visual.png_bytes:
-            source_attachment_key = (
-                f"tenants/{tenant_id}/exams/explanations-review/"
-                f"{exam_id}/q{visual.number:03d}-source-attachment.png"
-            )
-            upload_fileobj_to_r2_storage(
-                fileobj=BytesIO(raw_visual.png_bytes),
-                key=source_attachment_key,
-                content_type="image/png",
+            source_attachment_key = upload_exam_png(
+                upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+                category="explanations-review", filename=f"q{visual.number:03d}-source-attachment.png",
+                png=raw_visual.png_bytes,
             )
         explanations.append(
             {
@@ -83,7 +78,7 @@ def extract_and_upload_hwp_explanations(
                 "source_attachment_requires_review": bool(source_attachment_key),
             }
         )
-    return extraction, explanations
+    return explanations
 
 
 def merge_paired_teacher_explanations(
@@ -198,46 +193,9 @@ def run_hwp_question_pipeline(
                 ),
             },
         )
-    visuals = list(extraction.paired_visuals or extraction.visuals)
-    raw_visuals_by_number = {
-        int(visual.number): visual for visual in extraction.visuals
-    }
-    explanations: list[dict[str, Any]] = []
-    for visual in visuals:
-        explanation_key = (
-            f"tenants/{tenant_id}/exams/explanations/"
-            f"{exam_id}/q{visual.number:03d}.png"
-        )
-        upload_fileobj_to_r2_storage(
-            fileobj=BytesIO(visual.png_bytes),
-            key=explanation_key,
-            content_type="image/png",
-        )
-        raw_visual = raw_visuals_by_number.get(int(visual.number))
-        source_attachment_key = ""
-        if raw_visual is not None and raw_visual.png_bytes != visual.png_bytes:
-            source_attachment_key = (
-                f"tenants/{tenant_id}/exams/explanations-review/"
-                f"{exam_id}/q{visual.number:03d}-source-attachment.png"
-            )
-            upload_fileobj_to_r2_storage(
-                fileobj=BytesIO(raw_visual.png_bytes),
-                key=source_attachment_key,
-                content_type="image/png",
-            )
-        explanations.append(
-            {
-                "question_number": visual.number,
-                "text": "",
-                "page_index": max(visual.number - 1, 0),
-                "image_key": explanation_key,
-                "source": "source_file",
-                "match_confidence": 1.0,
-                "source_render_mode": visual.render_mode,
-                "source_attachment_image_key": source_attachment_key,
-                "source_attachment_requires_review": bool(source_attachment_key),
-            }
-        )
+    explanations = _upload_explanations(
+        extraction, extraction.paired_visuals or extraction.visuals, tenant_id, exam_id,
+    )
     record_progress(
         job.id, "cropping", 60, step_index=2, step_total=3,
         step_name_display="문항·원본 해설 저장", step_percent=0,
@@ -246,11 +204,9 @@ def run_hwp_question_pipeline(
     questions = []
     question_image_keys: dict[int, str] = {}
     for visual in extraction.problem_visuals:
-        problem_key = f"tenants/{tenant_id}/exams/questions/{exam_id}/q{visual.number:03d}.png"
-        upload_fileobj_to_r2_storage(
-            fileobj=BytesIO(visual.png_bytes),
-            key=problem_key,
-            content_type="image/png",
+        problem_key = upload_exam_png(
+            upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+            category="questions", filename=f"q{visual.number:03d}.png", png=visual.png_bytes,
         )
         question_image_keys[visual.number] = problem_key
         questions.append(

@@ -2404,55 +2404,10 @@ def split_questions(
 def _detect_per_page_restart(
     regions_per_page: List[List["QuestionRegion"]],
 ) -> bool:
-    """페이지별/섹션별 anchor 번호 리셋 패턴 감지 (global dedup 끄기 여부).
+    """Use the same restart policy as the downstream consumer of numbered boxes."""
+    from academy.domain.tools.segmentation_review import page_numbering_restarts
 
-    Why: 시험지(continuous numbering)는 cross-page dedup 이 false anchor("그림 4는") 를 잘 거른다.
-    하지만 페이지/섹션별 anchor 번호가 리셋되는 doc 들 (워크북·메인자료·여러 섹션 모아둔 자료) 에서는
-    같은 dedup 이 후속 페이지 anchor 를 전부 drop 시켜 catastrophic under-cut 을 일으킨다
-    (T2 운영 1 doc 단위 81% drop 실측, 24% clean_pdf_dual 학원장 manual_create 의 본질).
-
-    감지 대상:
-      A. 페이지별 리셋 워크북 (지권의 변화 메인자료) — 같은 1, 2, 3 시퀀스가 N 페이지에 반복.
-      B. 섹션별 리셋 / 멀티-섹션 자료 (빅뱅 복습과제) — 큰 번호 범위가 두 번 이상 등장.
-      C. 일반 시험지 false anchor (개포고 시험지 마지막 2 페이지에 "1.","2.","3." OCR 오탐) — 회피.
-
-    Heuristic (3-신호 OR):
-      1. anchor 가 있는 페이지가 5+ 개여야 함 (너무 작은 doc 은 시험지 protect).
-      2. **신호 A (페이지 리셋)**: anchor 1, 2, 3 중 하나라도 포함된 페이지가
-         (a) 절대 ≥ 5 페이지 AND (b) anchor 보유 페이지의 40% 이상.
-      3. **신호 B (섹션 리셋)**: 2 페이지 이상에 걸쳐 등장하는 anchor 가
-         (a) 절대 ≥ 5 개 AND (b) 전체 unique anchor 의 30% 이상.
-
-    A 또는 B 하나라도 True 면 per-page-restart 로 간주 (global dedup off).
-    개포고 시험지: pages_with_low=3 (5 미만) AND repeated=3 (5 미만) → A,B 모두 False → continuous 유지.
-    """
-    pages_with_anchors = sum(1 for p in regions_per_page if p)
-    if pages_with_anchors < 5:
-        return False
-
-    # 신호 A — low anchor 가 많은 페이지에 분산 (페이지 리셋)
-    pages_with_low = 0
-    pages_per_number: dict[int, int] = {}
-    for page_regions in regions_per_page:
-        nums = {r.number for r in page_regions}
-        if nums & {1, 2, 3}:
-            pages_with_low += 1
-        for n in nums:
-            pages_per_number[n] = pages_per_number.get(n, 0) + 1
-
-    threshold_low = max(5, int(pages_with_anchors * 0.4))
-    signal_a = pages_with_low >= threshold_low
-
-    # 신호 B — multi-page anchor 비율이 높음 (섹션 리셋)
-    repeated = sum(1 for cnt in pages_per_number.values() if cnt >= 2)
-    unique = len(pages_per_number)
-    signal_b = (
-        repeated >= 5
-        and unique > 0
-        and (repeated / unique) >= 0.3
-    )
-
-    return signal_a or signal_b
+    return page_numbering_restarts([r.number for r in page] for page in regions_per_page)
 
 
 def _page_can_continue_late_restart(

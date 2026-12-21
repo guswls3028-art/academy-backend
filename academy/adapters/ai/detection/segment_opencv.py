@@ -317,6 +317,7 @@ def segment_questions_scan_layout(
     aggressive_merge = merge_fragmented_columns and len(columns) >= 2
     for x_start, x_end in columns:
         regions = _find_content_regions(clean, x_start, x_end, h_img)
+        regions = _respect_scan_gutters(clean[:, x_start:x_end], regions)
         for y_start, y_end in _merge_scan_content_regions(
             regions,
             h_img,
@@ -370,6 +371,30 @@ def _detect_scan_exam_columns(
     if divider_x < min_col_w or (w_img - divider_x) < min_col_w:
         return [(0, w_img)]
     return [(0, divider_x), (divider_x, w_img)]
+
+
+def _respect_scan_gutters(strip: np.ndarray, regions: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Undo a fragment merge across a large blank band, e.g. choices joined to the next stem."""
+    height, width = strip.shape
+    if len(regions) < 2:
+        return regions
+    active = np.flatnonzero(np.count_nonzero(strip, axis=1) > max(6, width * .006))
+    breaks = np.flatnonzero(np.diff(active) > height * .09)
+    if not len(breaks) or len(breaks) > 12:
+        return regions
+    # Respect existing cuts unless a proposed gap lies *inside* one crop.
+    if not any(start < active[i] and active[i + 1] < end
+               for i in breaks for start, end in regions):
+        return regions
+    groups = np.split(active, breaks + 1)
+    if any(g[-1] - g[0] < height * .1 or len(g) < height * .02 for g in groups):
+        return regions
+    # Only reunite closely spaced fragments. Never discard an existing cut
+    # separated by a second substantial gap within one of these groups.
+    if any(np.diff(g).max() > height * .055 for g in groups):
+        return regions
+    pad = max(5, height // 140)
+    return [(max(0, int(g[0]) - pad), min(height, int(g[-1]) + pad)) for g in groups]
 
 
 def _merge_scan_content_regions(

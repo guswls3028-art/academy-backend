@@ -181,6 +181,24 @@ class PdfDocument:
                 groups.append(lines)
         return groups
 
+    def figure_boxes(self, page_index: int) -> list[tuple[float, float, float, float]]:
+        """Get bounded vector and raster extents without decoding image data."""
+        import fitz
+
+        page = self._doc[page_index]
+        bounds = self.raster_image_boxes(page_index)
+        for drawing in page.get_cdrawings():
+            if "rect" not in drawing:
+                continue
+            rect = fitz.Rect(drawing["rect"])
+            if page.rotation:
+                rect *= page.rotation_matrix
+            if rect.width >= 14 and rect.height >= 12:
+                bounds.append(tuple(rect))
+            if len(bounds) > 512:
+                return []
+        return bounds[:512]
+
     def raster_image_boxes(self, page_index: int) -> list[tuple[float, float, float, float]]:
         """Return embedded image geometry in render coordinates without decoding pixels."""
         import fitz
