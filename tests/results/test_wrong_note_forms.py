@@ -219,6 +219,24 @@ class WrongNoteFormTests(TestCase):
             self.assertEqual(rejected.status_code, 400)
         self.assertFalse(self.objects)
 
+    def test_multiline_explanation_reserves_the_whole_block_inside_the_paper_box(self):
+        response = self.call("post", data={
+            "name": "Multiline", "file": SimpleUploadedFile("blank.hwpx", blank_hwpx()),
+            "settings": json.dumps({"boxes": {"문제": [0, 0, 1, 0.5], "해설": [0.1, 0.6, 0.8, 0.2]}}),
+        })
+        lines = ["정답의 근거", "첫 문장을 확인하세요.", "", "단서 찾기", "둘째 문장의 접속사를 확인하세요.", "", "다시 읽기", "마지막 줄"]
+        data = self.render("hwpx", {"template_id": response.data["id"]}, explanation="\n".join(lines))
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            section = etree.fromstring(z.read("Contents/section0.xml"))
+            shape = section.find(".//{*}rect")
+            body = shape.find("{*}drawText/{*}subList")
+            self.assertEqual(body.get("vertAlign"), "TOP")
+            self.assertEqual(["".join(p.itertext()) for p in body], lines)
+            height = int(shape.find("{*}sz").get("height"))
+            inset = int(shape.find("{*}drawText/{*}textMargin").get("top"))
+            self.assertGreaterEqual(inset, 0)
+            self.assertLessEqual(inset + len(lines) * 1760, height)
+
     def test_overflowing_paper_text_requires_more_space(self):
         response = self.call("post", data={
             "name": "Narrow", "file": SimpleUploadedFile("blank.hwpx", blank_hwpx()),

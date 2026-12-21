@@ -53,7 +53,11 @@ def _textbox(paragraph, field, value, width, height, styles):
     lines = value.splitlines()
     for size in FONT_HEIGHTS:
         columns = int(width / (1.1 * size))
-        if columns and sum(max(1, (len(line) + columns - 1) // columns) for line in lines) * size * 1.6 <= height:
+        if not columns:
+            continue
+        rows = sum(max(1, (len(line) + columns - 1) // columns) for line in lines)
+        block_height = rows * size * 16 // 10
+        if block_height <= height:
             break
     else:
         raise ValueError(f"{field} 내용이 길어 칸에 들어가지 않습니다. 영역을 넓히거나 기본 양식을 선택하세요.")
@@ -61,14 +65,17 @@ def _textbox(paragraph, field, value, width, height, styles):
     shape.find(HP + "lineShape").set("style", "NONE")
     text = etree.Element(HP + "drawText", lastWidth=str(width), name="", editable="0")
     shape.insert(shape.index(shape.find(HP + "shadow")), text)
+    # With no saved line segments, some readers start CENTER text at the
+    # midpoint of the box. Center the whole reserved block with a top inset.
+    inset = (height - block_height) // 2
     body = etree.SubElement(text, HP + "subList", id="", textDirection="HORIZONTAL", lineWrap="BREAK",
-                            vertAlign="CENTER", linkListIDRef="0", linkListNextIDRef="0", textWidth="0",
+                            vertAlign="TOP", linkListIDRef="0", linkListNextIDRef="0", textWidth="0",
                             textHeight="0", hasTextRef="0", hasNumRef="0")
     for line in lines:
         p = etree.SubElement(body, HP + "p", id="0", paraPrIDRef="0", styleIDRef="0",
                              pageBreak="0", columnBreak="0", merged="0")
         etree.SubElement(etree.SubElement(p, HP + "run", charPrIDRef=styles[size]), HP + "t").text = line
-    etree.SubElement(text, HP + "textMargin", left="0", right="0", top="0", bottom="0")
+    etree.SubElement(text, HP + "textMargin", left="0", right="0", top=str(inset), bottom="0")
     return shape
 
 
