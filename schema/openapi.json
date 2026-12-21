@@ -9137,6 +9137,88 @@
         ],
         "type": "string"
       },
+      "OwnerCodeRequestRequest": {
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/OwnerRecoveryMode"
+          },
+          "name": {
+            "maxLength": 50,
+            "minLength": 1,
+            "type": "string"
+          },
+          "phone": {
+            "minLength": 1,
+            "pattern": "^010[0-9]{8}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "name",
+          "phone"
+        ],
+        "type": "object"
+      },
+      "OwnerCodeVerificationRequest": {
+        "properties": {
+          "challenge": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "code": {
+            "minLength": 1,
+            "pattern": "^[0-9]{8}$",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/OwnerRecoveryMode"
+          },
+          "password": {
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "challenge",
+          "code",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "OwnerRecoveryAvailability": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "type": "object"
+      },
+      "OwnerRecoveryChallenge": {
+        "properties": {
+          "challenge": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge"
+        ],
+        "type": "object"
+      },
+      "OwnerRecoveryMode": {
+        "description": "* `username` - username\n* `password` - password",
+        "enum": [
+          "username",
+          "password"
+        ],
+        "type": "string"
+      },
       "PaginatedAnswerKeyList": {
         "properties": {
           "count": {
@@ -16528,6 +16610,17 @@
           "amount",
           "invoice_id",
           "payment_method"
+        ],
+        "type": "object"
+      },
+      "RecoveredOwner": {
+        "properties": {
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
         ],
         "type": "object"
       },
@@ -29188,6 +29281,113 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/owner-recovery/": {
+      "get": {
+        "operationId": "auth_owner_recovery_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerRecoveryAvailability"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {}
+        ],
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "auth_owner_recovery_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCodeRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCodeRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCodeRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerRecoveryChallenge"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {}
+        ],
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/owner-recovery/confirm/": {
+      "post": {
+        "operationId": "auth_owner_recovery_confirm_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCodeVerificationRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCodeVerificationRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCodeVerificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveredOwner"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

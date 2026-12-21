@@ -21,7 +21,7 @@
 |---------|------|--------|----------|
 | registration_approved_student | 가입/계정 로그인 정보 안내(학생) | 학생(학생 번호 없으면 학부모) | 신규 학생의 첫 일반 강의 ACTIVE 수강 확정, 학생 아이디 변경, 학생 전화번호 최초 등록 시 |
 | registration_approved_parent | 가입/계정 안내(학부모) | 학부모 | 신규 학생의 첫 일반 강의 ACTIVE 수강 확정, 학부모 전화번호 변경/계정 연결 시 |
-| password_find_otp | 비밀번호 찾기 OTP (legacy compatibility) | 요청자 | legacy OTP 요청 시 |
+| password_find_otp | 대표 본인 인증 | 해당 학원의 확인된 대표 번호 | [학원 대표 본인 인증](../domain/account-recovery.md#학원-대표-본인-인증)에서 아이디 확인 또는 비밀번호 변경을 요청할 때만 사용한다. 학생용 레거시 요청은 410을 유지한다. |
 | password_reset_student | 비밀번호 변경/재설정(학생) | 학생(학생 번호 없으면 학부모) | 관리자/선생님/본인 비밀번호 변경 또는 재설정 시 |
 | password_reset_parent | 비밀번호 변경/재설정(학부모) | 학부모 | 관리자/선생님/본인 비밀번호 변경 또는 재설정 시 |
 
@@ -173,6 +173,7 @@ preview→confirm 경로에서 선생이 명시적으로 확인한 경우에만 
 - 공급자·API 키·발신번호는 공용 Solapi 설정만 사용하며 tenant별 credential/provider 분기는 복구하지 않는다.
 - `send_alimtalk_via_owner()`는 `OWNER_TENANT_ID`의 exact trigger AutoSendConfig에 연결된 APPROVED 템플릿만 사용한다.
 - 학원별 기본 **문구**의 삭제·선택 복원은 [메시징 도메인](../domain/messaging.md#기본-문구의-삭제와-복원)을 따른다. 삭제 의도와 기존 자동발송 연결을 보존하며, 이 콘텐츠 관리 작업은 공용 승인 봉투·owner exact 템플릿·공급사 검수 정책을 바꾸지 않는다.
+- 대표 복구는 공용 채널의 승인된 정확한 `password_find_otp`와 단일 변수 `#{인증번호}`를 확인한다. 학원 발송 중지나 공용 채널 보류 중에는 접수하지 않는다. 수신자 참관·문자 대체·인증번호 원문 영수증을 허용하지 않는다. 요청별 outbox를 저장하고 워커에서 공급사 접수 결과를 확인한다.
 - `password_reset_*` 또는 `password_find_otp`가 `registration_approved_*` 템플릿으로 대체되는 fallback은 금지한다.
 - 2026-07-08 Solapi 실등록 감사 기준 `notice_payment` SID는 provider에 없으므로 결제 트리거는 논리 매핑을 유지하되 fail-closed다.
 - Community/Q&A 외부 알림톡은 owner의 exact `qna_answered` 고정 문구 템플릿만 사용한다. 학생 이름과 사이트 링크 외 자유문구를 넣지 않으며, provider와 DB가 모두 `APPROVED`가 아니면 발송하지 않는다. 자유양식·출석·성적 봉투로 fallback하지 않고 기존 답변도 소급 발송하지 않는다.

@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.community.api.support_ticket_contract import (
+    landing_design_requests,
     serialize_support_ticket,
 )
 from apps.domains.community.models import (
@@ -61,7 +62,12 @@ class SupportTicketListCreateView(APIView):
             )
 
         qs = _support_queryset().filter(tenant=request.tenant)
-        if ticket_type != "all":
+        topic = request.query_params.get("topic")
+        if topic:
+            if topic != "landing-design" or ticket_type != "feedback":
+                return Response({"detail": "지원하지 않는 문의 분류입니다."}, status=status.HTTP_400_BAD_REQUEST)
+            qs = landing_design_requests(qs)
+        elif ticket_type != "all":
             explicit = qs.filter(support_kind=ticket_type)
             legacy = qs.filter(support_kind__isnull=True)
             qs = explicit | legacy

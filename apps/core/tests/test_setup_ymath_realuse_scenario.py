@@ -325,9 +325,13 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 "registration_approved_parent",
                 "password_reset_student",
                 "password_reset_parent",
+                "password_find_otp",
             },
         ).select_related("template")
-        self.assertEqual(configs.count(), 4)
+        self.assertEqual(configs.count(), 5)
+        otp = configs.get(trigger="password_find_otp").template
+        self.assertEqual(otp.solapi_template_id, "development-mock-password_find_otp")
+        self.assertEqual(otp.body, "인증번호 #{인증번호}")
         for config in configs:
             self.assertTrue(config.enabled)
             self.assertEqual(config.message_mode, "alimtalk")
@@ -338,7 +342,7 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 tenant=owner,
                 solapi_template_id__startswith="development-mock-",
             ).count(),
-            3,
+            4,
         )
 
     def test_development_messaging_baseline_bootstraps_missing_exact_owner(self):
@@ -360,7 +364,7 @@ class SetupYmathRealuseScenarioTests(TestCase):
         self.assertEqual(owner.code, "academy-development-owner")
         self.assertEqual(owner.name, "Academy Development Owner")
         self.assertTrue(owner.is_active)
-        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 4)
+        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 5)
 
     def test_development_clinic_cancellation_fixture_is_idempotent_and_tenant_scoped(self):
         tenant = Tenant.objects.create(
@@ -526,6 +530,35 @@ class SetupYmathRealuseScenarioTests(TestCase):
         self._call_command(tenant_code=tenant.code, destroy=True)
         self.assertFalse(LandingPage.objects.filter(pk=owned.pk).exists())
         self.assertEqual(LandingPage.objects.get(pk=preserved.pk).draft_config, {"brand_name": "Other"})
+
+    def test_destroy_scopes_feedback_outbox_by_seal_kind_and_post(self):
+        self._call_command()
+        tenant = Tenant.objects.get(code="qa-ymath-realuse-20260805")
+        code = tenant.code
+        other = Tenant.objects.create(code="other-design", name="Other")
+        Post = apps.get_model("community", "PostEntity")
+        Outbox = apps.get_model("core", "PlatformPushOutbox")
+        fields = dict(post_type="board", support_kind="feedback", author_role="staff",
+                      title="[FB] [홈페이지 디자인 요청]", content="QA")
+        post = Post.objects.create(tenant=tenant, **fields)
+        foreign = Post.objects.create(tenant=other, **fields)
+        unrelated = Outbox.objects.create(kind="contact", item_id=post.pk)
+        owned = Outbox.objects.filter(kind="feedback", item_id=post.pk)
+        self.assertEqual(owned.count(), 1)
+        created = owned.get().created_at
+        for change in ({"status": "processing"}, {"created_at": post.created_at - timedelta(days=1)}):
+            owned.update(**change)
+            with self.assertRaisesRegex(CommandError, "Feedback notification"):
+                self._call_command(tenant_code=code, destroy=True)
+            self.assertTrue(Post.objects.filter(pk=post.pk).exists())
+            self.assertTrue(owned.exists())
+            owned.update(status="pending", created_at=created)
+        result = json.loads(self._call_command(tenant_code=code, destroy=True).splitlines()[-1])
+        self.assertEqual(result["deleted"]["feedback_notifications"], 1)
+        self.assertFalse(owned.exists())
+        self.assertFalse(Post.objects.filter(pk=post.pk).exists())
+        self.assertTrue(Outbox.objects.filter(pk=unrelated.pk).exists())
+        self.assertTrue(Outbox.objects.filter(kind="feedback", item_id=foreign.pk).exists())
 
     def test_resource_board_has_two_owned_publishers_and_exact_storage_cleanup_prefix(self):
         self._call_command()
@@ -1649,7 +1682,7 @@ class SetupYmathRealuseScenarioPostgresLockTests(TransactionTestCase):
         self.assertEqual(owner.code, "academy-development-owner")
         self.assertEqual(owner.name, "Academy Development Owner")
         self.assertTrue(owner.is_active)
-        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 4)
+        self.assertEqual(AutoSendConfig.objects.filter(tenant=owner).count(), 5)
 
         later = Tenant.objects.create(code="after-development-owner", name="Later tenant")
         self.assertGreater(later.pk, owner.pk)

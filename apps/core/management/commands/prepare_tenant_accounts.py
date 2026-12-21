@@ -16,6 +16,7 @@ from academy.adapters.db.django import repositories_core as core_repo
 from apps.core.management.commands.provision_tenant import _normalize_domain
 from apps.core.models import OpsAuditLog, Program, Tenant, TenantDomain, TenantMembership
 from apps.core.models.user import user_internal_username
+from apps.core.services.owner_recovery import enroll_owner_contact
 from apps.core.services.login_identifier import normalize_login_identifier
 from apps.core.views.tenant_management import TenantOwnerRegistrationSerializer
 from apps.domains.parents.models import Parent
@@ -89,6 +90,8 @@ def prepare_owner(tenant, raw):
         require(
             valid_role(tenant, user, "owner") and all(getattr(user, key) == value for key, value in profile.items())
         )
+        if profile.get("name") and profile.get("phone"):
+            enroll_owner_contact(tenant, user)
         return "existing"
     user = User.objects.create_user(
         tenant=tenant,
@@ -102,6 +105,7 @@ def prepare_owner(tenant, raw):
     if not (tenant.owner_name or "").strip():
         tenant.owner_name = (profile.get("name") or username)[:100]
         tenant.save(update_fields=["owner_name"])
+    enroll_owner_contact(tenant, user)
     audit_creation(tenant, user, "owner.register")
     return "created"
 
@@ -220,6 +224,10 @@ class Command(BaseCommand):
                     stderr=StringIO(),
                 )
                 owner = prepare_owner(tenant, body["owner"])
+                if opts["messaging_mode"] == "approved":
+                    from apps.core.services.owner_recovery import recovery_ready
+
+                    require(recovery_ready(tenant))
                 student = prepare_student(tenant, body["student"]) if "student" in body else "not_requested"
         except Exception:
             # ORM and serializer exceptions may contain identifiers, credentials or SQL.
