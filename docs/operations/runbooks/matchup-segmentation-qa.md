@@ -126,6 +126,18 @@ itself was not accepted as visual proof.
 
 ## Regression Gate
 
+Use both text storage orders for two-column cases. Check the uploaded PNG
+against the source for shared passages and choices split across pages. Verify
+that numbering restarts preserve the crops and never supply an answer from a
+synthetic number. For a Windows image with a non-ASCII path, retain the
+dispatcher temporary directory until the final crop, then clean its scope.
+The isolated wrong-note smoke uses an ordinary 25-question paper and a
+five-question form with mixed printed labels and an extra answer. It rejects
+a missing OMR slot before the ordinary approval. A separate mixed review
+reuses two synthetic crops in the same disposable tenant. It rejects both
+implicit and stale grading changes, then checks the confirmed answer key,
+image order and question types after reload.
+
 Minimum local gate after segmentation changes:
 
 ```powershell
@@ -135,6 +147,11 @@ python -m ruff check apps/ academy/ tests/test_question_splitter_t2_fixes.py tes
 python -m pytest `
   tests/test_question_splitter_t2_fixes.py `
   tests/test_segment_scan_layout.py `
+  tests/test_pdf_layout_recovery.py `
+  tests/test_matchup_pipeline_per_page_restart.py `
+  tests/test_segment_unicode_images.py `
+  tests/test_paired_source_dispatcher.py `
+  tests/test_exam_image_storage.py `
   tests/test_segment_dispatcher_validate_regression.py `
   apps/domains/matchup/tests/test_manifest_segmentation_audit.py `
   apps/domains/matchup/tests/test_matchup_manual_gt_eval.py `

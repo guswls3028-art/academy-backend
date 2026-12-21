@@ -594,16 +594,16 @@ def _handle_exam_ai_result(
             if is_guided_regular:
                 ExamQuestionProposal = get_exam_question_proposal_model()
 
-                explanation_by_number = {
-                    int(item.get("question_number")): item
-                    for item in explanations_data
-                    if item.get("question_number")
-                }
-                answer_by_number = {
-                    int(item.get("question_number")): item
-                    for item in answers_data
-                    if item.get("question_number")
-                }
+                # Older workers can send duplicate printed numbers without
+                # warning metadata. Never reuse the first or last fact silently.
+                from academy.domain.tools.segmentation_review import NUMBER_WARNINGS, match_numbered_source
+
+                explanation_by_number, ambiguous_explanations, extra_explanations = match_numbered_source(
+                    questions_data or [], explanations_data or [],
+                )
+                answer_by_number, ambiguous_answers, extra_answers = match_numbered_source(
+                    questions_data or [], answers_data or [],
+                )
                 answer_source_requested = bool(
                     result_payload.get("answer_source_requested")
                 )
@@ -613,15 +613,18 @@ def _handle_exam_ai_result(
                 paired_source_status = str(
                     result_payload.get("paired_source_status") or ""
                 )
-                from academy.domain.tools.segmentation_review import NUMBER_WARNINGS
-
                 source_issues = list(result_payload.get("source_issues") or [])
-                # A previous worker can supply unmatched numbers without setting partial.
-                number_warnings = {
-                    field: sorted({n for n in result_payload.get(field) or [] if type(n) is int and n > 0})
-                    for field in NUMBER_WARNINGS
-                    if result_payload.get(field)
+                local_warnings = {
+                    "ambiguous_question_numbers": ambiguous_answers | ambiguous_explanations,
+                    "unmatched_answer_numbers": extra_answers,
+                    "unmatched_teacher_explanation_numbers": extra_explanations,
                 }
+                number_warnings = {}
+                for field in NUMBER_WARNINGS:
+                    numbers = {n for n in result_payload.get(field) or [] if type(n) is int and n > 0}
+                    numbers.update(local_warnings.get(field, ()))
+                    if numbers:
+                        number_warnings[field] = sorted(numbers)
                 source_issues.extend(field for field in number_warnings if field not in source_issues)
                 if number_warnings:
                     paired_source_status = "partial"
@@ -633,6 +636,10 @@ def _handle_exam_ai_result(
                     int(number)
                     for number in result_payload.get("missing_explanation_numbers") or []
                 }
+                if answer_source_requested:
+                    missing_answer_numbers.update(ambiguous_answers)
+                if explanation_source_requested:
+                    missing_explanation_numbers.update(ambiguous_explanations)
                 ExamQuestionProposal.objects.filter(exam=exam).delete()
                 proposals = []
                 for position, q_data in enumerate(questions_data or [], start=1):

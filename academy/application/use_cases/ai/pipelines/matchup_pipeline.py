@@ -873,35 +873,16 @@ def _detect_per_page_restart_from_pages(pages: List[Dict]) -> bool:
     DB unique (doc, number) 위반 방지로 catastrophic drop. 워크북 모드면 counter
     fallback 으로 강제해 모든 박스 보존.
     """
-    pages_with_anchors = 0
-    pages_with_low = 0
-    pages_per_number: dict[int, int] = {}
-    for page in pages:
-        nums = page.get("numbers") or []
-        int_nums = {int(n) for n in nums if isinstance(n, int)}
-        if not int_nums:
-            continue
-        pages_with_anchors += 1
-        if int_nums & {1, 2, 3}:
-            pages_with_low += 1
-        for n in int_nums:
-            pages_per_number[n] = pages_per_number.get(n, 0) + 1
+    from academy.domain.tools.segmentation_review import page_numbering_restarts
 
-    if pages_with_anchors < 5:
-        return False
-
-    threshold_low = max(5, int(pages_with_anchors * 0.4))
-    signal_a = pages_with_low >= threshold_low
-
-    repeated = sum(1 for cnt in pages_per_number.values() if cnt >= 2)
-    unique_anchors = len(pages_per_number)
-    signal_b = (
-        repeated >= 5
-        and unique_anchors > 0
-        and (repeated / unique_anchors) >= 0.3
-    )
-
-    return signal_a or signal_b
+    problem_pages = [
+        page for page in pages
+        if (page.get("paper_type") or "").strip().lower() not in _NON_PROBLEM_PAGE_TYPES
+    ]
+    if any("section_restart" in (meta.get("semantic_flags") or [])
+           for page in problem_pages for meta in page.get("bbox_meta") or [] if isinstance(meta, dict)):
+        return True
+    return page_numbering_restarts(page.get("numbers") or [] for page in problem_pages)
 
 
 def _question_page_index(question: Dict[str, Any]) -> Optional[int]:
@@ -1308,7 +1289,12 @@ def _boxes_to_questions(pages: List[Dict]) -> List[Dict]:
                 "bbox": list(bbox),
             }
             region_meta = bbox_meta[i] if i < len(bbox_meta) and isinstance(bbox_meta[i], dict) else {}
+            related = page.get("related_crops") or []
+            if i < len(related) and related[i]:
+                entry["_related_crops"] = related[i]
             semantic_flags = list(region_meta.get("semantic_flags") or [])
+            if anchor is None and not page.get("has_embedded_text", True):
+                semantic_flags.append("number_unverified")
             warnings = page.get("quality_flags") or []
             if i < len(warnings):
                 semantic_flags.extend(warnings[i])
@@ -2912,7 +2898,8 @@ def _check_uploaded_crops(pages, questions):
         warnings = crop_warnings(page, boxes, flags)
         for i, (q, _) in enumerate(rows):
             meta = q.setdefault("meta_extra", {})
-            keep = [f for f in meta.get("segmentation_flags") or [] if f not in CROP_WARNINGS]
+            keep = [f for f in meta.get("segmentation_flags") or []
+                    if f not in CROP_WARNINGS or f in {"continued_choices", "continuation_uncertain", "number_unverified"}]
             updated = keep + (warnings[i] if warnings else [])
             if updated:
                 meta["segmentation_flags"] = updated
@@ -2978,6 +2965,8 @@ def _upload_cropped_images(
                 # ENV flag default off → T1 점진 → T2.
                 meta = q.get("meta_extra") or {}
                 if (os.environ.get("MATCHUP_OVER_CROP_PADDING", "0") == "1"
+                        and not q.get("_related_crops")
+                        and "printed_grid" not in (meta.get("segmentation_flags") or [])
                         and not (meta.get("photo_ocr_grounded") or meta.get("photo_divider_clipped"))):
                     # 자가 검수 (2026-05-10 doc 615 num=1 보기 ㄴ 잘림) 결과 padding
                     # 부족 발견. pad_y_bottom h*7%→15% min 12→30px (~1줄) 강화.
@@ -3025,6 +3014,13 @@ def _upload_cropped_images(
                     continue
                 q["_uploaded_box"] = (x, y, x2 - x, y2 - y)
                 img = img[y:y2, x:x2]
+
+                if q.get("_related_crops"):
+                    from academy.adapters.ai.detection.question_fragments import compose_crop
+
+                    img = compose_crop(img, q.pop("_related_crops"), cv2.imread)
+                    if img is None:
+                        continue
 
             success, buf = cv2.imencode(
                 ".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 6]
