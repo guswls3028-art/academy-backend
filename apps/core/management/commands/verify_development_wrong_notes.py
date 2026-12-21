@@ -71,7 +71,7 @@ def setup(code, capability, password):
     return tenant
 
 
-def cleanup(code, capability, *, deleted_counts=None):
+def cleanup(code, capability, *, deleted_counts=None, check_owner_recovery=False):
     seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", result="success", payload__tenant_code=code)
     tenant_id = seal.payload["tenant_id"]
     ai = OwnedQaAI(code, tenant_id, capability, wrong_note_smoke=True)
@@ -90,6 +90,10 @@ def cleanup(code, capability, *, deleted_counts=None):
             tenant = Tenant.objects.select_for_update().get(pk=tenant_id, code=code)
             user_ids = list(tenant.users.values_list("pk", flat=True))
             plan = ai.prepare()
+            if check_owner_recovery:
+                from apps.core.services import owner_recovery_development_scenario as recovery
+
+                receipt = recovery.prune(tenant, capability)
             if Scenario._cleanup_qa_r2_objects(tenant_id=tenant_id, retry_delete_500=False)["remaining"] != 0:
                 raise CommandError("QA storage cleanup incomplete")
             ai.delete(plan)
@@ -99,6 +103,9 @@ def cleanup(code, capability, *, deleted_counts=None):
             if (destroyed.get("tenant_id") != tenant_id or any(destroyed["residue"].values())
                     or get_user_model().objects.filter(pk__in=user_ids).exists()):
                 raise CommandError("QA account cleanup incomplete")
+            if check_owner_recovery:
+                recovery.verify_deleted(receipt)
+                destroyed["deleted"]["owner_recovery_receipts"] = int(receipt is not None)
             if deleted_counts is not None:
                 deleted_counts.update(destroyed["deleted"])
     residue = {
@@ -140,9 +147,13 @@ class Command(BaseCommand):
         clinic = options["clinic_notices"]
         weekly = options["weekly_guides"]
         if weekly:
+            from functools import partial
+
+            from apps.core.services import owner_recovery_development_scenario as recovery
             from apps.core.services import weekly_guide_development_scenario as weekly_guide
             from apps.core.services.enrollment_notice_development_scenario import check_mock
             check_mock()
+            cleanup_scope = partial(cleanup, check_owner_recovery=True)
         elif clinic:
             from apps.core.services import clinic_notice_development_scenario as clinic_notice
             from apps.core.services.enrollment_notice_development_scenario import check_mock
@@ -215,6 +226,9 @@ class Command(BaseCommand):
             try:
                 if weekly:
                     result = weekly_guide.run(tenant, password, release=release, production_database=options["production_database"])
+                    result["owner_recovery"] = recovery.run(
+                        tenant, capability, release=release, production_database=options["production_database"],
+                    )
                 elif clinic:
                     result = clinic_notice.run(tenant, password, release=release,
                                                production_database=options["production_database"])
@@ -232,7 +246,8 @@ class Command(BaseCommand):
                 raise
             if weekly:
                 deleted = {}
-                residue = cleanup(code, capability, deleted_counts=deleted)
+                residue = cleanup_scope(code, capability, deleted_counts=deleted)
+                result["owner_recovery"]["deleted_mock_receipts"] = deleted["owner_recovery_receipts"]
                 result["deleted_mock_receipts"] = deleted["weekly_mock_receipts"]
             elif clinic:
                 result["general_cleanup"] = {}
