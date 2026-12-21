@@ -43,11 +43,17 @@ def _cleanup_publish_failure_artifact(job: AIJob) -> None:
     payload = job.payload if isinstance(job.payload, dict) else {}
     tenant_id = str(job.tenant_id or "").strip()
 
-    if job_type == "teacher_problem_explanation":
-        source_key = str(payload.get("source_image_key") or "").strip()
-        expected_prefix = f"tenants/{tenant_id}/tools/problem-solver/tmp/"
-        if not tenant_id or not source_key.startswith(expected_prefix):
-            return
+    if job_type in {"teacher_draft", "teacher_problem_explanation"}:
+        if job_type == "teacher_draft":
+            from apps.shared.contracts.teacher_draft import owned_input
+
+            source_key = owned_input(payload, tenant_id)
+            if not source_key:
+                return
+        else:
+            source_key = str(payload.get("source_image_key") or "").strip()
+            if not tenant_id or not source_key.startswith(f"tenants/{tenant_id}/tools/problem-solver/tmp/"):
+                return
         try:
             from apps.infrastructure.storage.r2 import delete_object_r2_storage
 

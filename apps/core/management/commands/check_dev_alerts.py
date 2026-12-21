@@ -413,6 +413,22 @@ def rule_user_incidents(window_minutes: int | None = None):
     }
 
 
+def rule_teacher_draft_failures():
+    from django.apps import apps
+
+    failures = apps.get_model("ai_domain", "AIJobModel").objects.filter(
+        job_type="teacher_draft", status="FAILED", updated_at__gte=timezone.now() - timedelta(minutes=30),
+    )
+    total = failures.count()
+    if total < 3:
+        return None
+    return {
+        "title": f"교사용 AI 초안 생성 실패 {total}건 (최근 30분)",
+        "total": total,
+        "rows": list(failures.order_by("-updated_at").values("job_id", "tenant_id")[:20]),
+    }
+
+
 def rule_wrong_note_batch_failures():
     from django.apps import apps
 
@@ -749,6 +765,7 @@ RULES: list[Rule] = [
     Rule("unanswered_inbox", "24h+ 미답변 문의", rule_unanswered_inbox, "warning"),
     Rule("stale_workers", "워커 heartbeat 정지", rule_stale_workers, "danger"),
     Rule("wrong_note_batch_failures", "차시 오답노트 출력 반복 실패", rule_wrong_note_batch_failures, "danger"),
+    Rule("teacher_draft_failures", "교사용 AI 초안 반복 실패", rule_teacher_draft_failures, "danger"),
     Rule("circuit_open", "외부 API circuit open", rule_circuit_breaker_open, "danger"),
 ]
 

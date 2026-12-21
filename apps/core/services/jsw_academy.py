@@ -20,6 +20,16 @@ def jsw_enabled(tenant):
     return isinstance(flags, dict) and flags.get("jsw_academy") is True
 
 
+def teacher_drafts_enabled(tenant):
+    if jsw_enabled(tenant):
+        return True
+    # Keep ordinary QA screens unchanged while exercising the teacher workflow on a sealed FE run.
+    return bool(tenant and tenant.is_active and os.environ.get("ACADEMY_RUNTIME_ENV") == "development"
+                and tenant.code.startswith("qa-ymath-realuse-fe-")
+                and Program.objects.filter(tenant=tenant, is_active=True,
+                                           feature_flags__teacher_drafts_qa=True).exists())
+
+
 def question_fields(label):
     """Keep legacy labels intact and split an explicit printable source reference once."""
     kind, sep, source = label.partition(" | ")

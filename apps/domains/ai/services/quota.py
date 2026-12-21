@@ -39,6 +39,7 @@ QuotaKind = Literal[
     "problem_generation", "schema_infer",
     "problem_studio_transcription",
     "problem_studio_explanation",
+    "teacher_draft",
     "problem_review_analysis",
     "matchup_vlm",  # OpenAI VLM 호출 (B-2 paper_type + 운영 자동분리, 2026-05-04)
 ]
@@ -57,6 +58,7 @@ DEFAULT_LIMITS: dict[str, dict[str, int]] = {
     # workbook uses up to 100 explanation batches and 250 image-only pages.
     "problem_generation": {"daily": 100,  "monthly": 2000},
     "problem_studio_explanation": {"daily": 300, "monthly": 2000},
+    "teacher_draft": {"daily": 300, "monthly": 2000},
     "problem_studio_transcription": {"daily": 750, "monthly": 2500},
     "problem_review_analysis": {"daily": 80, "monthly": 1000},
     "schema_infer":       {"daily": 50,   "monthly": 500},

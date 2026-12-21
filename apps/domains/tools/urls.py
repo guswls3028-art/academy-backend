@@ -2,6 +2,7 @@
 # 도구 API — PPT 생성, OMR 답안지, 타이머 다운로드 등 선생님 편의 도구
 
 from django.urls import path
+from .teacher_draft import TeacherDraftCreate, TeacherDraftStatus
 from .ppt import batch_views
 from .ppt.views import PptGenerateView
 from .problem_studio.conversion_views import ConversionCollectionView, ConversionDetailView, ConversionActionView
@@ -84,5 +85,7 @@ urlpatterns = [
     path("problem-solver/jobs/<str:job_id>/", TeacherProblemExplanationJobStatusView.as_view(), name="tools-problem-solver-job-status"),
     path("omr/preview/", ToolsOMRPreviewView.as_view(), name="tools-omr-preview"),
     path("omr/pdf/", ToolsOMRPdfView.as_view(), name="tools-omr-pdf"),
+    path("teacher-drafts/jobs/", TeacherDraftCreate.as_view(), name="tools-teacher-draft-create"),
+    path("teacher-drafts/jobs/<str:job_id>/", TeacherDraftStatus.as_view(), name="tools-teacher-draft-status"),
     path("timer/download/", TimerDownloadView.as_view(), name="tools-timer-download"),
 ]

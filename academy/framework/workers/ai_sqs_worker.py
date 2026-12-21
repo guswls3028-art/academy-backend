@@ -359,10 +359,16 @@ def _cleanup_terminal_artifacts(prepared: PreparedJob) -> None:
         "problem_studio_transcription",
         "problem_review_analysis",
         "teacher_problem_explanation",
+        "teacher_draft",
     }:
         return
     payload = prepared.payload if isinstance(prepared.payload, dict) else {}
-    if job_type == "teacher_problem_explanation":
+    if job_type == "teacher_draft":
+        from apps.shared.contracts.teacher_draft import owned_input
+
+        source_key = owned_input(payload, prepared.tenant_id)
+        expected_prefix = f"tenants/{prepared.tenant_id}/tools/teacher-draft/tmp/"
+    elif job_type == "teacher_problem_explanation":
         source_key = str(payload.get("source_image_key") or "").strip()
         expected_prefix = f"tenants/{prepared.tenant_id}/tools/problem-solver/tmp/"
     elif job_type == "problem_review_analysis":

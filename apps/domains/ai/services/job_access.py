@@ -3,7 +3,8 @@ from __future__ import annotations
 
 def user_can_read_job(*, user, tenant, job_type: str | None) -> bool:
     """Job payloads and progress are staff-only and unknown types fail closed."""
-    if not (job_type or "").strip():
+    # Private review drafts are only readable via their owner-scoped tool endpoint.
+    if not (job_type or "").strip() or job_type == "teacher_draft":
         return False
     from apps.core.services.tenant_access import user_has_active_staff_access
 

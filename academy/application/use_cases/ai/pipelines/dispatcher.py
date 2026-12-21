@@ -196,6 +196,9 @@ def handle_ai_job(job: AIJob) -> AIResult:
                 handle_problem_review_analysis_job,
             )
             return handle_problem_review_analysis_job(job)
+        if job_type_lower == "teacher_draft":
+            from academy.application.use_cases.ai.pipelines.teacher_draft import handle_teacher_draft
+            return handle_teacher_draft(job)
         if job_type_lower == "teacher_problem_explanation":
             from academy.application.use_cases.ai.pipelines.teacher_problem_explanation import (
                 handle_teacher_problem_explanation_job,

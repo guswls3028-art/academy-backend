@@ -72,6 +72,8 @@ def _scrub_terminal_job_payload(job) -> bool:
         from apps.domains.tools.problem_studio.services import scrub_problem_studio_job_payload
 
         scrubbed = scrub_problem_studio_job_payload(job.payload or {})
+    elif job.job_type == "teacher_draft":
+        scrubbed = {key: (job.payload or {}).get(key) for key in ("tenant_id", "request_user_id", "task")}
     elif job.job_type == "teacher_problem_explanation":
         scrubbed = dict(job.payload or {})
         scrubbed.pop("source_image_key", None)

@@ -15,7 +15,7 @@ from apps.core.models import OpsAuditLog, Tenant
 from apps.core.services.development_qa_ownership import (
     WRONG_NOTE_SETUP_SCHEMA, same_setup_owner, verify_setup_owner,
 )
-from apps.core.services.development_qa_queue_ack import WORKERS, require_acks
+from apps.core.services.development_qa_queue_ack import CURRENT_WORKERS, require_acks
 from apps.domains.ai.models import AIJobModel, AIResultModel
 from libs.redis.client import get_redis_client
 
@@ -137,10 +137,10 @@ class OwnedQaAI:
         }, unknown
 
     def _drain_print_jobs(self, jobs, *, timeout=100):
-        if not any(j.job_type in ("question_segmentation", "wrong_note_pdf_generation") for j in jobs):
+        if not any(j.job_type in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft") for j in jobs):
             return jobs
         deadline = time.monotonic() + timeout
-        while any(j.job_type in WORKERS and (j.status not in TERMINAL or not j.completed_at or j.locked_by
+        while any(j.job_type in CURRENT_WORKERS and (j.status not in TERMINAL or not j.completed_at or j.locked_by
                   or j.locked_at or j.lease_expires_at) for j in jobs):
             if time.monotonic() >= deadline:
                 raise PermissionError("Owned development print jobs are still running")
