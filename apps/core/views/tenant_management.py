@@ -584,6 +584,11 @@ class TenantOwnerView(APIView):
                     role="owner",
                 )
 
+                if not promote_existing and name and phone:
+                    from apps.core.services.owner_recovery import enroll_owner_contact
+
+                    enroll_owner_contact(tenant, user)
+
                 # 테넌트 원장명 동기화: 비어 있으면 이 사용자로 설정 (강의 담당자 등에서 참조)
                 from apps.core.models.user import user_display_username
                 owner_display = (getattr(user, "name", None) or user_display_username(user) or "").strip()
@@ -709,7 +714,13 @@ class TenantOwnerDetailView(APIView):
                 setattr(user, field, serializer.validated_data[field] or "")
                 changed_fields.append(field)
         if changed_fields:
-            user.save(update_fields=changed_fields)
+            with transaction.atomic():
+                user.save(update_fields=changed_fields)
+                if "phone" in changed_fields:
+                    from apps.core.services.owner_recovery import enroll_owner_contact
+
+                    user.refresh_from_db()
+                    enroll_owner_contact(tenant, user)
             record_audit(
                 request,
                 action="owner.update",

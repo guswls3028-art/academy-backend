@@ -84,6 +84,12 @@ class AuditTenantOnboardingCommandTests(TestCase):
         call_command("audit_tenant_onboarding", "movementhui", **options)
         return options["stdout"].getvalue(), options["stderr"].getvalue()
 
+    def test_approved_onboarding_rejects_a_missing_recovery_contact(self):
+        stderr = StringIO()
+        with self.assertRaises(CommandError):
+            self._audit(messaging_mode="approved", stderr=stderr)
+        self.assertIn("[FAIL] owner.recovery", stderr.getvalue())
+
     def test_complete_tenant_passes(self):
         stdout, stderr = self._audit()
 

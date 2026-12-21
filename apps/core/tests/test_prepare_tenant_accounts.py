@@ -9,7 +9,7 @@ from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from apps.core.models import OpsAuditLog, Program, Tenant, TenantMembership
+from apps.core.models import OpsAuditLog, OwnerRecovery, Program, Tenant, TenantMembership
 from apps.domains.students.models import Student
 
 
@@ -72,6 +72,7 @@ class PrepareTenantAccountsTests(TestCase):
         self.assertEqual(self.run_accounts(), "TENANT_ACCOUNTS_READY owner=created student=created")
         users = get_user_model().objects.filter(tenant=self.tenant)
         self.assertEqual(users.count(), 3)
+        self.assertEqual(OwnerRecovery.objects.get().membership.role, "owner")
         self.assertTrue(all(u.must_change_password for u in users))
         self.assertEqual(
             set(TenantMembership.objects.filter(tenant=self.tenant).values_list("role", flat=True)),
