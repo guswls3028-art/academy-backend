@@ -68,6 +68,27 @@ class PrepareTenantAccountsTests(TestCase):
             call_command("prepare_tenant_accounts", "qa-school", **options)
         return output.getvalue().strip()
 
+    def test_approved_recovery_normalizes_retries_and_fails_closed(self):
+        self.tenant.messaging_is_active = True
+        self.tenant.save(update_fields=["messaging_is_active"])
+        del self.body["student"]
+        self.body["owner"]["phone"] = "010-0000-0001"
+        with patch("apps.core.services.owner_recovery.channel_ready", return_value=False):
+            with self.assertRaises(CommandError):
+                self.run_accounts(messaging_mode="approved")
+            self.assertFalse(OwnerRecovery.objects.exists())
+            self.assertFalse(TenantMembership.objects.filter(tenant=self.tenant, role="owner").exists())
+        with patch("apps.core.services.owner_recovery.channel_ready", return_value=True):
+            self.assertIn("owner=created", self.run_accounts(messaging_mode="approved"))
+            row = OwnerRecovery.objects.get()
+            self.assertEqual(row.membership.user.phone, "01000000001")
+            self.body["owner"]["phone"] = "01000000001"
+            self.assertIn("owner=existing", self.run_accounts(messaging_mode="approved"))
+            self.assertEqual(OwnerRecovery.objects.get().contact_key, row.contact_key)
+            row.delete()
+            self.assertIn("owner=existing", self.run_accounts(messaging_mode="approved"))
+            self.assertTrue(OwnerRecovery.objects.exists())
+
     def test_real_creation_retry_and_existing_parent_password(self):
         self.assertEqual(self.run_accounts(), "TENANT_ACCOUNTS_READY owner=created student=created")
         users = get_user_model().objects.filter(tenant=self.tenant)

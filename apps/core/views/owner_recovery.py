@@ -1,6 +1,15 @@
 from collections.abc import Mapping
 
 from django.views.decorators.debug import sensitive_variables
+try:
+    from drf_spectacular.utils import extend_schema
+except ModuleNotFoundError as exc:
+    if exc.name != "drf_spectacular":
+        raise
+
+    def extend_schema(**kwargs):
+        return lambda method: method
+
 from rest_framework import serializers
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -20,6 +29,11 @@ class OwnerProofThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
 
 
+class OwnerRecoveryInfoThrottle(OwnerProofThrottle):
+    scope = "owner_recovery_info"
+    rate = "60/minute"
+
+
 class RecoveryFields(serializers.Serializer):
     mode = serializers.ChoiceField(choices=("username", "password"))
 
@@ -31,12 +45,12 @@ class RecoveryFields(serializers.Serializer):
         return super().to_internal_value(data)
 
 
-class RequestFields(RecoveryFields):
+class OwnerCodeRequestSerializer(RecoveryFields):
     name = serializers.CharField(max_length=50)
     phone = serializers.RegexField(r"\A010[0-9]{8}\Z")
 
 
-class ConfirmFields(RecoveryFields):
+class OwnerCodeVerificationSerializer(RecoveryFields):
     challenge = serializers.UUIDField()
     code = serializers.RegexField(r"\A[0-9]{8}\Z")
     password = serializers.CharField(required=False, write_only=True, trim_whitespace=False,
@@ -51,20 +65,35 @@ class ConfirmFields(RecoveryFields):
         return attrs
 
 
+class OwnerRecoveryAvailabilitySerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+
+
+class OwnerRecoveryChallengeSerializer(serializers.Serializer):
+    challenge = serializers.UUIDField()
+
+
+class RecoveredOwnerSerializer(serializers.Serializer):
+    username = serializers.CharField()
+
+
 class OwnerRecoveryView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny, TenantResolved]
     throttle_classes = [AlimtalkEndpointThrottle]
 
     def get_throttles(self):
-        return [] if self.request.method == "GET" else super().get_throttles()
+        return super().get_throttles() if self.request.method == "POST" else [OwnerRecoveryInfoThrottle()]
 
+    @extend_schema(responses=OwnerRecoveryAvailabilitySerializer)
     def get(self, request):
         return Response({"available": owner_recovery.recovery_ready(request.tenant)},
                         headers={"Cache-Control": "no-store"})
 
+    @extend_schema(request=OwnerCodeRequestSerializer, responses=OwnerRecoveryChallengeSerializer)
+    @sensitive_variables()
     def post(self, request):
-        fields = RequestFields(data=request.data)
+        fields = OwnerCodeRequestSerializer(data=request.data)
         fields.is_valid(raise_exception=True)
         challenge = owner_recovery.start(request.tenant, **fields.validated_data)
         return Response({"challenge": str(challenge)}, headers={"Cache-Control": "no-store"})
@@ -75,9 +104,10 @@ class OwnerRecoveryConfirmView(APIView):
     permission_classes = [AllowAny, TenantResolved]
     throttle_classes = [OwnerProofThrottle]
 
+    @extend_schema(request=OwnerCodeVerificationSerializer, responses=RecoveredOwnerSerializer)
     @sensitive_variables()
     def post(self, request):
-        fields = ConfirmFields(data=request.data)
+        fields = OwnerCodeVerificationSerializer(data=request.data)
         fields.is_valid(raise_exception=True)
         username = owner_recovery.finish(request.tenant, **fields.validated_data)
         if not username:

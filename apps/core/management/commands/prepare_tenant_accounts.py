@@ -224,6 +224,10 @@ class Command(BaseCommand):
                     stderr=StringIO(),
                 )
                 owner = prepare_owner(tenant, body["owner"])
+                if opts["messaging_mode"] == "approved":
+                    from apps.core.services.owner_recovery import recovery_ready
+
+                    require(recovery_ready(tenant))
                 student = prepare_student(tenant, body["student"]) if "student" in body else "not_requested"
         except Exception:
             # ORM and serializer exceptions may contain identifiers, credentials or SQL.

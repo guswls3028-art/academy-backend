@@ -1,12 +1,12 @@
 # 계정 복구 SSOT
 
 **상태:** Active
-**최종 점검:** 2026-10-09
+**최종 점검:** 2026-12-21
 **코드 기준:** `apps/core/views/account_recovery.py`, `apps/domains/students/services/account_recovery.py`, `apps/domains/students/views/account_notification_views.py`, `apps/core/services/password.py`, `apps/api/common/auth_jwt.py`, `apps/domains/students/views/password_views.py`
 
 ## 1. 정본 경로
 
-공개 로그인 화면의 아이디 찾기/비밀번호 찾기는 하나의 계정복구 경로를 사용한다.
+학생과 학부모는 아래 공개 복구 경로를 사용한다. 학원 대표는 별도의 본인 인증을 거친다.
 
 ```
 POST /api/v1/auth/account-recovery/dispatch/
@@ -29,6 +29,15 @@ POST /api/v1/auth/account-recovery/dispatch/
 - domain service: `apps/domains/students/services/account_recovery.py`
 - password SSOT: `apps/core/services/password.py`
 
+### 학원 대표 본인 인증
+
+- `GET /api/v1/auth/owner-recovery/`는 현재 학원에서 이용 가능한지만 반환한다. 운영자가 개설할 때 확인한 대표 연락처 또는 플랫폼 운영자가 대표 정보에서 직접 저장한 번호만 사용한다. 일반 교직원 정보 변경, 기존 직원의 승격, 과거 계정 일괄 등록으로 번호를 신뢰하지 않는다. 변경된 번호는 운영자가 본인을 확인한 뒤 대표 연락처로 다시 등록한다.
+- 활성 학원에 단독 소속되고 사용할 수 있는 비밀번호가 있는 활성 대표만 대상이다. 플랫폼 공용 계정, 슈퍼유저, 학생·학부모 겸용 계정, 중복 수신처와 권한이 해제된 회원은 제외한다. 확인된 번호의 키와 현재 전화번호가 일치해야 한다.
+- 같은 주소에 `POST`로 `mode`(username 또는 password), `name`, `phone`(010 포함 11자리)을 전송한다. 형식이 맞으면 대상 불일치·전송 제한·예약 실패에도 동일한 구조의 임의 요청 식별자를 반환한다. 공용 승인 `password_find_otp`로만 발송하고 참관 사본은 만들지 않는다. 권한이 없는 수신자나 대체 채널로 전환하지 않는다.
+- `POST /api/v1/auth/owner-recovery/confirm/`은 `mode`, `challenge`, 8자리 `code`와 비밀번호 변경일 때만 새 `password`(10~128자)를 받는다. 대표별 60초 간격, 한 시간 5회 이내, 5분 동안 최대 5회 검증한다. 새 예약은 이전 인증을 무효화한다. 인증 유효성은 연락처·이름·아이디·현재 비밀번호·토큰 버전과 요청 목적에 묶는다. 실패 시 기존 비밀번호는 그대로다.
+- 성공하면 일회성 인증을 소진하고 공개 아이디를 반환한다. 비밀번호 재설정은 공용 변경 서비스로 기존 세션·보류된 재설정을 무효화한다. 자동 로그인하지 않는다. 감사 기록에는 인증번호와 비밀번호를 저장하지 않는다.
+- 구현은 `apps/core/views/owner_recovery.py`, `apps/core/services/owner_recovery.py`에서 관리한다. `apps/core/tests/test_owner_recovery.py`가 격리, 만료, 재시도, 중복 사용, 재로그인과 승인 템플릿을 검사한다. 운영에서는 활성 여부와 실제 주소만 읽고 검증용 발송은 격리 개발 환경에서 수행한다.
+
 ## 2. 보안/테넌트 원칙
 
 - `AllowAny` 엔드포인트지만 `TenantResolved`가 필수다.
@@ -38,7 +47,7 @@ POST /api/v1/auth/account-recovery/dispatch/
 - 조회 실패, 동명이인/공유번호 등 다건 매칭, 성공, 계정 확인 후 알림톡 예약 실패 모두 공개 응답은 generic 200 message로 통일한다.
 - API 응답에 아이디나 비밀번호를 직접 반환하지 않는다.
 - 안내 발송은 검증된 전화번호로만 수행한다. 이메일은 사용하지 않는다.
-- legacy 공개 호환 경로도 정본 계정복구 서비스로 위임하며, 사용자 존재 여부를 노출하지 않는다. OTP 인증번호 방식은 410으로 봉인한다.
+- legacy 공개 호환 경로도 정본 계정복구 서비스로 위임하며, 사용자 존재 여부를 노출하지 않는다. 학생용 레거시 OTP 요청과 확인은 계속 410으로 거절한다.
 - 공개 요청의 알림톡 예약 실패는 전화번호/이름을 남기지 않는 서버 warning과 메시징 운영 로그로 추적한다. 공개 API에서 503이나 내부 실패 원인을 반환하지 않는다. 인증된 staff reset/계정 안내는 운영자가 재시도 판단을 해야 하므로 400/503을 유지한다.
 
 입력 경계 회귀는 `apps/domains/students/tests/test_account_recovery.py`의 실제 URL/tenant 헤더 요청으로 검증한다. 잘못된 입력의 400 및 부작용 0과 함께 공백·하이픈이 포함된 정상 입력 → 검증된 번호 안내 → pending 생성 → 기존 비밀번호 유지, 학생/학부모 임시 비밀번호 로그인·강제 변경 흐름을 유지한다. 이 변경은 기존 계정이나 pending 행을 마이그레이션하지 않는다.
