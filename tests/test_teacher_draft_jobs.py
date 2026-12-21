@@ -39,6 +39,21 @@ class TeacherDraftJobs(TestCase):
         force_authenticate(request, user=user or self.owner)
         return view.as_view()(request, **({} if data is not None else {"job_id": "synthetic"}))
 
+    def test_operator_receives_distinct_failures_without_private_content(self):
+        from apps.core.management.commands.check_dev_alerts import rule_teacher_draft_failures
+        from apps.domains.ai.models import AIJobModel
+
+        for index, state in enumerate(("FAILED", "DONE", "FAILED", "FAILED")):
+            self.assertIsNone(rule_teacher_draft_failures())
+            AIJobModel.objects.create(
+                tenant_id=str(self.tenant.pk), job_type="teacher_draft", job_id=f"draft-{index}",
+                status=state, payload={"private": "answer"}, error_message="internal",
+            )
+        signal = rule_teacher_draft_failures()
+        self.assertEqual(signal["total"], 3)
+        self.assertEqual({r["job_id"] for r in signal["rows"]}, {"draft-0", "draft-2", "draft-3"})
+        self.assertTrue(all(set(row) == {"job_id", "tenant_id"} for row in signal["rows"]))
+
     def test_no_opt_in_or_student_or_missing_consent_or_contacts(self):
         self.assertEqual(self.call(self.question).status_code, 404)
         with patch.object(tool, "teacher_drafts_enabled", return_value=True), patch.object(tool, "upload_fileobj_to_r2_storage") as put:
