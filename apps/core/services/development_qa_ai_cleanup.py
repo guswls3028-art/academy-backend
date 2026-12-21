@@ -137,7 +137,7 @@ class OwnedQaAI:
         }, unknown
 
     def _drain_print_jobs(self, jobs, *, timeout=100):
-        if not any(j.job_type in ("question_segmentation", "wrong_note_pdf_generation") for j in jobs):
+        if not any(j.job_type in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft") for j in jobs):
             return jobs
         deadline = time.monotonic() + timeout
         while any(j.job_type in WORKERS and (j.status not in TERMINAL or not j.completed_at or j.locked_by

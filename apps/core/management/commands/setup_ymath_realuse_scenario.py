@@ -526,6 +526,8 @@ class Command(BaseCommand):
             feature_flags, ui_config = _ymath_program_contract()
             if _is_persistent_development_runtime():
                 feature_flags["weekly_class_guide"] = True
+                if tenant_code.startswith("qa-ymath-realuse-fe-"):
+                    feature_flags["teacher_drafts_qa"] = True
             program, _ = Program.objects.get_or_create(tenant=tenant)
             program.display_name = "Ymath 실사용 검증"
             program.brand_key = "ymath"

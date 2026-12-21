@@ -60,7 +60,7 @@ def cache_job_status(
             status_data["job_type"] = job_type
         if error_message is not None:
             status_data["error_message"] = error_message
-        if result is not None:
+        if result is not None and job_type != "teacher_draft":
             # result 크기 체크 (10KB 이하만 Redis 저장)
             result_size = len(json.dumps(result))
             if result_size < 10000:  # 10KB 이하면 Redis에 저장

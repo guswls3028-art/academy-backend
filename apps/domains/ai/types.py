@@ -23,6 +23,7 @@ AIJobType = Literal[
     "problem_review_analysis",
     "problem_review_export",
     "teacher_problem_explanation",
+    "teacher_draft",
     "matchup_analysis",
     "matchup_index_exam",
     "matchup_search_qna",

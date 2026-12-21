@@ -66,6 +66,7 @@ def resolve_tier(
         "problem_review_analysis",
         "problem_review_export",
         "teacher_problem_explanation",
+        "teacher_draft",
     ):
         return "basic"
     

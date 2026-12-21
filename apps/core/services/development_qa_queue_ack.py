@@ -14,7 +14,8 @@ from apps.domains.ai.models import AIJobModel
 
 
 ACTION = "development.qa.sqs.ack"
-WORKERS = {"question_segmentation": "CPU", "matchup_index_exam": "CPU", "wrong_note_pdf_generation": "TOOLS"}
+WORKERS = {"question_segmentation": "CPU", "matchup_index_exam": "CPU", "wrong_note_pdf_generation": "TOOLS",
+           "teacher_draft": "CPU"}
 QUEUES = {"CPU": "academy-v1-development-ai-queue", "TOOLS": "academy-v1-development-tools-queue"}
 RELEASE = re.compile(r"sha-[0-9a-f]{40}-run-[0-9]+-[0-9]+|manual-sha256-[0-9a-f]{64}")
 
@@ -77,7 +78,7 @@ def _record_ack(message):
 
 def require_acks(seal, jobs, *, wait_seconds=12):
     expected = {j.job_id: j.job_type for j in jobs if j.job_type in WORKERS}
-    if not any(t in ("question_segmentation", "wrong_note_pdf_generation") for t in expected.values()):
+    if not any(t in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft") for t in expected.values()):
         return
     release = os.environ.get("ACADEMY_DEVELOPMENT_RELEASE_ID", "")
     if not RELEASE.fullmatch(release):

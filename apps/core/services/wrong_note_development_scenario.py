@@ -775,6 +775,8 @@ def run(tenant, password):
         enable_jsw_scenario(tenant, seal)
         before = grading_state()
         custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, payload, seal)}
+        from apps.core.services.teacher_draft_development_scenario import verify_teacher_drafts
+        custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal)
         require(grading_state() == before, "Form printing changed the approved keys or student grades")
 
         def verify_first_print():

@@ -71693,6 +71693,84 @@
         ]
       }
     },
+    "/api/v1/tools/teacher-drafts/jobs/": {
+      "post": {
+        "operationId": "tools_teacher_drafts_jobs_create",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "additionalProperties": {},
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/v1/tools/teacher-drafts/jobs/{job_id}/": {
+      "get": {
+        "operationId": "tools_teacher_drafts_jobs_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "tools"
+        ]
+      }
+    },
     "/api/v1/tools/timer/download/": {
       "get": {
         "description": "GET /api/v1/tools/timer/download/ — unsigned 레거시 배포의 종단 응답.",
