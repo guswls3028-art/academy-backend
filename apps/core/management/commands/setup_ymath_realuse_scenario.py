@@ -46,6 +46,11 @@ DEVELOPMENT_MOCK_ALIMTALK_PF_ID = "development-mock-pfid"
 DEVELOPMENT_MESSAGING_OWNER_CODE = "academy-development-owner"
 DEVELOPMENT_MESSAGING_OWNER_NAME = "Academy Development Owner"
 DEVELOPMENT_MOCK_ACCOUNT_TEMPLATE_DEFINITIONS = {
+    "password_find_otp": {
+        "name": "[DEVELOPMENT QA] 대표 계정 인증",
+        "subject": "계정 인증",
+        "body": "인증번호 #{인증번호}",
+    },
     "password_reset_student": {
         "name": "[DEVELOPMENT QA] 학생 비밀번호 재설정",
         "subject": "학생 비밀번호가 변경되었습니다",

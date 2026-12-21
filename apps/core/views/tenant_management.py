@@ -29,6 +29,7 @@ from apps.core.permissions import (
     TenantResolvedAndOwner,
     is_platform_admin_tenant,
 )
+from apps.core.services.login_identifier import normalize_login_identifier
 from apps.core.services.ops_audit import record_audit
 from academy.adapters.db.django import repositories_core as core_repo
 
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 class TenantOwnerRegistrationSerializer(serializers.Serializer):
+    validate_phone = staticmethod(normalize_login_identifier)
     username = serializers.CharField(max_length=150, trim_whitespace=True)
     password = serializers.CharField(
         required=False,
@@ -73,6 +75,7 @@ class TenantOwnerRegistrationSerializer(serializers.Serializer):
 
 
 class TenantOwnerUpdateSerializer(serializers.Serializer):
+    validate_phone = staticmethod(normalize_login_identifier)
     name = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -584,6 +587,16 @@ class TenantOwnerView(APIView):
                     role="owner",
                 )
 
+                if promote_existing:
+                    # A prior grant for a removed owner must never revive on re-promotion.
+                    from apps.core.models import OwnerRecovery
+
+                    OwnerRecovery.objects.filter(membership=membership).delete()
+                elif name and phone:
+                    from apps.core.services.owner_recovery import enroll_owner_contact
+
+                    enroll_owner_contact(tenant, user)
+
                 # 테넌트 원장명 동기화: 비어 있으면 이 사용자로 설정 (강의 담당자 등에서 참조)
                 from apps.core.models.user import user_display_username
                 owner_display = (getattr(user, "name", None) or user_display_username(user) or "").strip()
@@ -709,7 +722,13 @@ class TenantOwnerDetailView(APIView):
                 setattr(user, field, serializer.validated_data[field] or "")
                 changed_fields.append(field)
         if changed_fields:
-            user.save(update_fields=changed_fields)
+            with transaction.atomic():
+                user.save(update_fields=changed_fields)
+                if "phone" in changed_fields:
+                    from apps.core.services.owner_recovery import enroll_owner_contact
+
+                    user.refresh_from_db()
+                    enroll_owner_contact(tenant, user)
             record_audit(
                 request,
                 action="owner.update",
@@ -768,7 +787,10 @@ class TenantOwnerDetailView(APIView):
                     {"detail": "final_active_owner_required"},
                     status=409,
                 )
+            from apps.core.models import OwnerRecovery
             from apps.core.services.tenant_access import deactivate_tenant_membership
+
+            OwnerRecovery.objects.filter(membership=membership).delete()
             deactivate_tenant_membership(
                 user=target_user,
                 tenant=tenant,

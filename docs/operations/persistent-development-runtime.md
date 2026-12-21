@@ -225,8 +225,8 @@ run capability의 SHA-256 digest를 기록한다. 감사 기록 실패도 전체
 
 계정·첫 수강 흐름도 운영과 같은 fail-closed 알림톡 계약을 사용한다. 개발 환경은
 외부 발송이 불가능한 `development-mock-pfid`와 `SOLAPI_MOCK=true`를 함께 고정하고,
-scenario Setup은 owner의 학생/학부모 가입 안내 및 비밀번호 복구 4개 설정에 exact
-APPROVED mock 템플릿을 보장한다. 이미 유효한 개발 템플릿은 보존한다. 이 공용 mock
+시나리오를 준비할 때 공용 발신 학원에 학생·학부모 가입 안내와 비밀번호 복구 4종,
+대표 계정 인증(`password_find_otp`)까지 승인 상태인 모의 템플릿 5종을 확인한다. 이미 유효한 개발 템플릿은 보존한다. 이 공용 mock
 템플릿은 개발 런타임의 기준 데이터이므로 QA tenant cleanup 대상이 아니며 수신번호,
 자격 증명, 운영 provider 식별자를 저장하지 않는다. 전용 개발 messaging worker가
 개발 큐를 소비해 mock provider receipt를 영속화해야 계정 복구 실사용 검증이 통과한다.
@@ -722,6 +722,26 @@ OpenAI source/게시 권한은 [공급자 전환 계약](openai-provider.md)이 
 ```powershell
 ./scripts/v1/run-wrong-note-development-smoke.ps1 -WeeklyGuides -ManifestPath $manifestPath -ReleaseId $releaseId -ProductionDatabase $productionDatabase -LockOwner $lockOwner
 ```
+
+#### 대표 계정 복구 요청 검증
+
+대표 복구 요청 경로가 바뀌면 `verify-api-development`에서 같은 `-WeeklyGuides` 검사를
+실행한다. 앞선 주간·출결 5건은 그대로 대조하고, 별도로 일회용 학원의 합성 대표에게
+개발용 연락처를 등록한다. `auth/owner-recovery/`의 공개 조회와 비인증 요청 1건을
+실제 API에 보내며, 개발 전용 SQS를 거쳐 모의 공급사에서 처리해야 통과한다.
+확인 요청은 다른 복구 항목을 지정해 거절되고, 시도 횟수만 한 번 줄고 대표의
+비밀번호·토큰 버전은 그대로인지 확인한다. 올바른 번호의 일회성 확인과 로그인은
+`apps/core/tests/test_owner_recovery.py`에서 검증한다. 실행 결과에는 인증번호,
+확인 요청 식별자, 수신 번호, 비밀번호가 포함되지 않는다.
+
+`WEEKLY_GUIDE_REAL_USE_PASS`의 `owner_recovery`에는 원학원 발송함과 공용 발신 학원의
+로그 ID 한 쌍, 모의 접수·확인 거절·정리 건수를 기록한다. 준비 시 발급한 소유권,
+대표 계정, 수신자 지문, 업무 키, 발송 원천, 모의 접수 번호, SQS 메시지 ID,
+본문 삭제와 워커 잠금 해제를 대조한다. 외부 발송과 단말 수신은 검사하지 않는다.
+정리 직전에 같은 증거를 다시 대조하고 해당 공용 로그와 진행 캐시만 회수한다.
+학원 삭제 후 원래 PK로 발송함과 로그가 모두 사라졌는지 확인한다. 처리 결과나
+소유권이 불확실하면 정리를 중단하고 같은 실행의 `-WeeklyGuides -CleanupOnly`로
+상태를 다시 확인한다.
 
 #### 개발 실행 47177414977의 발송 전 거절 복구
 
