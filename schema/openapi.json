@@ -58585,6 +58585,19 @@
     "/api/v1/results/wrong-notes/forms/sample/": {
       "get": {
         "operationId": "results_wrong_notes_forms_sample_retrieve",
+        "parameters": [
+          {
+            "description": "영역을 지정하는 빈 한글 양식",
+            "in": "query",
+            "name": "variant",
+            "schema": {
+              "enum": [
+                "blank"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

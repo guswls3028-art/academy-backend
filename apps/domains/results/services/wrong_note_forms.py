@@ -36,14 +36,15 @@ def validate_source(kind, raw, settings):
     if kind == "hwpx":
         from apps.domains.results.services.wrong_note_native_form import validate_hwpx
 
+        boxes = _boxes(settings) if "boxes" in settings else None
         try:
-            return validate_hwpx(raw)
+            return validate_hwpx(raw, boxes)
         except ValueError as exc:
             if str(exc).startswith(("편집 가능한", "지원하지 않는", "외부")):
                 raise
         except Exception:
             pass
-        raise ValueError("한글 양식을 읽을 수 없습니다. 예제 HWPX의 표시를 확인하세요.")
+        raise ValueError("한글 양식을 읽을 수 없습니다. 한 쪽짜리 HWPX로 다시 저장하거나 예제를 사용하세요.")
     if kind == "pdf":
         with open_background(raw):
             return {"boxes": _boxes(settings)}
@@ -204,5 +205,6 @@ def render_form(*, job, tenant, enrollment, items, options, deadline_monotonic):
         from apps.domains.results.services.wrong_note_native_form import fill_hwpx, sample_hwpx
 
         master = raw or sample_hwpx(options.get("accent", "#1D3957"), options.get("writing_space_mm", 32))
-        return fill_hwpx(master, pages, lambda: pdf._remaining_seconds(deadline_monotonic))
+        boxes = _boxes(settings) if "boxes" in settings else None
+        return fill_hwpx(master, pages, lambda: pdf._remaining_seconds(deadline_monotonic), boxes=boxes)
     return _pdf_form(raw, settings, options, pages)

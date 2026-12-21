@@ -10,14 +10,15 @@ from hwpx.opc.security import guard_zip_file
 from lxml import etree
 
 from apps.domains.results.services.wrong_note_hwpx_merge import (
-    CONTENT, HEADER, HP, HS, MEDIA, OPF, _CombinedDocument, _serialize, _xml,
+    CONTENT, HEADER, HP, HS, MEDIA, OPF, _CombinedDocument, _equation_text, _serialize, _xml,
 )
+from apps.domains.results.services.wrong_note_native_boxes import PaperBoxes
 
 SECTION = "Contents/section0.xml"
 FIELDS = {"학생명", "문항번호", "제목", "학원명", "시험명", "차시", "정답", "문제", "해설", "풀이안내", "순번", "총문항"}
 SLOT = re.compile(r"\{\{([^{}]{1,48})\}\}")
 IMAGES = {"문제", "해설"}
-NOTICE = "편집 가능한 한 구역짜리 HWPX에 {{문제}}를 별도 문단으로 한 번 넣어 주세요."
+NOTICE = "편집 가능한 한 구역짜리 HWPX에서 문제 영역을 지정하거나 {{문제}}를 별도 문단에 한 번 넣어 주세요."
 
 
 def sample_hwpx(accent="#1D3957", space=32):
@@ -50,13 +51,30 @@ def sample_hwpx(accent="#1D3957", space=32):
         return doc.to_bytes()
 
 
+def blank_hwpx():
+    """A reusable one-page paper with two editable, unmarked cells."""
+    with HwpxDocument.new() as doc:
+        top = doc.sections[0].paragraphs[0]
+        top.add_run("나의 오답노트", bold=True, size=16, color="#355275")
+        doc.add_paragraph("이름                              날짜")
+        for label in ("문제 다시 풀기", "해설 확인하기"):
+            doc.add_paragraph().add_run(label, color="#355275", bold=True)
+            table = doc.add_table(1, 1, width=42000, height=23200)
+            table.set_cell_shading(0, 0, "#EFF6FC")
+        return doc.to_bytes()
+
+
 def _verify_xml(root):
     prohibited = {"ole", "script", "video", "audio", "flash", "formobject", "fieldbegin",
                   "fieldend", "hyperlink", "connectline", "trackchange", "embeddedobject"}
     for el in root.iter():
+        if _equation_text(el):
+            continue
         if not isinstance(el.tag, str) or etree.QName(el).localname.lower() in prohibited:
             raise ValueError("외부 연결, 필드, 동영상이나 실행 개체가 없는 한글 양식을 선택하세요.")
         for attr, value in el.attrib.items():
+            if attr == "href" and not value:
+                continue
             if attr == HP + "required-namespace" and value.startswith("http://www.hancom.co.kr/hwpml/"):
                 continue
             if (etree.QName(attr).localname.lower() in {"href", "src", "link", "fileurl", "script"}
@@ -72,7 +90,20 @@ def _text_groups(section):
             yield p, nodes, text
 
 
-def _parse(template, out):
+def _marker_fields(src):
+    fields = []
+    for _, _, text in _text_groups(src):
+        for match in SLOT.finditer(text):
+            key = match[1]
+            if key not in FIELDS or (key in IMAGES and text.strip() != match[0]):
+                raise ValueError("지원하지 않는 표시가 있거나 문제·해설과 같은 줄에 글자가 있습니다.")
+            fields.append(key)
+    if fields.count("문제") != 1 or fields.count("해설") > 1:
+        raise ValueError(NOTICE)
+    return fields
+
+
+def _parse(template, out, boxes=None):
     guard_zip_file(template)
     entries = template.infolist()
     if (len(entries) > 128 or len({i.filename.casefold() for i in entries}) != len(entries)
@@ -86,15 +117,7 @@ def _parse(template, out):
         raise ValueError(NOTICE)
     _verify_xml(src)
     _verify_xml(_xml(template, HEADER))
-    fields = []
-    for _, _, text in _text_groups(src):
-        for match in SLOT.finditer(text):
-            key = match[1]
-            if key not in FIELDS or (key in IMAGES and text.strip() != match[0]):
-                raise ValueError("지원하지 않는 표시가 있거나 문제·해설과 같은 줄에 글자가 있습니다.")
-            fields.append(key)
-    if fields.count("문제") != 1 or fields.count("해설") > 1:
-        raise ValueError(NOTICE)
+    fields = list(boxes) if boxes else _marker_fields(src)
     content = _xml(template, CONTENT)
     images = {}
     for item in content.findall(f"{OPF}manifest/{OPF}item"):
@@ -105,13 +128,13 @@ def _parse(template, out):
     for el in src.iter():
         if "binaryItemIDRef" in el.attrib:
             el.set("binaryItemIDRef", images[el.get("binaryItemIDRef")])
-    return src, fields
+    return src, fields, PaperBoxes(src, boxes, out) if boxes else None
 
 
-def validate_hwpx(raw):
+def validate_hwpx(raw, boxes=None):
     with zipfile.ZipFile(io.BytesIO(raw)) as source, zipfile.ZipFile(io.BytesIO(), "w") as dest:
-        _, keys = _parse(source, _CombinedDocument(dest))
-        return {"fields": sorted(set(keys))}
+        _, keys, _ = _parse(source, _CombinedDocument(dest), boxes)
+        return {"boxes": boxes} if boxes else {"fields": sorted(set(keys))}
 
 
 def _inline_visual(doc, node, visual, key, out, fallback):
@@ -161,17 +184,20 @@ def _fill(section, values, visuals, drawing, out):
         segment.getparent().remove(segment)
 
 
-def fill_hwpx(raw, pages, check_time):
+def fill_hwpx(raw, pages, check_time, *, boxes=None):
     data = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(raw)) as source, zipfile.ZipFile(
         data, "w", compression=zipfile.ZIP_DEFLATED,
     ) as dest, HwpxDocument.new() as drawing:
         out = _CombinedDocument(dest)
-        master, fields = _parse(source, out)
+        master, fields, layout = _parse(source, out, boxes)
         for i, (values, visuals) in enumerate(pages):
             check_time()
             section = deepcopy(master)
-            _fill(section, values, visuals, drawing, out)
+            if layout:
+                layout.fill(section, values, visuals, drawing)
+            else:
+                _fill(section, values, visuals, drawing, out)
             out._remap(section, {v[0]: v[0] for v in out.media.values()})
             if i:
                 section.find(HP + "p").set("pageBreak", "1")
