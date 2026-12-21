@@ -185,13 +185,16 @@ class OwnerRecoveryTests(TestCase):
     def test_exact_template_only(self, config, disabled, held):
         template = SimpleNamespace(tenant_id=999, solapi_status="APPROVED", solapi_template_id="qa",
                                    body="인증번호 #{인증번호}")
-        config.return_value = SimpleNamespace(template=template)
+        config.return_value = SimpleNamespace(template=template, enabled=True, message_mode="alimtalk")
         self.ready.side_effect = self._actual_ready
         self.assertTrue(self.client.get(URL).json()["available"])
         config.assert_called_with(999, "password_find_otp")
         for key, value in (("body", "#{다른변수}"), ("tenant_id", 1), ("solapi_status", "REJECTED"),
                            ("solapi_template_id", "")):
             with patch.object(template, key, value):
+                self.assertFalse(self.client.get(URL).json()["available"])
+        for key, value in (("enabled", False), ("message_mode", "sms")):
+            with patch.object(config.return_value, key, value):
                 self.assertFalse(self.client.get(URL).json()["available"])
         held.return_value = True
         self.assertFalse(self.client.get(URL).json()["available"])

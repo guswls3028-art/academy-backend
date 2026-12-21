@@ -85,7 +85,8 @@ def channel_ready(tenant):
     config = get_auto_send_config(sender, "password_find_otp")
     template = config.template if config else None
     return bool(
-        template and template.tenant_id == sender and template.solapi_status == "APPROVED"
+        template and config.enabled and config.message_mode == "alimtalk"
+        and template.tenant_id == sender and template.solapi_status == "APPROVED"
         and (template.solapi_template_id or "").strip()
         and set(re.findall(r"#\{([^}]+)\}", template.body or "")) == {"인증번호"}
     )
