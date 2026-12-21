@@ -2658,4 +2658,10 @@ def validate_anchors_across_pages(
             for page_regions in filtered
         ]
 
+    # Downstream storage uses one unique number per document. Keep proof of
+    # a validated restart so its second dedupe does not discard this section.
+    for index in restart_pages:
+        for region in filtered[index]:
+            region.semantic_flags = tuple(sorted({*region.semantic_flags, "section_restart"}))
+
     return filtered

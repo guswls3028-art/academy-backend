@@ -27,7 +27,9 @@ def page_numbering_restarts(sequences):
     # low diagram labels next to a high question number is not sufficient.
     seen = set()
     for i, row in enumerate(pages[:-1]):
-        if (1 in seen and 2 in seen and min(row) == 1 and max(row) == len(row)
+        # Longer exams use the splitter's section-aware deduplication, which
+        # can reject low diagram labels at the end of the second section.
+        if (1 in seen and 2 in seen and max(seen) < 8 and min(row) == 1 and max(row) == len(row)
                 and len(pages[i + 1]) >= 2
                 and pages[i + 1] == set(range(len(row) + 1, len(row) + 1 + len(pages[i + 1])))):
             return True

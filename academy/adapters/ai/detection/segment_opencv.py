@@ -326,8 +326,7 @@ def segment_questions_scan_layout(
             boxes.append((x_start, y_start, x_end - x_start, y_end - y_start))
 
     boxes = _filter_scan_layout_boxes(boxes, w_img, h_img)
-    mid_x = w_img // 2
-    boxes.sort(key=lambda b: (0 if b[0] < mid_x else 1, b[1]))
+    boxes.sort(key=lambda b: (b[0], b[1]))
     return boxes
 
 
@@ -367,6 +366,20 @@ def _detect_scan_exam_columns(
 
     if divider_x is None:
         divider_x = w_img // 2
+        # A skewed page can place the beginning of a stem over the centre.
+        # Move only a cut through ink, and only into a full-height blank gutter.
+        left = int(.40 * w_img)
+        active = np.any(mask[:, left:int(.60 * w_img)], axis=0)
+        if active[divider_x - left]:
+            edges = np.diff(np.r_[False, ~active, False].astype(np.int8))
+            gaps = [(a, b) for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+                    if b - a >= .015 * w_img and a > 0 and b < len(active)]
+            if gaps:
+                candidates = [left + int(a + b) // 2 for a, b in gaps]
+                seam = min(candidates, key=lambda x: abs(x - divider_x))
+                counts = (np.count_nonzero(mask[:, :seam]), np.count_nonzero(mask[:, seam:]))
+                if min(counts) >= .2 * max(counts):
+                    divider_x = seam
     min_col_w = int(w_img * 0.32)
     if divider_x < min_col_w or (w_img - divider_x) < min_col_w:
         return [(0, w_img)]

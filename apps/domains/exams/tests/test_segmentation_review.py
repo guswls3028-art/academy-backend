@@ -348,6 +348,53 @@ class ExamSegmentationReviewTests(TestCase):
         self.assertEqual(a.image_key, self.p2.problem_image_key)
         self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers, {str(a.pk): "4"})
 
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_mixed_does_not_silently_move_boundary_and_rechecks_reviewed_settings(self, _dispatch):
+        self.exam.grading_mode = Exam.GradingMode.MIXED
+        self.exam.choice_question_count = 2
+        self.exam.save(update_fields=["grading_mode", "choice_question_count", "updated_at"])
+        items = [
+            {"id": self.p1.pk, "number": 1, "answer": "4"},
+            {"id": self.p2.pk, "number": 2, "answer": ""},
+        ]
+        approve = ExamSegmentationApproveView.as_view()
+        expected = {"reviewed_grading_mode": "mixed", "reviewed_choice_count": 2}
+        for supplied in ({}, {"mixed_choice_count": 1},
+                         {**expected, "mixed_choice_count": True},
+                         {**expected, "reviewed_choice_count": 3, "mixed_choice_count": 1},
+                         {**expected, "mixed_choice_count": 2}):
+            denied = approve(self._request("post", "/approve", {"items": items, **supplied}), exam_id=self.exam.id)
+            self.assertEqual(denied.status_code, 400, (supplied, denied.data))
+        self.exam.refresh_from_db()
+        self.assertEqual(self.exam.choice_question_count, 2)
+        self.assertEqual(self.exam.question_proposals.count(), 2)
+        self.assertFalse(ExamQuestion.objects.filter(sheet__exam=self.exam).exists())
+        result = approve(self._request("post", "/approve", {
+            "items": items, **expected, "mixed_choice_count": 1,
+        }), exam_id=self.exam.id)
+        self.assertEqual(result.status_code, 200, result.data)
+        self.exam.refresh_from_db()
+        self.assertEqual((self.exam.choice_question_count, self.exam.sheet.choice_count), (1, 1))
+        self.assertEqual(list(ExamQuestion.objects.filter(sheet__exam=self.exam).order_by("number")
+                              .values_list("question_kind", flat=True)), ["choice", "essay"])
+
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_legacy_whole_image_approval_ignores_unchanged_or_excluded_ratios(self, _dispatch):
+        self.p1.problem_crop_ratio = 1
+        self.p1.save(update_fields=["problem_crop_ratio"])
+        items = [
+            {"id": self.p1.pk, "number": 1, "problem_crop_ratio": 0.99},
+            {"id": self.p2.pk, "number": 2, "problem_crop_ratio": 1, "included": False},
+        ]
+        approve = ExamSegmentationApproveView.as_view()
+        denied = approve(self._request("post", "/approve", {"items": items}), exam_id=self.exam.id)
+        self.assertEqual(denied.status_code, 400, denied.data)
+        self.assertIn("8~98%", str(denied.data["items"]))
+        items[0]["problem_crop_ratio"] = 1
+        saved = approve(self._request("post", "/approve", {"items": items}), exam_id=self.exam.id)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(ExamQuestion.objects.get(sheet__exam=self.exam).image_key, self.p1.problem_image_key)
+
     def test_choice_approval_fails_closed_when_requested_answer_is_missing(self):
         self.exam.grading_mode = Exam.GradingMode.CHOICE
         self.exam.save(update_fields=["grading_mode", "updated_at"])

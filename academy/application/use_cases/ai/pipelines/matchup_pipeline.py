@@ -875,10 +875,14 @@ def _detect_per_page_restart_from_pages(pages: List[Dict]) -> bool:
     """
     from academy.domain.tools.segmentation_review import page_numbering_restarts
 
-    return page_numbering_restarts(
-        page.get("numbers") or [] for page in pages
+    problem_pages = [
+        page for page in pages
         if (page.get("paper_type") or "").strip().lower() not in _NON_PROBLEM_PAGE_TYPES
-    )
+    ]
+    if any("section_restart" in (meta.get("semantic_flags") or [])
+           for page in problem_pages for meta in page.get("bbox_meta") or [] if isinstance(meta, dict)):
+        return True
+    return page_numbering_restarts(page.get("numbers") or [] for page in problem_pages)
 
 
 def _question_page_index(question: Dict[str, Any]) -> Optional[int]:

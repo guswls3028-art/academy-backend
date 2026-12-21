@@ -104,6 +104,46 @@ def test_restarted_packet_keeps_every_crop(split, pages):
     assert len(matchup._boxes_to_questions(result)) == pages * 2
 
 
+def test_late_restart_remains_distinct_after_removing_stray_diagram_numbers():
+    from academy.domain.tools.question_splitter import QuestionRegion, validate_anchors_across_pages
+
+    sections = [[i, i + 1] for i in range(1, 41, 2)] + [[1, 2], [3, 4], [5, 6], [7, 8], [1, 2, 3, 9]]
+    regions = [[QuestionRegion(n, (0, i * 150, 300, i * 150 + 120), p)
+                for i, n in enumerate(numbers)] for p, numbers in enumerate(sections)]
+    kept = validate_anchors_across_pages(regions)
+    assert [r.number for r in kept[-1]] == [9]
+    pages = [{"page_index": i, "image_path": "local", "numbers": [r.number for r in group],
+              "bbox_meta": [{"semantic_flags": list(r.semantic_flags)} for r in group],
+              "boxes": [(0, j * 150, 300, 120) for j in range(len(group))]} for i, group in enumerate(kept)]
+    items = matchup._boxes_to_questions(pages)
+    assert [q["number"] for q in items] == list(range(1, 50))
+    assert [q["local_number"] for q in items[-9:]] == list(range(1, 10))
+
+
+@pytest.mark.parametrize("angle", [-4, 0, 4])
+def test_skewed_flat_scan_preserves_stems_and_reading_order(split, angle):
+    # An off-centre first row of text crosses the midpoint at +4 degrees.
+    scan = np.full((1684, 1190, 3), 255, dtype=np.uint8)
+    matrix = cv2.getRotationMatrix2D((595, 842), angle, 1)
+    corners = []
+    for x in (66, 611):
+        for y in (152, 788):
+            cv2.putText(scan, "3. Find the answer", (x, y), cv2.FONT_HERSHEY_SIMPLEX, .65, (0, 0, 0), 2)
+            cv2.putText(scan, "x + 3 = 7", (x, y + 40), cv2.FONT_HERSHEY_SIMPLEX, .65, (0, 0, 0), 2)
+            cv2.rectangle(scan, (x + 10, y + 74), (x + 456, y + 202), (0, 0, 0), 2)
+            cv2.line(scan, (x + 20, y + 84), (x + 446, y + 192), (0, 0, 0), 2)
+            cv2.putText(scan, "A. 1   B. 2   C. 3   D. 4", (x, y + 270), cv2.FONT_HERSHEY_SIMPLEX, .65, (0, 0, 0), 2)
+            corners.append(np.array([[x, y - 13, 1], [x + 456, y + 202, 1], [x, y + 270, 1]]) @ matrix.T)
+    scan = cv2.warpAffine(scan, matrix, (1190, 1684), borderValue=(255, 255, 255))
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=cv2.imencode(".png", scan)[1].tobytes())
+    result = split(doc)[0]
+    assert len(result["boxes"]) == 4
+    for (x, y, w, h), points in zip(result["boxes"], corners):
+        assert all(x * .72 <= a <= (x + w) * .72 and y * .72 <= b <= (y + h) * .72 for a, b in points)
+
+
 def test_short_sections_do_not_disappear_or_reuse_ids():
     from academy.domain.tools.question_splitter import QuestionRegion, validate_anchors_across_pages
 
