@@ -61,8 +61,10 @@ def synthetic_paper(count):
         for slot, n in enumerate(range(first, min(first + 5, count + 1))):
             column, row = (0, slot) if slot < 3 else (1, slot - 3)
             x, y = 48 + column * 255, 110 + row * 220
+            # The short form exercises two alternate labels in the deployed worker.
+            label = {1: "[1]", 4: "Q4."}.get(n, f"{n}.") if count == 5 else f"{n}."
             if n in (1, 4):
-                lines.append((x, y, f"{n}. ({n} + 1) 의 값은?", 9))
+                lines.append((x, y, f"{label} ({n} + 1) 의 값은?", 9))
             elif n in (2, 5):
                 lines.extend([(x, y, f"{n}. Let x be {n}.", 9), (x, y + 11, "What is x + 1?", 9)])
             else:
@@ -187,6 +189,15 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
         require(api(http, "GET", review_path)["status"] == "review_required",
                 "Unacknowledged warning did not preserve pending proposals")
         approval["acknowledge_segmentation_warnings"] = True
+    else:
+        require(review["grading_mode"] == "choice" and review["choice_question_count"] == count,
+                "Review does not reflect the ordinary exam's choice boundary")
+        approval.update(reviewed_grading_mode="choice", reviewed_choice_count=count)
+        invalid = [{**row, "number": count + 1 if row["number"] == count else row["number"]}
+                   for row in approval["items"]]
+        api(http, "POST", review_path + "approve/", 400, json={**approval, "items": invalid})
+        require(api(http, "GET", review_path)["status"] == "review_required",
+                "A missing OMR slot consumed the pending review")
     approved = api(http, "POST", review_path + "approve/", json=approval)
     require(approved["status"] == "ready" and api(http, "GET", review_path)["status"] == "ready",
             "Approved review did not persist")
@@ -197,6 +208,41 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
     keys = api(http, "GET", "exams/answer-keys/", params={"exam": exam.pk})
     require([row["answers"] for row in keys["results"]] == [answers], "Staff answer key readback differs")
     return uploaded["job_id"]
+
+
+def verify_mixed_review(http, source_exam):
+    """Exercise the review API using only this disposable tenant's own synthetic crops."""
+    source = list(ExamQuestion.objects.filter(sheet__exam=source_exam).order_by("number")[:2])
+    require(len(source) == 2, "Expected two synthetic questions")
+    exam = Exam.objects.create(
+        tenant=source_exam.tenant, title="합성 혼합형 검수", exam_type="regular",
+        grading_mode="mixed", choice_question_count=2, max_score=100,
+        segmentation_status="review_required",
+    )
+    for n, question in enumerate(source, start=1):
+        exam.question_proposals.create(
+            number=n, position=n, detected_number=n, problem_image_key=question.image_key,
+            problem_crop_ratio=1, region_meta={"answer_source_requested": True},
+        )
+    root = f"exams/{exam.pk}/segmentation-review/"
+    review = api(http, "GET", root)
+    require(review["grading_mode"] == "mixed" and review["choice_question_count"] == 2,
+            "Mixed review lost its grading settings")
+    items = [{"id": row["id"], "number": 3 - row["number"], "answer": "4" if row["number"] == 2 else "",
+              "problem_crop_ratio": 1} for row in review["items"]]
+    payload = {"items": items, "reviewed_grading_mode": "mixed", "reviewed_choice_count": 2}
+    api(http, "POST", root + "approve/", 400, json=payload)
+    api(http, "POST", root + "approve/", 400, json={**payload, "mixed_choice_count": 1, "reviewed_choice_count": 3})
+    require(api(http, "GET", root)["status"] == "review_required" and exam.question_proposals.count() == 2,
+            "A rejected mixed approval consumed the review")
+    api(http, "POST", root + "approve/", json={**payload, "mixed_choice_count": 1})
+    exam.refresh_from_db()
+    saved = list(ExamQuestion.objects.filter(sheet__exam=exam).order_by("number"))
+    require(api(http, "GET", root)["status"] == "ready" and exam.choice_question_count == exam.sheet.choice_count == 1
+            and [(q.number, q.question_kind, q.image_key) for q in saved] == [
+                (1, "choice", source[1].image_key), (2, "essay", source[0].image_key)]
+            and AnswerKey.objects.get(exam=exam).answers == {str(saved[0].pk): "4"},
+            "Mixed grading labels, image order or answer key changed after reload")
 
 
 def verify_roster_and_homework(http, tenant, lesson, enrollment):
@@ -785,6 +831,7 @@ def run(tenant, password):
         verify_offline_answers(http, exam, enrollments[0], on_first_save=verify_first_print)
         custom.update(verify_jsw_reports(http, tenant, password, exam, homework, *enrollments))
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
+        verify_mixed_review(http, exam)
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)

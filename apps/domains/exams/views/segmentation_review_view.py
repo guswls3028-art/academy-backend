@@ -45,6 +45,27 @@ def _needs_warning_review(proposals):
     )
 
 
+def _retire_replaced_crops(tenant_id, exam_id, keys):
+    """Only retire unreferenced, legacy proposal crops after the outer commit."""
+    prefix = f"tenants/{tenant_id}/exams/questions/{exam_id}/"
+    for key in keys:
+        # Hash-scoped assets may be reused by an in-flight idempotent retry.
+        # Copied exams can reference a crop owned by an earlier source exam.
+        if not key.startswith(prefix):
+            continue
+        name = key[len(prefix):]
+        if not (name.startswith("q") and name.endswith(".png") and name[1:-4].isdigit()):
+            continue
+        try:
+            if ExamQuestion.objects.filter(sheet__exam__tenant_id=tenant_id, image_key=key).exists():
+                continue
+            if ExamQuestionProposal.objects.filter(exam__tenant_id=tenant_id, problem_image_key=key).exists():
+                continue
+            delete_object_r2_storage(key=key)
+        except Exception:
+            logger.warning("segmentation old crop cleanup failed", exc_info=True)
+
+
 class ExamSegmentationReviewView(APIView):
     permission_classes = [TenantResolvedAndStaff]
 
@@ -90,6 +111,8 @@ class ExamSegmentationReviewView(APIView):
             {
                 "exam_id": int(exam.id),
                 "status": exam.segmentation_status,
+                "grading_mode": exam.grading_mode,
+                "choice_question_count": exam.choice_question_count,
                 "source_filename": exam.source_filename,
                 **{
                     field: sorted({n for meta in proposal_meta for n in meta.get(field, [])})
@@ -207,12 +230,6 @@ class ExamSegmentationApproveView(APIView):
                 raise ValidationError({"items": "자동 인식 해설 사용 여부를 다시 확인해 주세요."})
             if proposal_id <= 0 or number <= 0 or number > 999:
                 raise ValidationError({"items": "문항 번호는 1~999만 가능합니다."})
-            if crop_ratio is not None and not (
-                _MIN_PROBLEM_CROP_RATIO <= crop_ratio <= _MAX_PROBLEM_CROP_RATIO
-            ):
-                raise ValidationError(
-                    {"items": "문제 영역은 원본 높이의 8~98% 사이여야 합니다."}
-                )
             if explanation_variant not in {"reconstructed", "source_attachment"}:
                 raise ValidationError(
                     {"items": "해설 원본 선택을 다시 확인해 주세요."}
@@ -270,6 +287,10 @@ class ExamSegmentationApproveView(APIView):
                     continue
                 if abs(requested_ratio - float(proposal.problem_crop_ratio)) < 0.0001:
                     continue
+                if not _MIN_PROBLEM_CROP_RATIO <= requested_ratio <= _MAX_PROBLEM_CROP_RATIO:
+                    raise ValidationError(
+                        {"items": "문제 영역은 원본 높이의 8~98% 사이여야 합니다."}
+                    )
                 if (
                     proposal.engine not in {"hwp_endnote", "hwpx_endnote"}
                     or not proposal.explanation_image_key.startswith(expected_prefix)
@@ -353,16 +374,40 @@ class ExamSegmentationApproveView(APIView):
                     raise ValidationError({"items": "문항 번호가 중복되었습니다."})
 
                 total = len(selected)
+                if "reviewed_grading_mode" in request.data and (
+                    request.data.get("reviewed_grading_mode") != exam.grading_mode
+                    or request.data.get("reviewed_choice_count") != exam.choice_question_count
+                ):
+                    raise ValidationError({"items": "채점 설정이 바뀌었습니다. 검수 후보를 다시 불러와 주세요."})
+                if "mixed_choice_count" in request.data and (
+                    exam.grading_mode != Exam.GradingMode.MIXED
+                    or "reviewed_grading_mode" not in request.data
+                ):
+                    raise ValidationError({"items": "혼합형 시험의 선택형 문항 수를 다시 확인해 주세요."})
+                if exam.grading_mode == Exam.GradingMode.MIXED and total < 2:
+                    raise ValidationError({
+                        "items": "혼합형 시험은 선택형과 답변형을 각각 한 문항 이상 수록해 주세요."
+                    })
+                if exam.grading_mode in (Exam.GradingMode.CHOICE, Exam.GradingMode.MIXED):
+                    # OMR has exactly one slot per consecutive confirmed number.
+                    # Keep the printed number on the proposal, never fill phantom slots.
+                    if set(numbers) != set(range(1, total + 1)):
+                        raise ValidationError({
+                            "items": f"OMR 채점을 위해 수록 번호를 1번부터 {total}번까지 맞춰 주세요."
+                        })
+                    selected.sort(key=lambda entry: entry[1])
                 if exam.grading_mode == Exam.GradingMode.CHOICE:
                     choice_count = total
                 elif exam.grading_mode == Exam.GradingMode.WRITTEN:
                     choice_count = 0
                 else:
-                    choice_count = (
-                        min(max(int(exam.choice_question_count or 1), 1), total - 1)
-                        if total > 1
-                        else 0
-                    )
+                    # Never silently turn a choice question into an essay when
+                    # an essay was missed or excluded during review.
+                    choice_count = request.data.get("mixed_choice_count", exam.choice_question_count)
+                    if type(choice_count) is not int or not 1 <= choice_count < total:
+                        raise ValidationError({
+                            "items": f"혼합형은 선택형 문항 수를 1~{total - 1}개로 지정하거나 빠진 문항을 보완해 주세요."
+                        })
 
                 answer_source_requested = any(
                     bool((proposal.region_meta or {}).get("answer_source_requested"))
@@ -503,15 +548,10 @@ class ExamSegmentationApproveView(APIView):
                     )
             raise
 
-        for key in old_problem_keys:
-            try:
-                delete_object_r2_storage(key=key)
-            except Exception:
-                logger.warning(
-                    "segmentation old crop cleanup failed",
-                    extra={"key": key},
-                    exc_info=True,
-                )
+        if old_problem_keys:
+            transaction.on_commit(lambda: _retire_replaced_crops(
+                int(request.tenant.id), int(exam_id), old_problem_keys,
+            ))
 
         try:
             from apps.domains.ai.contracts import dispatch_job

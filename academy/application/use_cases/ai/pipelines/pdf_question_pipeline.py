@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
+from academy.application.use_cases.ai.pipelines.exam_image_storage import upload_exam_png
 from academy.adapters.ai.detection.segment_dispatcher import (
     register_pdf_seg_tmp_dirs,
     segment_questions_multipage,
@@ -65,12 +67,15 @@ _CIRCLED_ANSWER_TRANSLATION = str.maketrans(
 )
 
 _CHOICE_KEY_HEADING = re.compile(
-    r"^[ \t]*(?:빠른[ \t]*정답|정답(?:표|[ \t]*및[ \t]*해설)?)"
+    r"^[ \t]*(?:빠른[ \t]*정답표?|정답(?:표|[ \t]*및[ \t]*해설)?)"
     r"(?:[ \t]*\([^\n()]{1,30}\))?[ \t]*$", re.MULTILINE
 )
 _LABELLED_CHOICE = re.compile(
     r"^[ \t]*(\d{1,3})[.)][ \t]*\[(?:정답|답)\][ \t]*([①-⑨1-9])[ \t]*$",
     re.MULTILINE,
+)
+_PLAIN_QUESTION = re.compile(
+    r"^[ \t]*(\d{1,3})[.)][ \t]*(?!\[(?:정답|답)\])\S", re.MULTILINE,
 )
 _CHOICE_TABLE = re.compile(
     r"(?:^|\n)번호([0-9 \t\r\n]+)\n정답([①-⑨ \t\r\n]+)"
@@ -131,7 +136,7 @@ def run_pdf_question_pipeline(
     text_blocks_by_page: Dict[int, List[Dict]] = {}
     full_text_by_page: Dict[int, str] = {}
     solution_tail_start: Optional[int] = None
-    surplus_key_numbers: list[int] = []
+    mixed_key_pages: set[int] = set()
     excluded_pages: set[int] = set()
     embedded_answers: List[Dict] = []
 
@@ -170,16 +175,13 @@ def run_pdf_question_pipeline(
                 hybrid_page_texts,
                 source_role=source_role,
             )
-            recognized_numbers = {
-                int(entry["question_number"])
-                for entry in entries
-            }
+            # A second occurrence on another page can be a different section.
+            # Only collapse the two readings of the *same* source page.
+            native_entries = {(entry["page_index"], entry["question_number"]) for entry in entries}
             for entry in ocr_entries:
-                number = int(entry["question_number"])
-                if number in recognized_numbers:
+                if (entry["page_index"], entry["question_number"]) in native_entries:
                     continue
                 entries.append(entry)
-                recognized_numbers.add(number)
                 ocr_augmented = True
             entries.sort(
                 key=lambda entry: (
@@ -212,20 +214,15 @@ def run_pdf_question_pipeline(
 
     # 보조 자료는 번호와 원본 페이지만 사용한다. 문제지는 빈 결과도 다시 만들지 않는다.
     if is_pdf:
-        solution_tail_start = _find_solution_tail_start(
-            full_text_by_page,
-            pages,
-        )
-        if source_role == "problem":
-            labelled_start, embedded_answers = _find_embedded_choice_key(
-                full_text_by_page, pages, surplus=surplus_key_numbers,
-            )
-            if labelled_start is not None:
-                solution_tail_start = labelled_start
         excluded_pages = _find_academy_review_cover_pages(
             full_text_by_page,
             pages,
         )
+        key_pages, embedded_answers = _find_embedded_choice_key(full_text_by_page, pages)
+        excluded_pages.update(key_pages)
+        mixed_key_pages = {a["page_index"] for a in embedded_answers} - key_pages
+        if not embedded_answers:
+            solution_tail_start = _find_solution_tail_start(full_text_by_page, pages)
         if solution_tail_start is not None:
             excluded_pages.update(
                 {
@@ -235,8 +232,13 @@ def run_pdf_question_pipeline(
                 }
             )
 
+    problem_pages = [
+        _without_key_rows(p, full_text_by_page[p["page_index"]])
+        if p["page_index"] in mixed_key_pages else p
+        for p in pages
+    ]
     questions = _build_question_list(
-        pages,
+        problem_pages,
         text_blocks_by_page,
         excluded_page_indexes=excluded_pages,
     )
@@ -275,11 +277,17 @@ def run_pdf_question_pipeline(
         tenant_id=tenant_id,
     )
 
+    question_numbers = {_printed_number(q) for q in questions}
     explanations = []
     if embedded_answers:
-        explanations = _extract_labelled_choice_explanations(
-            text_blocks_by_page, embedded_answers,
+        checked, surplus_key_numbers, ambiguous_key_numbers = _screen_embedded_choices(
+            questions, embedded_answers, full_text_by_page, mixed_key_pages,
         )
+        trusted = {(a["page_index"], a["question_number"]) for a in checked}
+        explanations = [
+            item for item in _extract_labelled_choice_explanations(text_blocks_by_page, embedded_answers)
+            if item["text"] and (item["page_index"], item["question_number"]) in trusted
+        ]
     elif is_pdf:
         explanations = _extract_explanations(
             full_text_by_page, solution_tail_start=solution_tail_start,
@@ -338,7 +346,6 @@ def run_pdf_question_pipeline(
 
     # 실제 분리된 문항과 번호가 일치하는 해설만 결과에 포함한다. 번호가
     # 있어도 해당 문항이 없으면 callback의 FK/조회 경계로 넘기지 않는다.
-    question_numbers = {q["number"] for q in questions}
     matched_explanations = [
         explanation
         for explanation in explanations
@@ -367,9 +374,7 @@ def run_pdf_question_pipeline(
                 "page_index": q["page_index"],
                 "text": q.get("text"),
                 **({"quality_flags": q["quality_flags"]} if q.get("quality_flags") else {}),
-                "original_number": (q.get("meta") or {}).get(
-                    "original_number", q["number"]
-                ),
+                "original_number": _printed_number(q),
             }
             for q in questions
         ],
@@ -381,8 +386,6 @@ def run_pdf_question_pipeline(
         "exam_id": payload.get("exam_id"),
         "segmentation_method": segmentation_method,
     }
-    if surplus_key_numbers:
-        result["unmatched_answer_numbers"] = sorted(set(surplus_key_numbers) - question_numbers)
     if unmatched_count:
         result["unmatched_teacher_explanation_numbers"] = sorted({
             int(item["question_number"]) for item in explanations
@@ -390,9 +393,9 @@ def run_pdf_question_pipeline(
         })
     if embedded_answers:
         result["answer_source_mode"] = "embedded_numbered_key"
-        result["answers"] = _check_choice_summary(embedded_answers, full_text_by_page[solution_tail_start])
-        if len(result["answers"]) != len(embedded_answers):
-            result["source_issues"] = ["answer_coverage_incomplete"]
+        result["answers"] = checked
+        result["unmatched_answer_numbers"] = sorted(surplus_key_numbers)
+        result["ambiguous_question_numbers"] = sorted(ambiguous_key_numbers)
 
     logger.info(
         "PDF_QUESTION_PIPELINE_DONE | job_id=%s | questions=%d | explanations=%d (unmatched=%d)",
@@ -461,63 +464,139 @@ def _find_solution_tail_start(
     return None
 
 
-def _check_choice_summary(entries: List[Dict], page_text: str) -> List[Dict]:
-    """Leave conflicting printed answers for the teacher to resolve in review."""
-    summary: dict[int, set[str]] = {}
+def _choice_table_rows(page_text: str):
     for numbers, choices in _CHOICE_TABLE.findall(page_text):
         labels = numbers.split()
         values = re.findall(r"[①-⑨]", choices)
         if len(labels) != len(values) or any(len(label) > 3 for label in labels):
             continue
         for label, choice in zip(labels, values):
-            summary.setdefault(int(label), set()).add(choice.translate(_CIRCLED_ANSWER_TRANSLATION))
+            yield int(label), choice.translate(_CIRCLED_ANSWER_TRANSLATION)
+
+
+def _check_choice_summary(entries: List[Dict], page_text: str) -> List[Dict]:
+    """Leave conflicting printed answers for the teacher to resolve in review."""
+    summary: dict[int, set[str]] = {}
+    for number, answer in _choice_table_rows(page_text):
+        summary.setdefault(number, set()).add(answer)
     return [
         entry for entry in entries
         if entry["question_number"] not in summary or summary[entry["question_number"]] == {entry["answer"]}
     ]
 
 
-def _find_embedded_choice_key(
-    texts: Dict[int, str], pages: List[Dict], *, surplus: Optional[list[int]] = None,
-) -> Tuple[Optional[int], List[Dict]]:
-    """Trust only exact matches. Report a strict superset separately for review."""
-    for start, text in sorted(texts.items()):
-        if not _CHOICE_KEY_HEADING.search(text) or not _LABELLED_CHOICE.search(text):
-            continue
-        body = [
-            n for page in pages if page["page_index"] < start
-            for n in page.get("numbers", [])
+def _printed_number(question: Dict) -> int:
+    return int((question.get("meta") or {}).get("original_number") or question["number"])
+
+
+def _screen_embedded_choices(questions, entries, texts, mixed_pages):
+    """Compare each key only with the body immediately before it."""
+    bodies = defaultdict(set)
+    keys = defaultdict(list)
+    for question in questions:
+        bodies[question["page_index"]].add(_printed_number(question))
+    for entry in entries:
+        keys[entry["page_index"]].append(entry)
+
+    sections = []
+    for page in sorted(bodies.keys() | keys.keys()):
+        if not sections or (page in bodies and sections[-1][1]):
+            sections.append((set(), []))
+        body, key = sections[-1]
+        body.update(bodies.get(page, ()))
+        key.extend(keys.get(page, ()))
+
+    ambiguous = {a["question_number"] for a in entries if a["page_index"] in mixed_pages}
+    extras = set()
+    checked = []
+    for body, key in sections:
+        # A summary table followed by numbered explanations is one source.
+        # Compare the values even if the two formats fall on different pages.
+        key_pages = sorted({a["page_index"] for a in key})
+        labelled_pages = {p for p in key_pages if _LABELLED_CHOICE.search(texts[p])}
+        labelled = {a["question_number"] for a in key if a["page_index"] in labelled_pages}
+        candidates = [
+            a for a in key
+            if a["page_index"] in labelled_pages or a["question_number"] not in labelled
         ]
-        entries = []
-        for idx, page_text in sorted(texts.items()):
-            if idx < start:
-                continue
-            for match in _LABELLED_CHOICE.finditer(page_text):
-                entries.append({
-                    "question_number": int(match[1]),
-                    "answer": match[2].translate(_CIRCLED_ANSWER_TRANSLATION),
-                    "page_index": idx,
-                    "source": "source_file",
-                })
-        numbers = [entry["question_number"] for entry in entries]
-        if not body or len(body) != len(set(body)) or len(numbers) != len(set(numbers)):
+        counts = Counter(a["question_number"] for a in candidates)
+        ambiguous.update(n for n, count in counts.items() if count > 1)
+        numbers = set(counts)
+        extras.update(numbers - body)
+        if body < numbers:
+            # A strict superset may be a different edition. Keep the existing
+            # manual review policy instead of pre-filling the smaller paper.
             continue
-        if not set(body).issubset(numbers):
+        eligible = body - ambiguous
+        trusted = [a for a in candidates if a["question_number"] in eligible]
+        summary = "\n".join(texts[p] for p in key_pages)
+        valid = _check_choice_summary(trusted, summary)
+        ambiguous.update({a["question_number"] for a in trusted} - {a["question_number"] for a in valid})
+        checked.extend(valid)
+    return checked, extras, ambiguous
+
+
+def _find_embedded_choice_key(
+    texts: Dict[int, str], pages: List[Dict],
+) -> Tuple[set[int], List[Dict]]:
+    """Identify key pages independently of whether their answers can be paired."""
+    first_problem = min(
+        (p["page_index"] for p in pages if p.get("boxes") or p.get("numbers")),
+        default=None,
+    )
+    key_pages: set[int] = set()
+    entries = []
+    reading_key = False
+    for idx, text in sorted(texts.items()):
+        if first_problem is None or idx <= first_problem:
             continue
-        # A later paper in the same file must keep its own questions.
-        if any(
-            re.search(r"(?m)^[ \t]*\d{1,3}[.)][ \t]+(?!\[(?:정답|답)\])\S", page_text)
-            for idx, page_text in texts.items() if idx >= start
-        ):
+        if not reading_key and not _CHOICE_KEY_HEADING.search(text):
             continue
-        if len(numbers) > len(body):
-            if surplus is None:
-                continue
-            surplus.extend(sorted(set(numbers) - set(body)))
-            # Exclude the key page but never trust a partial key as a source of answers.
-            return start, []
-        return start, entries
-    return None, []
+        labels = [
+            (int(m[1]), m[2].translate(_CIRCLED_ANSWER_TRANSLATION))
+            for m in _LABELLED_CHOICE.finditer(text)
+        ]
+        if not labels and not _PLAIN_QUESTION.search(text):
+            labels = list(_choice_table_rows(text))
+        # Page-local exclusion keeps a subsequent paper, even with a repeated
+        # numbering sequence. A mixed page is not safe to discard wholesale.
+        if not labels:
+            reading_key = False
+            continue
+        reading_key = not _PLAIN_QUESTION.search(text)
+        if reading_key:
+            key_pages.add(idx)
+        for number, answer in labels:
+            entries.append({
+                "question_number": number,
+                "answer": answer,
+                "page_index": idx,
+                "source": "source_file",
+            })
+    return key_pages, entries
+
+
+def _without_key_rows(page: Dict, text: str) -> Dict:
+    """Retain real questions on a mixed page; never delete a box by position alone."""
+    answers = [(m.start(), int(m[1]), False) for m in _LABELLED_CHOICE.finditer(text)]
+    questions = [(m.start(), int(m[1]), True) for m in _PLAIN_QUESTION.finditer(text)]
+    anchors = sorted(answers + questions)
+    numbers = page.get("numbers") or []
+    if not numbers or len(numbers) != len(page["boxes"]):
+        return page
+    if numbers == [n for _, n, _ in anchors]:
+        keep = [i for i, (_, _, is_question) in enumerate(anchors) if is_question]
+    else:
+        only_answers = {n for _, n, _ in answers} - {n for _, n, _ in questions}
+        keep = [i for i, n in enumerate(numbers) if n not in only_answers]
+    return {
+        **page,
+        **{
+            name: [page[name][i] for i in keep]
+            for name in ("boxes", "numbers", "quality_flags", "bbox_meta", "related_crops")
+            if len(page.get(name) or []) == len(numbers)
+        },
+    }
 
 
 def _extract_labelled_choice_explanations(
@@ -540,8 +619,11 @@ def _extract_labelled_choice_explanations(
         if not matches:
             continue
         # The preceding solution may continue across a physical page break.
-        if entries:
-            prefix = text[:matches[0].start()]
+        if entries and entries[-1]["page_index"] == idx - 1 and not _CHOICE_KEY_HEADING.search(text):
+            # A repeated standalone page title is not part of the previous answer.
+            prefix = re.sub(
+                r"\A\s*선생님[ \t]+풀이[ \t]*(?=\r?\n|\Z)", "", text[:matches[0].start()],
+            )
             if prefix.strip():
                 entries[-1]["text"] = (entries[-1]["text"] + "\n" + prefix.strip())[:2000]
                 entries[-1]["continues_on_next_page"] = True
@@ -690,14 +772,13 @@ def _extract_numbered_support_entries(
 ) -> List[Dict]:
     """Extract numbered source facts without generating or rewriting content."""
     entries: List[Dict] = []
-    seen: set[int] = set()
     for page_idx in sorted(full_text_by_page):
         page_text = _normalize_support_entry_markers(
             str(full_text_by_page.get(page_idx) or "")
         )
         for match in _SUPPORT_ENTRY_RE.finditer(page_text):
             number = int(match.group(1))
-            if number <= 0 or number in seen:
+            if number <= 0:
                 continue
             source_text = " ".join(match.group(2).split()).strip()
             if not source_text:
@@ -724,7 +805,6 @@ def _extract_numbered_support_entries(
                     "source_render_mode": "source_page_preserved",
                     "source_attachment_requires_review": True,
                 }
-            seen.add(number)
             entries.append(entry)
     return entries
 
@@ -744,7 +824,7 @@ def _normalize_support_entry_markers(page_text: str) -> str:
 
 
 def _extract_answer_value(source_text: str) -> str | None:
-    text = re.sub(r"^\s*(?:정답|답)\s*[:：]?\s*", "", source_text).strip()
+    text = re.sub(r"^\s*(?:\[(?:정답|답)\]|정답|답)\s*[:：]?\s*", "", source_text).strip()
     if not text or re.match(r"^(?:해설\s*참조|풀이\s*참조)", text):
         return None
     # A dedicated answer source can contain symbolic short answers such as
@@ -786,7 +866,6 @@ def _attach_preserved_support_pages(
         return
     try:
         import cv2
-        import io
 
         from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
     except Exception:
@@ -807,17 +886,12 @@ def _attach_preserved_support_pages(
         encoded, buffer = cv2.imencode(".png", image)
         if not encoded:
             continue
-        key = (
-            f"tenants/{tenant_id}/exams/{source_role}-sources/{exam_id}/"
-            f"{job_id}-page-{page_idx + 1:03d}.png"
-        )
         try:
-            upload_fileobj_to_r2_storage(
-                fileobj=io.BytesIO(buffer.tobytes()),
-                key=key,
-                content_type="image/png",
+            keys[page_idx] = upload_exam_png(
+                upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+                category=f"{source_role}-sources", filename=f"page-{page_idx + 1:03d}.png",
+                png=buffer.tobytes(),
             )
-            keys[page_idx] = key
         except Exception:
             logger.warning(
                 "SUPPORT_PAGE_UPLOAD_FAILED | job_id=%s | role=%s | page=%s",
@@ -914,13 +988,16 @@ def _build_question_list(
                 )
 
             number = int(detected_number or global_number)
+            warnings = list(flags[box_index]) if box_index < len(flags) else []
+            if not detected_number:
+                warnings.append("number_unverified")
             questions.append({
                 "number": number,
                 "bbox": bbox,
                 "page_index": page_idx,
                 "text": matched_text,
                 "meta": {"original_number": number},
-                **({"quality_flags": flags[box_index]} if box_index < len(flags) and flags[box_index] else {}),
+                **({"quality_flags": warnings} if warnings else {}),
             })
 
     _resolve_number_conflicts(questions, source="SEGMENTATION_RESULT")
@@ -1070,7 +1147,6 @@ def _crop_and_upload_question_images(
         )
         return {}
 
-    import io
     import cv2
     import numpy as np
 
@@ -1086,6 +1162,17 @@ def _crop_and_upload_question_images(
     if not page_images:
         logger.warning("CROP_NO_PAGE_IMAGES | job_id=%s", job_id)
         return {}
+
+    from academy.adapters.ai.detection.question_fragments import compose_crop
+
+    images_by_path = {
+        p["image_path"]: page_images[p["page_index"]]
+        for p in pages if p["page_index"] in page_images
+    }
+    related = {
+        (p["page_index"], tuple(box)): parts for p in pages
+        for box, parts in zip(p.get("boxes", []), p.get("related_crops", [])) if parts
+    }
 
     result_keys: Dict[int, str] = {}
 
@@ -1121,24 +1208,24 @@ def _crop_and_upload_question_images(
             continue
 
         # 크롭 + PNG 인코딩
-        crop = img[y:y2, x:x2]
+        crop = compose_crop(
+            img[y:y2, x:x2], related.get((page_idx, tuple(bbox))), images_by_path.get,
+        )
+        if crop is None:
+            continue
         success, buf = cv2.imencode(".png", crop)
         if not success:
             continue
 
-        r2_key = f"tenants/{tenant_id}/exams/questions/{exam_id}/q{q_num:03d}.png"
-
         try:
-            upload_fileobj_to_r2_storage(
-                fileobj=io.BytesIO(buf.tobytes()),
-                key=r2_key,
-                content_type="image/png",
+            result_keys[q_num] = upload_exam_png(
+                upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+                category="questions", filename=f"q{q_num:03d}.png", png=buf.tobytes(),
             )
-            result_keys[q_num] = r2_key
         except Exception as e:
             logger.warning(
-                "CROP_UPLOAD_FAILED | job_id=%s | q=%d | key=%s | error=%s",
-                job_id, q_num, r2_key, e,
+                "CROP_UPLOAD_FAILED | job_id=%s | q=%d | error=%s",
+                job_id, q_num, e,
             )
 
     logger.info(
@@ -1160,7 +1247,6 @@ def _crop_and_upload_explanation_images(
     if not tenant_id or not exam_id or not explanations:
         return {}
 
-    import io
     import cv2
 
     try:
@@ -1201,14 +1287,11 @@ def _crop_and_upload_explanation_images(
         success, buffer = cv2.imencode(".png", image[y:bottom, x:right])
         if not success:
             continue
-        key = f"tenants/{tenant_id}/exams/explanations/{exam_id}/q{int(number):03d}.png"
         try:
-            upload_fileobj_to_r2_storage(
-                fileobj=io.BytesIO(buffer.tobytes()),
-                key=key,
-                content_type="image/png",
+            result[int(number)] = upload_exam_png(
+                upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+                category="explanations", filename=f"q{int(number):03d}.png", png=buffer.tobytes(),
             )
-            result[int(number)] = key
         except Exception:
             logger.warning(
                 "EXPLANATION_CROP_UPLOAD_FAILED | job_id=%s | q=%s",

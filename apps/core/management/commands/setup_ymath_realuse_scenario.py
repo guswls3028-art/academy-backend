@@ -458,6 +458,8 @@ class Command(BaseCommand):
                             "activity_audits": deleted["activity_audits"],
                             "outstanding_tokens": deleted["outstanding_tokens"],
                             "clinic_mock_receipts": deleted["clinic_mock_receipts"],
+                            **({"feedback_notifications": deleted["feedback_notifications"]}
+                               if "feedback_notifications" in deleted else {}),
                             **({"weekly_mock_receipts": deleted["weekly_mock_receipts"]} if deleted.get("weekly_mock_receipts") else {}),
                         },
                         "remaining": remaining,
@@ -505,6 +507,8 @@ class Command(BaseCommand):
                 reset_counts = self._tenant_counts(existing)
                 evidence = self._delete_scenario_tenant(existing)
                 reset_counts["clinic_mock_receipts"] = evidence["deleted"]["clinic_mock_receipts"]
+                if "feedback_notifications" in evidence["deleted"]:
+                    reset_counts["feedback_notifications"] = evidence["deleted"]["feedback_notifications"]
                 reset_counts["retired_staff_users"] = evidence["deleted"]["retired_staff_users"]
 
             tenant, _ = Tenant.objects.get_or_create(
@@ -972,7 +976,9 @@ class Command(BaseCommand):
         evidence = Command._cleanup_ephemeral_evidence(tenant, retired_ids)
         notification_ids = Command._delete_clinic_mock_receipts(tenant, {str(pk) for pk in retired_ids})
         from apps.core.services.development_qa_weekly_receipts import deleted_mock_receipts
-        guide_ids = deleted_mock_receipts(tenant, Command._scenario_ownership_start(tenant))
+        started = Command._scenario_ownership_start(tenant)
+        guide_ids = deleted_mock_receipts(tenant, started)
+        feedback_ids, feedback_count = Command._delete_feedback_notifications(tenant, started)
         audit_ids = set(OpsAuditLog.objects.filter(target_tenant=tenant)
                         .filter(Q(actor_user_id__in=retired_ids) | Q(target_user_id__in=retired_ids))
                         .values_list("pk", flat=True))
@@ -983,6 +989,11 @@ class Command(BaseCommand):
         if deleted != len(record_ids):
             raise CommandError("Scenario payroll deletion count mismatch.")
         tenant.delete()
+        if feedback_ids:
+            outbox = apps.get_model("core", "PlatformPushOutbox")
+            if outbox.objects.filter(kind="feedback", item_id__in=feedback_ids).exists():
+                raise CommandError("Isolated feedback notification cleanup incomplete.")
+            evidence["deleted"]["feedback_notifications"] = feedback_count
         Command._delete_retired_scenario_staff(retired_ids, audit_ids)
         if notification_ids:
             # The source FK uses SET_NULL. Check the original PKs independently of that FK.
@@ -996,6 +1007,29 @@ class Command(BaseCommand):
             evidence["deleted"]["weekly_mock_receipts"] = len(guide_ids)
         evidence["deleted"]["retired_staff_users"] = len(retired_ids)
         return evidence
+
+    @staticmethod
+    def _delete_feedback_notifications(tenant, started):
+        # Outbox item_id is polymorphic and has no FK to the disposable support post.
+        posts = apps.get_model("community", "PostEntity").objects.select_for_update().filter(
+            tenant=tenant, post_type="board", support_kind="feedback", author_role="staff",
+        ).order_by("pk")
+        owned = dict(posts.values_list("pk", "created_at"))
+        if not owned:
+            return [], 0
+        if started is None or any(created < started for created in owned.values()):
+            raise CommandError("Feedback predates the exact QA ownership seal.")
+        outbox = apps.get_model("core", "PlatformPushOutbox")
+        rows = outbox.objects.select_for_update().filter(kind="feedback", item_id__in=owned)
+        ids = []
+        for row in rows.order_by("pk"):
+            if row.created_at < owned[row.item_id] or row.status == "processing":
+                raise CommandError("Feedback notification ownership or delivery is unresolved.")
+            ids.append(row.pk)
+        deleted, _ = rows.filter(pk__in=ids).delete()
+        if deleted != len(ids):
+            raise CommandError("Feedback notification cleanup count mismatch.")
+        return list(owned), deleted
 
     @staticmethod
     def _retired_scenario_staff_ids(tenant) -> list[int]:

@@ -62,7 +62,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
     def test_approved_exam_reads_once_as_student_and_login_is_cleaned(self):
         from apps.core.management.commands.verify_development_wrong_notes import setup
         from apps.core.services.wrong_note_development_scenario import (
-            api, expected_answer, login, verify_manual_grades, verify_student_exam,
+            api, expected_answer, login, verify_manual_grades, verify_mixed_review, verify_student_exam,
             verify_roster_and_homework, verify_offline_answers, verify_domain_lists,
             enable_jsw_scenario, verify_jsw_reports, verify_custom_hwpx,
         )
@@ -89,6 +89,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             login(staff, tenant, "ymath-qa-teacher", password)
             with patch("apps.domains.ai.gateway.dispatch_job"):
                 api(staff, "POST", f"exams/{exam.pk}/segmentation-review/approve/", json={"items": items})
+                verify_mixed_review(staff, exam)
             keys = api(staff, "GET", "exams/answer-keys/", params={"exam": exam.pk})["results"]
             self.assertEqual(len(keys), 1)
             self.assertEqual(len(keys[0]["answers"]), 25)
