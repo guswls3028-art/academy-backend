@@ -132,7 +132,11 @@ that numbering restarts preserve the crops and never supply an answer from a
 synthetic number. For a Windows image with a non-ASCII path, retain the
 dispatcher temporary directory until the final crop, then clean its scope.
 The isolated wrong-note smoke uses an ordinary 25-question paper and a
-five-question form with mixed printed labels and an extra answer.
+five-question form with mixed printed labels and an extra answer. It rejects
+a missing OMR slot before the ordinary approval. A separate mixed review
+reuses two synthetic crops in the same disposable tenant. It rejects both
+implicit and stale grading changes, then checks the confirmed answer key,
+image order and question types after reload.
 
 Minimum local gate after segmentation changes:
 
