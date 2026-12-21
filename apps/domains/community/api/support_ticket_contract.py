@@ -4,6 +4,11 @@ from apps.domains.community.api.serializers import PostReplySerializer
 from apps.domains.community.models import support_kind_for_post, support_subject
 
 
+def landing_design_requests(qs):
+    """Apply within the caller's authorized support scope, before pagination."""
+    return qs.filter(support_kind="feedback", title__startswith="[FB] [홈페이지 디자인 요청]")
+
+
 def _serialized_reply(reply) -> dict:
     data = dict(PostReplySerializer(reply).data)
     is_platform_reply = getattr(reply, "author_role", "") == "platform_staff"

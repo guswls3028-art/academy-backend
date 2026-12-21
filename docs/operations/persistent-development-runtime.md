@@ -475,6 +475,15 @@ TokenValue에 의존한다. 이를 IAM-level foreign-channel denial이나 실제
 frontend runner/workflow와 원본 응답·CORS 보존, exact artifact, non-skipped 필수 실사용,
 cleanup0 승격 계약은 frontend `docs/DEPLOYMENT-OPERATIONS.md`가 소유한다.
 
+홈페이지 디자인 요청 실사용 검사는 임시 학원에서 교직원 전용 피드백과 사진을 저장한다.
+개발 환경에서 외부 푸시를 보내지 않는다. `setup_ymath_realuse_scenario`의 reset·destroy는
+학원 삭제 트랜잭션 안에서 소유권 기록 이후 생성된 해당 학원의 교직원 피드백을 잠근다.
+학원 외래 키가 없는 `PlatformPushOutbox`는 `feedback`과 원본 게시물 ID가 모두 일치하는
+행만 제거하고, 삭제 건수(`deleted.feedback_notifications`)와 잔여 0건을 확인한다.
+다른 종류·다른 학원의 행은 보존한다. 원본보다 오래된 알림이나 전송 중인 행은 전체 정리를
+되돌린다. 소유권과 전송 종료를 확인한 뒤 같은 시나리오로 재시도한다.
+범위와 실패 복구는 `test_setup_ymath_realuse_scenario`에서 검증한다.
+
 #### 세션 제한과 장애 경계
 
 고정 QA document의 `inputs`는 maxSessionDuration=5분/idleSessionTimeout=5분,

@@ -213,6 +213,48 @@ class PlatformSupportInboxTests(TestCase):
         board_ids = {item["id"] for item in board_response.data["results"]}
         self.assertEqual(board_ids, {self.normal_post.id})
 
+    def test_landing_design_filter_matches_private_subject_and_preserves_scope(self):
+        subject = "[홈페이지 디자인 요청]"
+        form = {"type": "feedback", "subject": subject, "content": "참고 주소\nhttps://example.org/?a=1&amp;b=2"}
+        support = SupportTicketListCreateView.as_view()
+        path = "/api/v1/community/support/"
+        actor = dict(user=self.customer_staff, tenant=self.tenant)
+        created = support(self._request("post", path, data=form, **actor))
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data["content"], form["content"])
+        support(self._request("post", path, data={**form, "subject": "일반 의견", "content": subject}, **actor))
+        self.other_support.title = f"[FB] {subject}"
+        self.other_support.save(update_fields=["title"])
+        params = {"type": "feedback", "topic": "landing-design"}
+        mine = support(self._request("get", path, data=params, **actor))
+        self.assertEqual([row["id"] for row in mine.data["results"]], [created.data["id"]])
+
+        def platform(filters):
+            return self._platform_call(
+                PlatformInboxListView.as_view(),
+                self._request("get", "/api/v1/community/platform/inbox/", user=self.platform_owner,
+                              tenant=self.platform, data=filters),
+            )
+
+        inbox = platform(params)
+        self.assertEqual(inbox.data["count"], 2)
+        self.assertEqual({row["id"] for row in inbox.data["results"]}, {created.data["id"], self.other_support.id})
+        self.assertEqual(platform({**params, "status": "resolved"}).data["count"], 0)
+        reply = self._platform_call(
+            PlatformInboxReplyView.as_view(),
+            self._request("post", f"/api/v1/community/platform/inbox/{created.data['id']}/replies/",
+                          user=self.platform_owner, tenant=self.platform, data={"content": "확인했습니다."}),
+            post_id=created.data["id"],
+        )
+        self.assertEqual(reply.status_code, 201)
+        saved = support(self._request("get", path, data=params, **actor)).data["results"][0]
+        self.assertEqual(saved["status"], "resolved")
+        self.assertEqual(saved["replies"][0]["content"], "확인했습니다.")
+        self.assertEqual(platform({**params, "status": "resolved"}).data["count"], 1)
+        for invalid in ({**params, "type": "bug"}, {**params, "topic": "typo"}):
+            self.assertEqual(platform(invalid).status_code, 400)
+            self.assertEqual(support(self._request("get", path, data=invalid, **actor)).status_code, 400)
+
     def test_new_support_ticket_queues_platform_push_once(self):
         response = SupportTicketListCreateView.as_view()(
             self._request(
