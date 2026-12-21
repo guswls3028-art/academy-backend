@@ -1,5 +1,6 @@
 """Exercise the candidate's public API and verify the two students' actual ZIP members."""
 import io
+import json
 import os
 import uuid
 import re
@@ -515,7 +516,27 @@ def verify_custom_hwpx(http, tenant, exam, enrollment, seal):
     return job_id
 
 
-def _form_sections(data):
+def _check_box_positions(section, boxes):
+    page = section.find(".//{*}pagePr")
+    width, height = int(page.get("width")), int(page.get("height"))
+    pictures = section.findall(".//{*}pic")
+    require(1 <= len(pictures) <= 2, "The positioned HWPX is missing the problem")
+    found = set()
+    for picture in pictures:
+        pos, size = picture.find("{*}pos"), picture.find("{*}sz")
+        require(pos.get("horzRelTo") == pos.get("vertRelTo") == "PAPER" and pos.get("treatAsChar") == "0",
+                "An HWPX picture moves with the paragraph")
+        w, h = int(size.get("width")), int(size.get("height"))
+        cx, cy = int(pos.get("horzOffset")) + w / 2, int(pos.get("vertOffset")) + h / 2
+        for key in ("문제", "해설"):
+            x, y, bw, bh = boxes[key]
+            if (abs(cx - width * (x + bw / 2)) < 2 and abs(cy - height * (y + bh / 2)) < 2
+                    and 0 < w <= width * bw + 1 and 0 < h <= height * bh + 1):
+                found.add(key)
+    require("문제" in found and len(found) == len(pictures), "HWPX pictures do not fit their paper boxes")
+
+
+def _form_sections(data, *, boxes=None):
     from hwpx import validate_package
     from lxml import etree
 
@@ -530,7 +551,10 @@ def _form_sections(data):
             tables = section.findall(".//{*}tbl")
             images = [package.read(files[img.get("binaryItemIDRef")]) for img in section.findall(".//{*}img")]
             text = "".join(section.itertext())
-            require(len(tables) == 2 and images and "{{" not in text and "RETRY" in text,
+            if boxes:
+                _check_box_positions(section, boxes)
+            label = "나의 오답노트" if boxes else "RETRY"
+            require(len(tables) == 2 and images and "{{" not in text and label in text,
                     "HWPX lost its template tables, fields or problem image")
             require(not index or section.find("{*}p").get("pageBreak") == "1", "Missing HWPX page break")
             sections.append(("".join(tables[0].itertext()), text, images))
@@ -573,17 +597,36 @@ def verify_form_batches(http, tenant, payload, seal):
     separate = api(http, "GET", path)
     data = download_print_file(separate["url"], batch_archive_key(batch_id, tenant.pk, docs), "HWPX ZIP")
     expected = []
+    student_images = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         require(sorted(archive.namelist()) == sorted(student_filename(d) for d in docs), "Unexpected HWPX ZIP members")
         for doc in docs:
             sections = _form_sections(archive.read(student_filename(doc)))
             require(len(sections) == 2 and all(doc.enrollment.student.name in s[0] for s in sections),
                     "HWPX student name or question count differs")
+            student_images[doc.enrollment_id] = [images for _, _, images in sections]
             expected.extend(sections)
     combined = api(http, "GET", path, params={"variant": "combined"})
     key = batch_archive_key(batch_id, tenant.pk, docs, combined=True)
     require(_form_sections(download_custom_hwpx(combined["url"], key)) == expected,
             "Combined HWPX differs from the student documents")
+
+    raw = api(http, "GET", root + "forms/sample/", params={"variant": "blank"}, binary=True)
+    boxes = {"문제": [0.16, 0.21, 0.66, 0.25], "해설": [0.16, 0.52, 0.66, 0.25], "학생명": [0.23, 0.134, 0.3, 0.04]}
+    placed = api(http, "POST", root + "forms/", 201,
+                 data={"name": "QA Paper", "settings": json.dumps({"boxes": boxes})},
+                 files={"file": ("paper.hwpx", raw, "application/vnd.hancom.hwpx")})
+    require(placed["settings"] == {"boxes": boxes} and placed in api(http, "GET", root + "forms/"),
+            "HWPX paper coordinates did not persist")
+    paper_id, paper_path, (paper,) = create(payload["students"][:1], "hwpx", {"template_id": placed["id"]})
+    data = download_custom_hwpx(api(http, "GET", paper_path)["url"], paper.file_path)
+    require(api(http, "GET", root + "forms/preview/", params={"batch_id": paper_id}, binary=True) == data,
+            "The HWPX paper preview differs from the saved document")
+    pages = _form_sections(data, boxes=boxes)
+    student = paper.enrollment.student.name
+    require(len(pages) == 2 and all(student in text for _, text, _ in pages)
+            and [images for _, _, images in pages] == student_images[paper.enrollment_id],
+            "The positioned HWPX did not retain the student, problems or explanations")
 
     journal = {"layout": "journal", "title": "QA Journal", "prompt": "Try again"}
     single, path, (doc,) = create(payload["students"][:1], "pdf", journal)
@@ -594,7 +637,7 @@ def verify_form_batches(http, tenant, payload, seal):
         text = "".join(page.get_text() for page in pdf)
         require(all(value in text for value in (journal["title"], journal["prompt"], doc.enrollment.student.name))
                 and sum(len(page.get_images()) for page in pdf) >= 2, "Journal PDF fields or images differ")
-    ids = {f"wrong-note-pdf-{d.pk}" for d in [*docs, doc]}
+    ids = {f"wrong-note-pdf-{d.pk}" for d in [*docs, paper, doc]}
     jobs = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id__in=ids,
                                      job_type="wrong_note_pdf_generation", source_domain="results_wrong_note_pdf")
     completed = poll(lambda: list(jobs.all()),

@@ -247,7 +247,7 @@ if ($EnrollmentNotices) {
     $receipt.student_exam.listed -ne 1 -or $receipt.student_exam.pass_score -ne 50.5 -or
     $receipt.student_exam.question_points -cne "99.99" -or
     @($receipt.acknowledged_segmentation_jobs | Sort-Object -Unique).Count -ne 2 -or
-    @($receipt.jsw.acknowledged_form_jobs | Sort-Object -Unique).Count -ne 3 -or
+    @($receipt.jsw.acknowledged_form_jobs | Sort-Object -Unique).Count -ne 4 -or
     @($receipt.acknowledged_print_jobs | Sort-Object -Unique).Count -ne 2)) { throw "Incomplete document, student exam or queue readback." }
 Assert-SmokeLock
 if ((Get-SoleActiveDevelopment) -ne $instanceId) { throw "Development host changed during the scenario." }

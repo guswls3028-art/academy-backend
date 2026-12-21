@@ -60,6 +60,12 @@ def _skeleton(destination):
     return content
 
 
+def _equation_text(node):
+    # HWPX stores the formula itself as plain text in hp:equation/hp:script.
+    return (node.tag == HP + "script" and node.getparent() is not None
+            and node.getparent().tag == HP + "equation" and not node.attrib and not len(node))
+
+
 class _CombinedDocument:
     def __init__(self, destination):
         self.destination = destination
@@ -95,11 +101,13 @@ class _CombinedDocument:
 
     def _remap(self, root, images):
         for element in root.iter():
-            if element.tag in {HP + "ole", HP + "video", HP + "script"} or element.get("href"):
+            if (element.tag in {HP + "ole", HP + "video"} or element.get("href")
+                    or (element.tag == HP + "script" and not _equation_text(element))):
                 raise ValueError("Unsupported embedded object.")
             if "binaryItemIDRef" in element.attrib:
                 element.set("binaryItemIDRef", images[element.get("binaryItemIDRef")])
-            if element.tag in {HP + "p", HP + "pic", HP + "tbl", HP + "colPr"} and element.get("id"):
+            if element.tag in {HP + "p", HP + "pic", HP + "tbl", HP + "colPr",
+                               HP + "rect", HP + "equation"} and element.get("id"):
                 new_id = str(next(self.object_ids))
                 element.set("id", new_id)
                 if "instid" in element.attrib:
