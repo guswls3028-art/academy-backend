@@ -9,7 +9,7 @@ from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser, MultiPartParser
@@ -128,10 +128,15 @@ class WrongNoteFormDetail(StaffForms):
 
 
 class WrongNoteFormSample(StaffForms):
-    @extend_schema(responses={(200, "application/vnd.hancom.hwpx"): bytes})
+    @extend_schema(
+        parameters=[OpenApiParameter("variant", str, enum=["blank"], description="영역을 지정하는 빈 한글 양식")],
+        responses={(200, "application/vnd.hancom.hwpx"): bytes},
+    )
     def get(self, request):
-        from apps.domains.results.services.wrong_note_native_form import sample_hwpx
-        response = HttpResponse(sample_hwpx(), content_type="application/vnd.hancom.hwpx")
+        from apps.domains.results.services.wrong_note_native_form import blank_hwpx, sample_hwpx
+
+        source = blank_hwpx if request.query_params.get("variant") == "blank" else sample_hwpx
+        response = HttpResponse(source(), content_type="application/vnd.hancom.hwpx")
         response["Content-Disposition"] = 'attachment; filename="academy-form.hwpx"'
         response["Cache-Control"] = "private, no-store"
         return response
