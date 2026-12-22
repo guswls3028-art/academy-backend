@@ -145,7 +145,9 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
                 self.assertEqual(WrongNotePDF.objects.get(enrollment=enrollment).status, "DONE")
             peer = Enrollment.objects.filter(tenant=tenant, lecture=enrollment.lecture).exclude(pk=enrollment.pk).get()
             homework = Homework.objects.get(session=first, tenant=tenant, title="합성 배정")
-            receipt = verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer)
+            with patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2") as upload:
+                receipt = verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer)
+                upload.assert_called_once()
             self.assertTrue(all(receipt.values()))
             exam.sessions.add(second)
             graded_exam_id = verify_manual_grades(staff, tenant, enrollment, first)
