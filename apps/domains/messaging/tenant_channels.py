@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from django.db.models import F
+from django.db.models import F, Q
 
 
 _TEMPLATE_FINGERPRINT_FIELDS = (
@@ -70,26 +70,33 @@ def build_template_fingerprint(template: dict[str, Any]) -> str:
     return hashlib.sha256(material).hexdigest()
 
 
-def required_common_template_ids() -> tuple[str, ...]:
-    """Return the currently supported common-channel template identifiers."""
+def required_common_template_ids(*, tenant_id: int | None = None) -> tuple[str, ...]:
+    """Use the full catalog for provisioning and applicable triggers for readiness."""
 
     from apps.domains.messaging.alimtalk_content_builders import (
         TEMPLATE_TYPE_TO_SOLAPI_ID,
     )
     from apps.domains.messaging.models import AutoSendConfig
-    from apps.domains.messaging.policy import get_owner_tenant_id
+    from apps.domains.messaging.policy import TENANT_OPT_IN_AUTO_TRIGGERS, get_owner_tenant_id
 
     template_ids = {
         str(value or "").strip()
         for value in TEMPLATE_TYPE_TO_SOLAPI_ID.values()
         if str(value or "").strip()
     }
+    owner_configs = AutoSendConfig.objects.filter(
+        tenant_id=get_owner_tenant_id(),
+        template__solapi_status="APPROVED",
+    )
+    if tenant_id is not None:
+        # The owner's enabled flag never opts another academy into an event.
+        enabled = AutoSendConfig.objects.filter(tenant_id=tenant_id, enabled=True).values("trigger")
+        owner_configs = owner_configs.filter(
+            ~Q(trigger__in=TENANT_OPT_IN_AUTO_TRIGGERS) | Q(trigger__in=enabled)
+        )
     template_ids.update(
         str(value or "").strip()
-        for value in AutoSendConfig.objects.filter(
-            tenant_id=get_owner_tenant_id(),
-            template__solapi_status="APPROVED",
-        ).values_list("template__solapi_template_id", flat=True)
+        for value in owner_configs.values_list("template__solapi_template_id", flat=True)
         if str(value or "").strip()
     )
     return tuple(sorted(template_ids))
@@ -157,7 +164,7 @@ def get_tenant_channel_status(tenant_id: int) -> dict[str, Any]:
 
     from apps.domains.messaging.models import AlimtalkChannelBinding
 
-    required_ids = set(required_common_template_ids())
+    required_ids = set(required_common_template_ids(tenant_id=int(tenant_id)))
     channel = AlimtalkChannelBinding.objects.filter(tenant_id=int(tenant_id)).first()
     if channel is None:
         return {
@@ -173,12 +180,14 @@ def get_tenant_channel_status(tenant_id: int) -> dict[str, Any]:
             "custom_channel_routing_blocked": False,
         }
 
-    approved_ids = set(
-        channel.template_bindings.filter(
+    approved_ids = {
+        source_id
+        for source_id, destination_id in channel.template_bindings.filter(
             status="APPROVED",
             source_fingerprint=F("channel_fingerprint"),
-        ).values_list("source_template_id", flat=True)
-    )
+        ).exclude(source_fingerprint="").values_list("source_template_id", "channel_template_id")
+        if destination_id.strip()
+    }
     ready = required_ids.issubset(approved_ids)
     effective_status = channel.status
     if channel.status == AlimtalkChannelBinding.Status.ACTIVE and not ready:
