@@ -56,6 +56,8 @@ if [ "$full_rules" = false ]; then
 fi
 if [ "$dry_run" = true ]; then
     set -- "$@" --dry-run
+elif printf '%s\n' "${commands:-}" | grep -Fxq developer_mail; then
+    set -- "$@" --queue-mail
 fi
 run_management "$@"
 exit "$failed"

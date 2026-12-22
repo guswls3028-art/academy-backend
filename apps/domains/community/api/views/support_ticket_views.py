@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from django.db import transaction
 from django.db.models import Prefetch
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -152,11 +153,13 @@ class SupportTicketListCreateView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
         else:
-            post = PostEntity.objects.create(
-                tenant=request.tenant,
-                support_request_key=None,
-                **defaults,
-            )
+            # As with get_or_create, commit the ticket and its notifications together.
+            with transaction.atomic():
+                post = PostEntity.objects.create(
+                    tenant=request.tenant,
+                    support_request_key=None,
+                    **defaults,
+                )
         post = _support_queryset().get(pk=post.pk)
         return Response(
             serialize_support_ticket(post),

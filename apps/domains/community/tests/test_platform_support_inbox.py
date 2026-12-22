@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import (
+    DeveloperMailEvent,
     LandingConsultRequest,
     OpsAuditLog,
     PlatformInboxIncidentState,
@@ -222,9 +223,18 @@ class PlatformSupportInboxTests(TestCase):
         created = support(self._request("post", path, data=form, **actor))
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.data["content"], form["content"])
-        support(self._request("post", path, data={**form, "subject": "일반 의견", "content": subject}, **actor))
+        generic = support(self._request("post", path, data={**form, "subject": "일반 의견", "content": subject}, **actor))
         self.other_support.title = f"[FB] {subject}"
         self.other_support.save(update_fields=["title"])
+        self.assertCountEqual(
+            DeveloperMailEvent.objects.filter(kind__in=["feedback", "design"]).values_list("kind", "key", "tenant_id"),
+            [
+                ("design", str(created.data["id"]), self.tenant.id),
+                ("feedback", str(generic.data["id"]), self.tenant.id),
+                ("feedback", str(self.legacy_feedback.pk), self.tenant.id),
+                ("feedback", str(self.other_support.pk), self.other_tenant.id),
+            ],
+        )
         params = {"type": "feedback", "topic": "landing-design"}
         mine = support(self._request("get", path, data=params, **actor))
         self.assertEqual([row["id"] for row in mine.data["results"]], [created.data["id"]])
@@ -364,6 +374,23 @@ class PlatformSupportInboxTests(TestCase):
             )
         )
         self.assertEqual(conflict.status_code, 409)
+        event = DeveloperMailEvent.objects.get(kind="bug", key=str(first_create.data["id"]))
+        self.assertEqual(event.tenant_id, self.tenant.id)
+        self.assertFalse(DeveloperMailEvent.objects.filter(kind="followup").exists())
+
+    def test_unkeyed_submission_rolls_back_on_notification_failure(self):
+        from apps.core.models import PlatformPushOutbox
+
+        request = self._request(
+            "post", "/api/v1/community/support/", user=self.customer_staff, tenant=self.tenant,
+            data={"type": "bug", "subject": "저장 재시도", "content": "접수 테스트"},
+        )
+        prior_push_count = PlatformPushOutbox.objects.count()
+        with patch("apps.core.services.developer_mail.enqueue_mail", side_effect=RuntimeError("unavailable")):
+            with self.assertRaises(RuntimeError):
+                SupportTicketListCreateView.as_view()(request)
+        self.assertFalse(PostEntity.objects.filter(title="[BUG] 저장 재시도").exists())
+        self.assertEqual(PlatformPushOutbox.objects.count(), prior_push_count)
 
     def test_platform_owner_can_see_unified_inbox_but_other_owner_cannot(self):
         self.lead.read_at = timezone.now()
@@ -508,12 +535,18 @@ class PlatformSupportInboxTests(TestCase):
         )
         self.assertEqual(reply_response.status_code, 201, reply_response.data)
 
-        PostReply.objects.create(
-            tenant=self.tenant,
-            post=self.support,
-            content="추가 질문이 있습니다.",
-            author_display_name="Customer Staff",
-            author_role="staff",
+        followup = PostViewSet.as_view({"post": "replies"})(
+            self._request(
+                "post", "unused", user=self.customer_staff, tenant=self.tenant,
+                data={"content": "추가 질문이 있습니다."},
+            ),
+            pk=self.support.id,
+        )
+        self.assertEqual(followup.status_code, 201, followup.data)
+        PostReply.objects.create(tenant=self.tenant, post=self.normal_post, author_role="staff", content="일반 댓글")
+        self.assertEqual(
+            list(DeveloperMailEvent.objects.filter(kind="followup").values_list("key", "tenant_id")),
+            [(str(followup.data["id"]), self.tenant.id)],
         )
         response = self._platform_call(
             PlatformInboxListView.as_view(),
@@ -552,6 +585,12 @@ class PlatformSupportInboxTests(TestCase):
                     self.assertTrue(any(item["source"] == "support" and item["id"] == self.support.id for item in filtered.data["results"]))
 
     def test_legacy_prefix_only_applies_to_staff_board_posts(self):
+        legacy_bug = PostEntity.objects.create(
+            tenant=self.tenant, post_type="board", author_role="staff", title="[BUG] 이전 오류 제보",
+        )
+        legacy_feedback = PostEntity.objects.create(
+            tenant=self.tenant, post_type="board", author_role="staff", title="[FB] 이전 개선 요청",
+        )
         student_prefix = PostEntity.objects.create(
             tenant=self.tenant,
             post_type="board",
@@ -590,6 +629,14 @@ class PlatformSupportInboxTests(TestCase):
         }
         self.assertNotIn(student_prefix.id, support_ids)
         self.assertNotIn(qna_prefix.id, support_ids)
+        self.assertCountEqual(
+            DeveloperMailEvent.objects.filter(kind="bug").values_list("key", flat=True),
+            [str(self.support.pk), str(legacy_bug.pk)],
+        )
+        self.assertCountEqual(
+            DeveloperMailEvent.objects.filter(kind="feedback", tenant_id=self.tenant.id).values_list("key", flat=True),
+            [str(self.legacy_feedback.pk), str(legacy_feedback.pk)],
+        )
 
     def test_private_support_titles_do_not_leak_through_board_neighbors(self):
         student_user = User.objects.create_user(

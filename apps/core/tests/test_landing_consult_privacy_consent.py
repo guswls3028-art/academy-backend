@@ -1,7 +1,7 @@
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
-from apps.core.models import LandingConsultRequest, PlatformPushOutbox, Tenant
+from apps.core.models import DeveloperMailEvent, LandingConsultRequest, PlatformPushOutbox, Tenant
 
 
 @override_settings(
@@ -45,12 +45,25 @@ class LandingConsultPrivacyConsentTests(TestCase):
     def test_promo_request_queues_platform_push_durably(self):
         with override_settings(OWNER_TENANT_ID=self.tenant.id):
             response = self.post()
+            contact = self.post(source="promo-contact")
+            landing = self.post(source="landing")
+        other = Tenant.objects.create(name="Other", code="other")
+        with override_settings(OWNER_TENANT_ID=other.id):
+            non_platform = self.post(source="promo-contact")
 
-        self.assertEqual(response.status_code, 201)
+        for result in (response, contact, landing, non_platform):
+            self.assertEqual(result.status_code, 201, result.data)
         self.assertTrue(PlatformPushOutbox.objects.filter(
             kind="contact",
             item_id=response.json()["id"],
         ).exists())
+        self.assertCountEqual(
+            DeveloperMailEvent.objects.values_list("kind", "key", "tenant_id"),
+            [
+                ("demo", str(response.data["id"]), self.tenant.id),
+                ("contact", str(contact.data["id"]), self.tenant.id),
+            ],
+        )
 
     def test_promo_request_without_explicit_consent_is_rejected(self):
         response = self.post(privacy_agreed=False)

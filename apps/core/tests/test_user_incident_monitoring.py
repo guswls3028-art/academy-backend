@@ -3,7 +3,7 @@ from __future__ import annotations
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.core.management import call_command
 from django.http import HttpRequest, JsonResponse
@@ -15,7 +15,7 @@ from apps.api.common.middleware import UnhandledExceptionMiddleware
 from apps.api.common import middleware as incident_middleware
 from apps.api.common.throttles import UserIncidentReportThrottle
 from apps.core.management.commands.check_dev_alerts import rule_user_incidents
-from apps.core.models import OpsAuditLog, Tenant, TenantMembership, User
+from apps.core.models import DeveloperMailEvent, OpsAuditLog, PlatformPushOutbox, Tenant, TenantMembership, User
 from apps.core.views.user_incidents import (
     UserIncidentReportView,
     sanitize_incident_route,
@@ -65,6 +65,21 @@ class UserIncidentReportViewTests(TestCase):
         self.assertEqual(log.actor_user, self.user)
         self.assertEqual(log.payload["route"], "/admin/students/:id")
         self.assertNotIn("phone", log.payload["route"])
+        event = DeveloperMailEvent.objects.get(kind="incident")
+        self.assertEqual((event.key, event.tenant_id), (str(log.pk), self.tenant.pk))
+
+    def test_manual_report_rolls_back_on_mail_enqueue_failure(self):
+        request = self.factory.post(
+            "/api/v1/core/problem-reports/", {"source": "manual", "message": "문제"}, format="json",
+        )
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.user)
+        with patch("apps.core.services.developer_mail.enqueue_mail", side_effect=RuntimeError("unavailable")):
+            with self.assertLogs("apps.core.services.ops_audit", level="ERROR"):
+                response = UserIncidentReportView.as_view()(request)
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(OpsAuditLog.objects.filter(action="user_incident.manual").exists())
+        self.assertFalse(PlatformPushOutbox.objects.filter(kind="incident").exists())
 
     def test_non_member_is_denied(self):
         other_tenant = Tenant.objects.create(
@@ -133,6 +148,7 @@ class UserIncidentReportViewTests(TestCase):
             )
         self.assertTrue(throttle.allow_request(manual, UserIncidentReportView()))
         self.assertFalse(throttle.allow_request(automatic, UserIncidentReportView()))
+        self.assertFalse(DeveloperMailEvent.objects.filter(kind="incident").exists())
 
     def test_top_level_json_array_is_validation_error_not_server_error(self):
         request = self.factory.post(

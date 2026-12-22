@@ -19,7 +19,7 @@ from apps.billing.models import (
     PopbillReceipt,
     TaxInvoiceIssue,
 )
-from apps.core.models import Tenant, TenantMembership
+from apps.core.models import DeveloperMailEvent, Tenant, TenantMembership
 from apps.core.models.program import Program
 
 User = get_user_model()
@@ -263,6 +263,39 @@ class BankTransferApiTests(APITestCase):
 
         self.assertEqual(profile_response.status_code, 403)
         self.assertEqual(notice_response.status_code, 403)
+        self.assertFalse(DeveloperMailEvent.objects.filter(kind="billing").exists())
+
+    def test_billing_mail_only_for_first_submission_and_resubmission_after_rejection(self):
+        self._activate()
+        data = {
+            "invoice_id": self.invoice.pk,
+            "depositor_name": "신청인",
+            "deposited_at": timezone.now().isoformat(),
+            "tax_invoice_requested": False,
+        }
+
+        def submit():
+            self.client.force_authenticate(self.owner)
+            result = self.client.post("/api/v1/billing/bank-transfer/notices/", data, format="json", **self.headers)
+            self.assertEqual(result.status_code, 201, result.data)
+            return BankTransferNotice.objects.get(pk=result.data["id"])
+
+        first = submit()
+        self.assertEqual(submit().pk, first.pk)
+        mail = DeveloperMailEvent.objects.filter(kind="billing", tenant_id=self.tenant.pk)
+        self.assertEqual(mail.count(), 1)
+        self.client.force_authenticate(self.superuser)
+        rejected = self.client.post(
+            f"/api/v1/billing/admin/bank-transfer/notices/{first.pk}/reject/",
+            {"reason": "확인 후 재접수"}, format="json", **self.headers,
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        second = submit()
+        self.assertEqual(second.pk, first.pk)
+        self.assertCountEqual(
+            mail.values_list("key", flat=True),
+            [f"{item.pk}:{item.submitted_at.isoformat()}" for item in (first, second)],
+        )
 
     def test_tax_invoice_request_requires_business_profile(self):
         self._activate()
