@@ -302,7 +302,12 @@ class MixedGridOmrOrderTests(TestCase):
             "objective_pending",
         )
 
-        response = self._manual_edit(scan)
+        assigned = self._manual_edit(scan)
+        self.assertEqual(assigned.status_code, 200, assigned.data)
+        self.assertFalse(assigned.data["graded"])
+        self.assertEqual(assigned.data["code"], "OMR_REVIEW_REQUIRED")
+        self.assertEqual(self._sheet_row()["objective_status"], "omr_pending")
+        response = self._manual_edit(scan, identifier=None, answer_review_version=assigned.data["edit_revision"])
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data["graded"])
         self.assertTrue(response.data["projection_ready"], response.data)

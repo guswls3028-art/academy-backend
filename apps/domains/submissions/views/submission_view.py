@@ -104,6 +104,12 @@ def _scan_is_from_another_review_session(submission: Submission, session_id: int
     ).exists()
 
 
+_MARK_REVIEW_REASONS = frozenset({
+    "ANSWER_BLANK_OR_MULTI", "MULTI_MARK", "ANSWER_LOW_CONFIDENCE",
+    "ANSWER_SCORE_AMBIGUOUS", "ANSWER_STATUS_NOT_OK",
+})
+
+
 def _answer_review_version(submission: Submission) -> str | None:
     meta = submission.meta or {}
     review = meta.get("manual_review")
@@ -119,12 +125,7 @@ def _answer_review_version(submission: Submission) -> str | None:
         return None
     reasons = review.get("reasons")
     if not isinstance(reasons, list) or not reasons or any(
-        str(reason).strip().upper() not in {
-            "ANSWER_BLANK_OR_MULTI",
-            "ANSWER_LOW_CONFIDENCE",
-            "ANSWER_SCORE_AMBIGUOUS",
-            "ANSWER_STATUS_NOT_OK",
-        }
+        str(reason).strip().upper() not in _MARK_REVIEW_REASONS
         for reason in reasons
     ):
         return None
@@ -1030,16 +1031,18 @@ class SubmissionViewSet(ModelViewSet):
         # answer review available after the student is known.
         pending = []
         if submission.source == Submission.Source.OMR_SCAN and review.get("required") and not allow_duplicate:
-            mark_reasons = {"ANSWER_SCORE_AMBIGUOUS", "ANSWER_LOW_CONFIDENCE", "ANSWER_STATUS_NOT_OK"}
             reasons = review.get("reasons") or []
-            pending_mark = answers_changed and mark_reasons.intersection(reasons) and _has_unedited_omr_mark(submission)
+            pending_mark = (
+                answers_changed and not _MARK_REVIEW_REASONS.isdisjoint(reasons)
+                and _has_unedited_omr_mark(submission)
+            )
             for reason in reasons:
                 if str(reason).startswith("IDENTIFIER_") or reason == "DUPLICATE_ENROLLMENT":
                     if resolved_enrollment_id is None:
                         pending.append(reason)
                     else:
                         meta.pop("duplicate_conflict", None)
-                elif not confirming_answers and (not answers_changed or (reason in mark_reasons and pending_mark)):
+                elif not confirming_answers and (not answers_changed or (reason in _MARK_REVIEW_REASONS and pending_mark)):
                     pending.append(reason)
         review["required"] = bool(pending)
         if pending:

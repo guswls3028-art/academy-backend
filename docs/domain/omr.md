@@ -480,7 +480,8 @@ PDF 150/300dpi의 수정액·부분 마킹·복수·빈칸 경계는
 대체할 때는 최신 `expected_edit_revision`과 `confirm_replacement_answers=true`가
 필요하다. 409이면 기존 성적을 유지하고 최신 답안지에서 대조를 다시 진행한다.
 정답 변경 시 학생만 연결한 답안의 검토 필요성을 재평가하며 이전 수기 확정은
-보존한다. 검증은 `tests/omr/test_omr_faint_marks.py`와
+보존한다. 이전 `MULTI_MARK` 사유도 원본 대조 확정이 가능하며 혼합형에서 먼저 입력한 서술형 점수를 유지한다.
+검증은 `apps/domains/results/tests/test_mixed_grid_omr_order.py`, `tests/omr/test_omr_faint_marks.py`와
 `apps/domains/submissions/tests/`의 `test_omr_worker_source.py`,
 `test_omr_dispatcher_sheet_resolution.py`, `test_omr_tenant_realuse_flow.py`에서 수행한다.
 
