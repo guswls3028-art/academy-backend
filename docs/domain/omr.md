@@ -465,6 +465,25 @@ PDF 150/300dpi의 수정액·부분 마킹·복수·빈칸 경계는
 `tests/omr/test_omr_whiteout.py`가 소유하며 기존 레이아웃·PDF 전체 판독 회귀도
 같이 통과해야 한다. 원본 학생 답안은 테스트 저장소에 포함하지 않는다.
 
+정성원영어 시험의 서버 판독은 `jsw_enabled`를 확인한 제출 작업에서만
+`review_faint_marks`를 켠다. AI 워커는 주변 종이와 문항 안의 다른 칸을
+비교해 작은 점·얇은 획·흐린 두 번째 표시를 추가 검토 후보로 남긴다.
+옵션이 없는 작업은 기존 기준으로 처리한다. 브라우저에서만 읽는 30문항
+전용 양식은 프런트엔드 `docs/TENANT-BRANDING.md`에서 관리한다.
+
+시험 검수 공통 경로에서 판독이 불확실한 답이 정답과 일치하거나, 읽지 못한
+칸이 실제 빈칸인지 불명확하면 교직원의 원본 확인 전까지 성적 공개를 보류한다.
+확실한 빈칸과 허용된 명확한 복수정답은 그대로 처리한다. 학생 지정만으로
+답안 검수가 끝나지 않는다. 늦게 읽은 번호가 교직원이 지정한 학생과 다르면
+기존 학생을 유지하고 다시 확인한다. 미해결 검토가 남으면 수기 저장 응답에
+`OMR_REVIEW_REQUIRED`를 반환한다. 중복 외 검토 사유까지 있는 답안지로
+대체할 때는 최신 `expected_edit_revision`과 `confirm_replacement_answers=true`가
+필요하다. 409이면 기존 성적을 유지하고 최신 답안지에서 대조를 다시 진행한다.
+정답 변경 시 학생만 연결한 답안의 검토 필요성을 재평가하며 이전 수기 확정은
+보존한다. 검증은 `tests/omr/test_omr_faint_marks.py`와
+`apps/domains/submissions/tests/`의 `test_omr_worker_source.py`,
+`test_omr_dispatcher_sheet_resolution.py`, `test_omr_tenant_realuse_flow.py`에서 수행한다.
+
 ### 미응시 후 첫 스캔과 채점 재시도
 
 스캔 전에 만든 미응시 임시 기록(`submission_id=0`, 첫 응시)은 실제 시험을

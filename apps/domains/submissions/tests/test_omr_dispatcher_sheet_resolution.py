@@ -136,6 +136,17 @@ class OMRDispatcherSheetResolutionTests(TestCase):
         self.assertEqual(payload["question_count"], 7)
         self.assertEqual([q["number"] for q in payload["questions"]], [1, 2])
 
+    def test_handwriting_review_is_derived_from_resolved_tenant_only(self):
+        from unittest.mock import patch
+
+        submission = self._submission()
+        submission.payload = {"omr": {"review_faint_marks": True}}
+        self.assertFalse(dispatcher._build_ai_payload(submission)["omr"]["review_faint_marks"])
+        with patch("apps.support.omr.payload_builder.jsw_enabled", return_value=True) as enabled:
+            submission.payload = {}
+            self.assertTrue(dispatcher._build_ai_payload(submission)["omr"]["review_faint_marks"])
+            enabled.assert_called_once_with(self.tenant)
+
     def test_omr_document_defaults_use_template_sheet_for_regular_exam(self):
         doc = OMRDocumentService.from_exam(
             exam=self.regular_exam,
@@ -317,6 +328,29 @@ class OMRDispatcherSheetResolutionTests(TestCase):
 
         self.assertFalse(result.manual_required)
         self.assertNotIn("ANSWER_SCORE_AMBIGUOUS", result.manual_review_reasons)
+
+    def test_uncertain_equal_multi_and_empty_are_reviewed_even_when_key_matches(self):
+        questions = self._reset_sheet_shape(total_questions=2, choice_count=2)
+        AnswerKey.objects.create(exam=self.template_exam, answers={
+            str(questions[0].pk): "1,2", str(questions[1].pk): "2",
+        })
+        for values in (["1", "2"], []):
+            submission = self._submission()
+            result = persist_answers(
+                submission=submission,
+                answers_payload=[
+                    {"question_id": 1, "exam_question_id": 2, "detected": values,
+                     "marking": "multi" if values else "blank", "status": "ambiguous"},
+                    {"question_id": 2, "detected": ["2"], "status": "ok", "marking": "single"},
+                ],
+                worker_result_meta={"version": "v15", "aligned": True},
+                exam_structure=load_submission_exam_structure(submission),
+            )
+            self.assertTrue(result.manual_required)
+            self.assertEqual(result.manual_review_reasons, ["ANSWER_SCORE_AMBIGUOUS"])
+            first = submission.answers.get(exam_question_id=questions[0].pk)
+            self.assertEqual(first.answer, ",".join(values))
+            self.assertNotIn("expected_multi_answer", first.meta["omr"])
 
     def test_custom_sheet_type_matrix_resolves_payload_and_document_defaults(self):
         cases = [

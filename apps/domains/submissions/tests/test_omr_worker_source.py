@@ -52,6 +52,40 @@ class OMRWorkerSourceTests(TestCase):
         return replace(job, claim_locked_at=locked_at)
 
     @patch(SIGNER, return_value="renewed")
+    def test_worker_reads_the_same_sheet_with_and_without_handwriting_review(self, _sign):
+        import tempfile
+        from pathlib import Path
+
+        import cv2
+
+        from academy.application.use_cases.ai.pipelines import dispatcher
+        from tests.omr.test_omr_faint_marks import marked_scan
+
+        meta, image, _ = marked_scan(20, 150)
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(dispatcher, "_record_progress"),
+            patch.object(dispatcher.AIConfig, "load"),
+            patch.object(dispatcher, "_upload_omr_aligned_preview", return_value={}),
+            patch.object(dispatcher, "download_to_tmp") as download,
+        ):
+            for enabled in (False, True):
+                path = Path(folder) / ("review.png" if enabled else "ordinary.png")
+                path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+                download.return_value = str(path)
+                payload = {**self.job.payload, "template_meta": meta}
+                if enabled:
+                    payload["omr"] = {"review_faint_marks": True}
+                result = dispatcher.handle_ai_job(replace(self.job, payload=payload))
+                self.assertEqual(result.status, "DONE", result.error)
+                answers = result.result["answers"]
+                self.assertEqual(answers[1]["detected"], ["2"])
+                self.assertEqual(answers[2]["detected"], ["3"] if enabled else [])
+                self.assertEqual(answers[3]["detected"], ["1", "4"] if enabled else ["4"])
+                if enabled:
+                    self.assertEqual(answers[3]["status"], "ambiguous")
+
+    @patch(SIGNER, return_value="renewed")
     def test_worker_download_uses_new_url_and_never_exposes_it_on_failure(self, sign):
         from academy.application.use_cases.ai.pipelines import dispatcher
 

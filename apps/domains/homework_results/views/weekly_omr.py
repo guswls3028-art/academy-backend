@@ -49,7 +49,8 @@ def staff_state(tenant, homework):
         entry = entries.get(assignment.enrollment_id)
         if entry and entry.choices:
             for counts, choice in zip(distribution, entry.choices):
-                counts[int(choice) - 1] += 1
+                if choice in "12345":
+                    counts[int(choice) - 1] += 1
         rows.append({
             "enrollment_id": assignment.enrollment_id, "student_name": assignment.enrollment.student.name,
             "response": result(day, entry),

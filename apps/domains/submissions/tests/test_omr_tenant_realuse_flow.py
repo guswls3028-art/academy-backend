@@ -1313,6 +1313,103 @@ class OMRMapperReviewPolicyTests(TestCase):
             ).exists()
         )
 
+    def _apply_uncertain_scan(self, *, identifier, detected, peer=False, manual=False):
+        tenant, exam, enrollment, submission = self._make_exam(peer_phone="01087654321" if peer else None)
+        if manual:
+            submission.enrollment = enrollment
+            submission.meta = {"identifier_status": "matched", "identifier_match_kind": "manual"}
+            submission.save()
+        apply_omr_ai_result({
+            "submission_id": submission.id, "tenant_id": tenant.id, "status": "DONE",
+            "version": "v15", "aligned": True, "identifier": identifier,
+            "answers": [
+                {"question_id": 1, "detected": detected, "status": "ambiguous" if detected else "blank",
+                 "marking": "multi" if len(detected) > 1 else ("single" if detected else "blank"), "confidence": 0.03},
+                {"question_id": 2, "detected": ["2"], "status": "ok", "marking": "single", "confidence": 0.99},
+            ],
+        })
+        submission.refresh_from_db()
+        return exam, enrollment, submission
+
+    def _save_review(self, submission, **payload):
+        request = APIRequestFactory().post("/manual-edit/", payload, format="json")
+        request.tenant = submission.tenant
+        force_authenticate(request, user=submission.user)
+        return SubmissionViewSet.as_view({"post": "manual_edit"})(request, pk=submission.id)
+
+    def test_tentative_correct_answer_is_not_proof_even_after_key_refresh(self):
+        from apps.support.submissions.dependencies import _refresh_omr_score_review_after_key
+
+        exam, enrollment, submission = self._apply_uncertain_scan(
+            identifier={"status": "ok", "identifier": "12345678"}, detected=["1"],
+        )
+        self.assertTrue(submission.meta["manual_review"]["required"])
+        self.assertEqual(submission.meta["manual_review"]["reasons"], ["ANSWER_SCORE_AMBIGUOUS"])
+        key = AnswerKey.objects.get(exam=exam)
+        ids = [int(i) for i in key.answers]
+        _refresh_omr_score_review_after_key(submission=submission, answer_key=key, choice_question_ids=ids)
+        grade_submission(submission.id)
+        submission.refresh_from_db()
+        self.assertTrue(submission.meta["manual_review"]["required"])
+        self.assertFalse(Result.objects.filter(target_id=exam.pk, enrollment=enrollment).exists())
+        confirmed = self._save_review(submission, answer_review_version=submission.updated_at.isoformat())
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(Result.objects.get(target_id=exam.pk, enrollment=enrollment).total_score, 100)
+
+    def test_key_change_after_identity_only_save_reopens_only_score_review(self):
+        from apps.support.submissions.dependencies import _refresh_omr_score_review_after_key
+
+        exam, enrollment, submission = self._apply_uncertain_scan(
+            identifier={"status": "blank"}, detected=["3"],
+        )
+        assigned = self._save_review(submission, identifier={"enrollment_id": enrollment.id}, answers=[])
+        self.assertEqual(assigned.status_code, 200, assigned.data)
+        submission.refresh_from_db()
+        self.assertFalse(submission.meta["manual_review"]["required"])
+        key = AnswerKey.objects.get(exam=exam)
+        ids = [int(i) for i in key.answers]
+        key.answers = {str(i): "3" for i in ids}
+        _refresh_omr_score_review_after_key(submission=submission, answer_key=key, choice_question_ids=ids)
+        submission.refresh_from_db()
+        self.assertEqual(submission.meta["manual_review"]["reasons"], ["ANSWER_SCORE_AMBIGUOUS"])
+        self.assertTrue(submission.meta["manual_review"]["required"])
+        self.assertNotIn("resolved_at", submission.meta["manual_review"])
+
+    def test_picking_student_does_not_confirm_uncertain_marks(self):
+        exam, enrollment, submission = self._apply_uncertain_scan(
+            identifier={"status": "blank"}, detected=["1", "2"],
+        )
+        self.assertEqual(submission.status, Submission.Status.NEEDS_IDENTIFICATION)
+        assigned = self._save_review(submission, identifier={"enrollment_id": enrollment.id}, answers=[])
+        self.assertEqual(assigned.status_code, 200, assigned.data)
+        self.assertEqual(assigned.data["code"], "OMR_REVIEW_REQUIRED")
+        self.assertFalse(assigned.data["graded"])
+        submission.refresh_from_db()
+        self.assertEqual(submission.enrollment_id, enrollment.pk)
+        self.assertEqual(submission.meta["manual_review"]["reasons"], ["ANSWER_SCORE_AMBIGUOUS"])
+        self.assertTrue(submission.meta["manual_review"]["required"])
+        self.assertFalse(Result.objects.filter(target_id=exam.pk, enrollment=enrollment).exists())
+        confirmed = self._save_review(submission, answer_review_version=submission.updated_at.isoformat())
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(Result.objects.get(target_id=exam.pk, enrollment=enrollment).total_score, 50)
+
+    def test_late_clear_different_identifier_needs_confirmation_without_reassignment(self):
+        exam, enrollment, submission = self._apply_uncertain_scan(
+            identifier={"status": "ok", "identifier": "87654321"}, detected=[], peer=True, manual=True,
+        )
+        self.assertEqual(submission.enrollment_id, enrollment.pk)
+        self.assertEqual(submission.meta["manual_review"]["reasons"], ["IDENTIFIER_MANUAL_CONFLICT"])
+        grade_submission(submission.id)
+        self.assertFalse(Result.objects.filter(target_id=exam.pk).exists())
+        saved = self._save_review(submission, answers=[])
+        self.assertEqual(saved.data["code"], "OMR_REVIEW_REQUIRED")
+        submission.refresh_from_db()
+        self.assertEqual(submission.meta["manual_review"]["reasons"], ["IDENTIFIER_MANUAL_CONFLICT"])
+        self.assertFalse(Result.objects.filter(target_id=exam.pk).exists())
+        confirmed = self._save_review(submission, identifier={"enrollment_id": enrollment.id}, answers=[])
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(Result.objects.get(target_id=exam.pk, enrollment=enrollment).total_score, 50)
+
     def test_sparse_blank_answer_is_auto_zero_not_manual_review(self):
         tenant, _exam, enrollment, submission = self._make_exam()
 
@@ -1819,6 +1916,26 @@ class AcceptFromDuplicatesTests(TestCase):
         self.assertEqual(mismatch.status_code, 409, mismatch.data)
         self.assertEqual(mismatch.data["code"], "IDEMPOTENCY_PAYLOAD_MISMATCH")
         dispatch_submission.assert_called_once()
+
+    def test_pending_answers_must_be_reviewed_before_replacing_a_sibling(self):
+        self.kept.meta["manual_review"]["reasons"].append("ANSWER_SCORE_AMBIGUOUS")
+        self.kept.save()
+        revision = self.kept.updated_at.isoformat()
+        for rejected in [
+            self._post_accept(self.kept.id, payload={"expected_edit_revision": revision}),
+            self._post_manual_edit(self.kept.id, {"identifier": {"enrollment_id": self.enrollment.id}}, overwrite=True),
+            self._post_accept(self.kept.id, payload={"confirm_replacement_answers": True}),
+        ]:
+            self.assertEqual(rejected.status_code, 409, rejected.data)
+            self.assertEqual(rejected.data["code"], "OMR_REPLACEMENT_REVIEW_REQUIRED")
+        self.other.refresh_from_db()
+        self.assertEqual(self.other.status, Submission.Status.DONE)
+        accepted = self._post_accept(self.kept.id, payload={
+            "expected_edit_revision": revision, "confirm_replacement_answers": True,
+        })
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.other.refresh_from_db()
+        self.assertEqual(self.other.status, Submission.Status.SUPERSEDED)
 
     def test_duplicate_adoption_requires_current_editor_revision_when_supplied(self):
         response = self._post_accept(self.kept.id, payload={"expected_edit_revision": "stale"})

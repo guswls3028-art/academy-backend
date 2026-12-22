@@ -16,6 +16,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Optional
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.domains.assets.omr.services.meta_generator import (
     build_essay_score_grid_metadata,
     build_essay_score_marks,
@@ -98,6 +99,7 @@ def build_omr_payload(submission: Submission) -> dict[str, Any]:
             "download_url": download_url,
             "omr": {
                 "sheet_id": sheet_id,
+                "review_faint_marks": jsw_enabled(submission.tenant),
                 "shape_source": contract.shape_source,
                 "contract_version": contract.schema_version,
                 "contract_fingerprint": contract.fingerprint(),

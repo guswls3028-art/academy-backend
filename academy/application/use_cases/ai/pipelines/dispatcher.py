@@ -504,7 +504,10 @@ def handle_ai_job(job: AIJob) -> AIResult:
 
             # 5) 객관식 답안 감지 — v7 엔진 (image_bgr + meta 직접 전달)
             _record_progress(job.id, "detecting_answers", 75, step_index=5, step_total=6, step_name_display="답안감지", step_percent=0, tenant_id=tenant_id)
-            answer_config = AnswerDetectConfig()
+            omr_payload_meta = payload.get("omr") if isinstance(payload.get("omr"), dict) else {}
+            answer_config = AnswerDetectConfig(
+                review_faint_marks=omr_payload_meta.get("review_faint_marks") is True,
+            )
             prepared_images = prepare_omr_images(image_bgr=aligned, meta=meta, config=answer_config)
             answer_results = detect_omr_answers_v7(
                 image_bgr=aligned,
@@ -560,7 +563,6 @@ def handle_ai_job(job: AIJob) -> AIResult:
             _record_progress(job.id, "detecting_answers", 95, step_index=5, step_total=6, step_name_display="답안감지", step_percent=100, tenant_id=tenant_id)
 
             _record_progress(job.id, "done", 100, step_index=6, step_total=6, step_name_display="완료", step_percent=100, tenant_id=tenant_id)
-            omr_payload_meta = payload.get("omr") if isinstance(payload.get("omr"), dict) else {}
             omr_contract = payload.get("omr_contract") if isinstance(payload.get("omr_contract"), dict) else {}
 
             return AIResult.done(

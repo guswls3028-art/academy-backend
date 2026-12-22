@@ -116,6 +116,26 @@ class WeeklyOmrTests(TestCase):
         deleted = route.func(remove, **route.kwargs)
         self.assertEqual(deleted.status_code, 409, deleted.data)
         update = dict(enrollment_id=self.enrollment.id, choices="123", revision=response.data["revision"], day_revision=rev)
+        for invalid in ("1-", "1?3", "1 3", "103", "1*34"):
+            rejected = self.call(StaffWeeklyOmr, "patch", data={**update, "choices": invalid}, homework_id=self.homework.id)
+            self.assertEqual(rejected.status_code, 400, invalid)
+        for special in ("1-3", "1*3"):
+            self.assertEqual(self.config(answer_key=special, revision=rev).status_code, 400)
+            self.assertEqual(self.submit(rev, choices=special, previous_revision=response.data["revision"]).status_code, 400)
+        self.assertEqual(WeeklyOmrResponse.objects.get().choices, "")
+
+        reviewed = self.call(StaffWeeklyOmr, "patch", data={**update, "choices": "-*3"}, homework_id=self.homework.id)
+        self.assertEqual(reviewed.status_code, 200, reviewed.data)
+        self.assertEqual(reviewed.data["distribution"], [[0] * 5, [0] * 5, [0, 0, 1, 0, 0]])
+        row = self.call(StudentWeeklyOmrDays, "get", user=self.user).data[0]["response"]
+        self.assertEqual((row["choices"], row["correct"], row["achieved"]), ("-*3", 1, False))
+        report = self.client_for(self.user).get(
+            f"/api/v1/homeworks/{self.homework.pk}/weekly-omr/report/", {"enrollment_id": self.enrollment.pk},
+        ).data
+        self.assertEqual([q["number"] for q in report["wrong"]], [6, 7])
+        self.assertEqual(report["days"][0]["correct"], 1)
+        self.assertEqual(self.call(StaffWeeklyOmr, "patch", data=update, homework_id=self.homework.id).status_code, 409)
+        update["revision"] = row["revision"]
         confirmed = self.call(StaffWeeklyOmr, "patch", data=update, homework_id=self.homework.id)
         self.assertEqual(confirmed.status_code, 200, confirmed.data)
         self.assertEqual(confirmed.data["rows"][0]["response"]["correct"], 3)

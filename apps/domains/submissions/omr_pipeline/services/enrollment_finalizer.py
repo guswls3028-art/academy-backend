@@ -203,6 +203,16 @@ def finalize_existing_enrollment(
             identifier_payload.get("status") or ""
         ).lower()
 
+    # A late, clear scan for another roster member must neither replace the
+    # teacher's choice nor silently publish the marks under that choice.
+    if resolved_enrollment_id and raw_identifier_status == "ok" and len(detected_code) == 8:
+        scanned = IdentifierMatcher(
+            tenant=submission.tenant, exam_id=int(submission.target_id),
+        ).match(identifier_payload)
+        if scanned.kind == "exact" and scanned.enrollment_id != resolved_enrollment_id:
+            manual_required = True
+            reasons.append("IDENTIFIER_MANUAL_CONFLICT")
+
     return EnrollmentFinalizeResult(
         enrollment_id=resolved_enrollment_id,
         identifier_status=identifier_status,

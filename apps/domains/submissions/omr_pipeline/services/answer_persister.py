@@ -94,7 +94,7 @@ def persist_answers(
     for a in answers_payload:
         if not isinstance(a, dict):
             continue
-        raw_id = a.get("exam_question_id") or a.get("question_id")
+        raw_id = a.get("question_id") or a.get("exam_question_id")
         if not raw_id:
             continue
         answer_stats["raw_total"] += 1
@@ -121,8 +121,10 @@ def persist_answers(
             str(x).strip() for x in (a.get("detected") or []) if str(x).strip()
         ]
         detected_answer = ",".join(detected_values)
+        st = str(a.get("status") or "").lower()
         expected_multi_ok = (
-            len(detected_values) > 1
+            st in ("ok", "multi")
+            and len(detected_values) > 1
             and answer_matches_expected(
                 detected_values, correct_answers_by_pk.get(str(eqid))
             )
@@ -161,7 +163,6 @@ def persist_answers(
             },
         )
 
-        st = str(a.get("status") or "").lower()
         mk = str(a.get("marking") or "").lower()
         conf = a.get("confidence")
 
@@ -177,7 +178,7 @@ def persist_answers(
             answer_stats["sum_conf"] += conf_f
             answer_stats["n_conf"] += 1
 
-        score_ambiguous = ambiguous_answer_can_change_score(
+        score_ambiguous = (mk == "multi" or st not in ("ok", "blank")) and ambiguous_answer_can_change_score(
             detected_values=detected_values,
             correct_answer=correct_answers_by_pk.get(str(eqid)),
         )
@@ -185,19 +186,12 @@ def persist_answers(
         if st == "error":
             manual_required = True
             reasons.append("ANSWER_STATUS_NOT_OK")
-        elif mk == "multi" and not expected_multi_ok and score_ambiguous:
-            # The detector may classify a strong multi-mark as status=ok. On a
-            # single-answer key that is still score-affecting ambiguity and must
-            # never be auto-published as a valid answer.
+        elif not expected_multi_ok and score_ambiguous:
+            # Even status=ok can be a strong multi-mark on a single-answer key.
             manual_required = True
             reasons.append("ANSWER_SCORE_AMBIGUOUS")
-        elif st not in ("ok", "blank") and not expected_multi_ok and score_ambiguous:
-            manual_required = True
-            reasons.append("ANSWER_SCORE_AMBIGUOUS")
-
-        if st == "low_confidence" and not expected_multi_ok and score_ambiguous:
-            manual_required = True
-            reasons.append("ANSWER_LOW_CONFIDENCE")
+            if st == "low_confidence":
+                reasons.append("ANSWER_LOW_CONFIDENCE")
 
     # ── 정렬 실패 명시 ──
     # worker 가 homography/contour/rotation 어느 경로로도 정렬 못 하면 aligned=False.
