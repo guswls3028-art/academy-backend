@@ -203,6 +203,16 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
   canonical tenant key에 대한 durable cleanup intent를 먼저 기록하고 삭제한다.
   다른 owner가 살아 있는 공유 key는 보존하며, 유효한 intent가 없는 자료를
   raw cascade로 제거하지 않는다.
+- 학생 프로필 사진은 보관·복원 중에는 원본과 연결을 유지한다. 재원생 즉시 영구 삭제와
+  보관함 영구 삭제에서 잠근 학생의 `profile_photo_r2_key`가 있으면 현재 업로드 경로
+  `tenants/{학원 ID}/profiles/students/{학생 ID}/{소문자 16진수 8자}.{확장자}`와 정확히 대조한다.
+  확장자는 `jpg`, `jpeg`, `png`, `gif`, `webp`이며 `apps/core/r2_paths.py`의
+  `profile_photo_key`와 일치해야 한다. 경로나 소유권이 불명확하면
+  `409 storage_cleanup_scope_mismatch`로 선택 전체를 중단한다. 연결 상태를 확인하고
+  바로잡은 뒤 다시 요청한다. 기존 원본을 추측해서 찾거나 과거 삭제 건을 소급 처리하지 않는다.
+  학생 행을 삭제한 뒤 같은 트랜잭션에서 다른 참조가 없는 사진만 Storage 정리 대상으로
+  기록한다. 기록 실패 시 학생 삭제도 취소한다. 커밋 후 실제 삭제가 실패하면 기존 정리
+  건수와 재시도 절차에 포함하며 다른 소유자가 참조하는 원본은 보존한다.
 - 삭제 대상 테넌트의 student 멤버십과 pending password reset
 - 다른 활성 멤버십·Parent·Staff·staff-role 멤버십이 없는 orphan `User`
 
@@ -278,6 +288,8 @@ python manage.py purge_deleted_students
   안내와 실패 rollback, 삭제 학생 수강/차시 등록 차단을 함께 검증한다.
 - PostgreSQL에서는 구 런타임 형태의 상태 일괄갱신→신 런타임 복원과, 역순으로 겹치는
   수강/차시 batch write가 교착 없이 끝나는지 함께 검증한다.
+- `test_bulk_lifecycle_inputs.py`에서 사진의 보관·복원, 다른 학원·학생 경로 거부,
+  다른 참조 보존, 정리 요청 저장 실패 시 롤백, 커밋 후 실패 건수와 중복 없는 재시도를 확인한다.
 - permanent delete 변경 시 최소 검증:
   - tenant isolation
   - cross-tenant User 보존 및 재활성화
