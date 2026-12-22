@@ -56,12 +56,10 @@ class OMRWorkerSourceTests(TestCase):
         import tempfile
         from pathlib import Path
 
-        import cv2
-
         from academy.application.use_cases.ai.pipelines import dispatcher
-        from tests.omr.test_omr_faint_marks import marked_scan
+        from tests.omr.test_omr_faint_marks import marked_png
 
-        meta, image, _ = marked_scan(20, 150)
+        meta, image = marked_png()
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(dispatcher, "_record_progress"),
@@ -71,7 +69,7 @@ class OMRWorkerSourceTests(TestCase):
         ):
             for enabled in (False, True):
                 path = Path(folder) / ("review.png" if enabled else "ordinary.png")
-                path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+                path.write_bytes(image)
                 download.return_value = str(path)
                 payload = {**self.job.payload, "template_meta": meta}
                 if enabled:

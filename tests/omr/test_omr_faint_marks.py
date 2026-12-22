@@ -39,6 +39,11 @@ def marked_scan(count, dpi):
     return meta, image, expected
 
 
+def marked_png():
+    meta, image, _ = marked_scan(20, 150)
+    return meta, cv2.imencode(".png", image)[1].tobytes()
+
+
 @pytest.mark.parametrize("count,dpi", [(20, 150), (45, 300), (60, 200)])
 @pytest.mark.parametrize("scanned", [False, True])
 def test_low_coverage_marks_do_not_disappear_or_turn_print_into_ink(count, dpi, scanned):
