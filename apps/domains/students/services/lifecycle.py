@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +12,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from apps.core.models import Tenant, TenantMembership
+from apps.core.r2_paths import profile_photo_key
 from apps.domains.students.models import Student, StudentInventoryNamespaceConflict
 from apps.domains.students.services.school import is_valid_grade, normalize_school_from_name
 from apps.support.students.lifecycle_dependencies import (
@@ -24,6 +26,7 @@ from apps.support.students.lifecycle_dependencies import (
     inventory_student_ps_metadata_exists,
     lock_student_ps_namespaces,
     restore_enrollments_after_student_restore,
+    schedule_detached_storage_cleanup,
     submission_storage_cleanup_status_counts,
 )
 from apps.support.students.namespace_lock import (
@@ -595,12 +598,37 @@ def validate_student_lifecycle_ids(student_ids: Iterable[int] | None) -> list[in
     return list(dict.fromkeys(ids))
 
 
+def _profile_photo_keys_for_deletion(tenant_id: int, students: list[Student]) -> tuple[str, ...]:
+    """Only accept the exact key emitted by replace_student_profile_photo for this locked student."""
+    keys = []
+    for student in students:
+        key = student.profile_photo_r2_key
+        if not key:
+            continue
+        match = re.fullmatch(r"([0-9a-f]{8})\.(jpg|jpeg|png|gif|webp)", key.rsplit("/", 1)[-1])
+        if not match or key != profile_photo_key(
+            tenant_id=tenant_id, student_id=student.pk, unique_id=match[1], ext=match[2],
+        ):
+            raise StudentLifecycleError(
+                "storage_cleanup_scope_mismatch",
+                "학생 프로필 사진의 소유권을 확인할 수 없어 영구 삭제를 중단했습니다.",
+            )
+        keys.append(key)
+    return tuple(keys)
+
+
 def permanently_delete_students(
     *,
     tenant,
     student_ids: Iterable[int],
+    confirmed_active_count: int | None = None,
 ) -> StudentPermanentDeleteResult:
+    """Existing callers select archived students only. Active deletion requires an exact selection."""
     ids = validate_student_lifecycle_ids(student_ids)
+    active_only = confirmed_active_count is not None
+    if active_only and (type(confirmed_active_count) is not int or not 1 <= confirmed_active_count <= 200
+                        or confirmed_active_count != len(ids)):
+        raise StudentLifecycleError("invalid_student_count", "선택한 학생 수를 다시 확인해 주세요.")
 
     if not tenant:
         raise StudentLifecycleError("tenant_required", "tenant가 필요합니다.")
@@ -613,7 +641,7 @@ def permanently_delete_students(
             Student.objects.filter(
                 tenant=tenant,
                 id__in=ids,
-                deleted_at__isnull=False,
+                deleted_at__isnull=active_only,
                 user__isnull=False,
             ).values_list("user_id", flat=True)
         )
@@ -627,9 +655,22 @@ def permanently_delete_students(
             Student.objects.select_for_update().filter(
                 tenant=tenant,
                 id__in=ids,
-                deleted_at__isnull=False,
-            ).select_related("user")
+                deleted_at__isnull=active_only,
+            ).select_related("user").order_by("id")
         )
+        if active_only and len(to_delete) != confirmed_active_count:
+            raise StudentLifecycleError(
+                "student_selection_changed", "학생 목록이 변경되었습니다. 새로고침 후 대상을 다시 확인해 주세요.",
+            )
+        photo_keys = _profile_photo_keys_for_deletion(tenant.pk, to_delete)
+        if active_only:
+            # Preserve withdrawal invariants without queuing a withdrawal notification.
+            # All changes roll back if even one permanent deletion is blocked.
+            now = timezone.now()
+            to_delete = [
+                soft_delete_student(student, tenant=tenant, deleted_at=now).student
+                for student in to_delete
+            ]
         if not to_delete:
             return StudentPermanentDeleteResult(0, tuple(), tuple())
 
@@ -693,6 +734,9 @@ def permanently_delete_students(
             user_ids=selected_user_ids,
             student_ps_numbers=selected_student_ps_numbers,
         )
+        if photo_keys:
+            # The detached-key check must see surviving owners, not the rows just removed.
+            cleanup_intent_ids += schedule_detached_storage_cleanup(tenant_id=tenant.pk, object_keys=photo_keys)
 
     cleanup_pending, cleanup_failed = submission_storage_cleanup_status_counts(
         intent_ids=cleanup_intent_ids,

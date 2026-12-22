@@ -10,17 +10,19 @@ from django.urls import resolve
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from apps.core.models import Tenant, TenantMembership, Program
-from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.jsw_academy import TENANT_CODE, TENANT_ID, jsw_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.domains.homework_results.models import Homework, WeeklyOmrResponse
-from apps.domains.homework_results.views.weekly_omr import StaffWeeklyOmr, StudentWeeklyOmrDays, StudentWeeklyOmrSubmit
+from apps.domains.homework_results.views.weekly_omr import (
+    StaffWeeklyOmr, StudentWeeklyOmrDays, StudentWeeklyOmrSubmit, WeeklyOmrReportView,
+)
 from apps.support.submissions.dependencies import homework_submission_revisions
 
 
-@patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
 class WeeklyOmrTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.tenant = Tenant.objects.create(id=12, code="jeongseongwon-lab", name="QA", is_active=True)
+        cls.tenant = Tenant.objects.create(id=TENANT_ID, code=TENANT_CODE, name="QA", is_active=True)
         user_model = get_user_model()
         cls.staff = user_model.objects.create_user(username="qa-omr-staff", tenant=cls.tenant, is_staff=True)
         cls.user = user_model.objects.create_user(username="qa-omr-student", tenant=cls.tenant)
@@ -130,7 +132,7 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(self.call(StudentWeeklyOmrDays, "get", user=self.staff).status_code, 403)
         with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
             self.assertEqual(self.call(StaffWeeklyOmr, "get", homework_id=self.homework.id).status_code, 200)
-        self.tenant.code = "different-tenant"
+        Program.objects.filter(tenant=self.tenant).update(is_active=False)
         self.assertEqual(self.call(StaffWeeklyOmr, "get", homework_id=self.homework.id).status_code, 404)
 
     def test_local_deadline_and_first_submission_survive_resubmission(self):
@@ -292,17 +294,57 @@ class WeeklyOmrTests(TestCase):
         expected = client.get(url, {"enrollment_id": self.enrollment.pk})
         self.assertEqual([d["homework_id"] for d in expected.data["days"]], [self.homework.pk])
 
-    def test_development_canary_requires_active_program_and_explicit_flag(self):
-        tenant = Tenant.objects.create(code="qa-jsw-canary", name="QA", is_active=True)
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production")
+    def test_ordinary_academy_cannot_read_write_or_count_weekly_booklets_even_with_flags(self):
+        revision = self.config().data["day"]["revision"]
+        self.assertEqual(self.submit(revision, choices="123").status_code, 201)
+        self.tenant.code = "qa-ordinary-academy"
+        self.tenant.save(update_fields=["code"])
+        Program.objects.filter(tenant=self.tenant).update(feature_flags={
+            "jsw_academy": True, "learning_features_enabled": True,
+        })
+        self.assertTrue(learning_features_enabled(self.tenant))
+        self.assertFalse(jsw_enabled(self.tenant))
+        self.assertEqual(self.config(revision=revision, answer_key="111").status_code, 404)
+        self.assertEqual(self.submit(revision, choices="111").status_code, 404)
+        self.assertEqual(self.call(StudentWeeklyOmrDays, "get", user=self.user).status_code, 404)
+        for view, method in [(StaffWeeklyOmr, "get"), (StaffWeeklyOmr, "patch"),
+                             (WeeklyOmrReportView, "get"), (WeeklyOmrReportView, "put")]:
+            self.assertEqual(self.call(view, method, homework_id=self.homework.pk).status_code, 404)
+        self.assertFalse(homework_submission_revisions(
+            tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk],
+        ))
+        self.assertEqual(WeeklyOmrResponse.objects.count(), 1)
+        same_code = Tenant.objects.create(code=TENANT_CODE, name="Wrong ID")
+        self.assertFalse(jsw_enabled(same_code))
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_isolated_qa_opt_in_is_not_a_production_entitlement(self):
+        tenant = Tenant.objects.create(code="qa-ymath-realuse-fe-123-1-abcdef123456", name="QA")
         self.assertFalse(jsw_enabled(tenant))
-        Program.objects.update_or_create(tenant=tenant, defaults={"feature_flags": {"jsw_academy": True}, "is_active": True})
+        Program.objects.filter(tenant=tenant).update(feature_flags={"jsw_academy": True})
         self.assertTrue(jsw_enabled(tenant))
         with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
             self.assertFalse(jsw_enabled(tenant))
-        tenant.is_active = False
+        Program.objects.filter(tenant=tenant).update(is_active=False)
         self.assertFalse(jsw_enabled(tenant))
-        self.tenant.pk = 999
-        self.assertFalse(jsw_enabled(self.tenant))
+        ordinary = Tenant.objects.create(code="ordinary-school", name="Ordinary")
+        Program.objects.filter(tenant=ordinary).update(feature_flags={"jsw_academy": True})
+        self.assertFalse(jsw_enabled(ordinary))
+
+    def test_active_programs_work_without_flags_and_fail_closed_when_unavailable(self):
+        tenant = Tenant.objects.create(code="another-school", name="QA")
+        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
+            self.assertTrue(learning_features_enabled(tenant))
+            self.assertTrue(learning_features_enabled(self.tenant))
+        self.assertFalse(learning_features_enabled(None))
+        self.assertFalse(learning_features_enabled(Tenant(code="unsaved")))
+        Program.objects.filter(tenant=tenant).update(is_active=False)
+        self.assertFalse(learning_features_enabled(tenant))
+        Program.objects.filter(tenant=tenant).delete()
+        self.assertFalse(learning_features_enabled(tenant))
+        self.tenant.is_active = False
+        self.assertFalse(learning_features_enabled(self.tenant))
 
     def test_comment_revisions_are_shared_only_by_the_same_session_and_student(self):
         self.config()

@@ -72,6 +72,29 @@
         ],
         "type": "string"
       },
+      "ActiveStudentDeletionRequest": {
+        "properties": {
+          "confirmed_count": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "ids": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "confirmed_count",
+          "ids"
+        ],
+        "type": "object"
+      },
       "ActorModeEnum": {
         "description": "* `student` - student\n* `support` - support",
         "enum": [
@@ -7795,6 +7818,15 @@
         ],
         "type": "string"
       },
+      "LoginVariantEnum": {
+        "description": "* `hakwonplus` - HakwonPlus Admin\n* `limglish` - Limglish Teacher\n* `custom` - Custom",
+        "enum": [
+          "hakwonplus",
+          "limglish",
+          "custom"
+        ],
+        "type": "string"
+      },
       "ManagedShowcase": {
         "properties": {
           "description": {
@@ -12392,6 +12424,38 @@
         },
         "type": "object"
       },
+      "PatchedProgramUpdateRequest": {
+        "properties": {
+          "brand_key": {
+            "description": "프론트 테마/리소스 로딩 키",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "feature_flags": {},
+          "is_active": {
+            "type": "boolean"
+          },
+          "login_variant": {
+            "$ref": "#/components/schemas/LoginVariantEnum"
+          },
+          "plan": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PlanEnum"
+              }
+            ],
+            "description": "단일 전체 기능 요금제\n\n* `all` - 전체 기능"
+          },
+          "ui_config": {}
+        },
+        "type": "object"
+      },
       "PatchedPublicBoardPostWriteRequest": {
         "properties": {
           "category": {
@@ -13055,7 +13119,7 @@
             "description": "테넌트별 학생 사용자 정의 필드 값. 정의의 stable key를 사용한다."
           },
           "deleted_at": {
-            "description": "삭제일시. 설정 시 30일 보관 후 자동 삭제",
+            "description": "퇴원 보관 일시. 명시적으로 영구 삭제할 때까지 보관",
             "format": "date-time",
             "nullable": true,
             "type": "string"
@@ -13886,6 +13950,13 @@
           "url"
         ],
         "type": "object"
+      },
+      "PlanEnum": {
+        "description": "* `all` - 전체 기능",
+        "enum": [
+          "all"
+        ],
+        "type": "string"
       },
       "PlaybackRefreshRequestRequest": {
         "properties": {
@@ -14842,6 +14913,45 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "ProgramPublic": {
+        "properties": {
+          "brand_key": {
+            "description": "프론트 테마/리소스 로딩 키",
+            "maxLength": 80,
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "feature_flags": {},
+          "isPlatformAdmin": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "learning_features_enabled": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "login_variant": {
+            "$ref": "#/components/schemas/LoginVariantEnum"
+          },
+          "tenantCode": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "ui_config": {}
+        },
+        "required": [
+          "isPlatformAdmin",
+          "learning_features_enabled",
+          "tenantCode"
+        ],
         "type": "object"
       },
       "ProgressPolicy": {
@@ -23553,7 +23663,7 @@
             "type": "object"
           },
           "deleted_at": {
-            "description": "삭제일시. 설정 시 30일 보관 후 자동 삭제",
+            "description": "퇴원 보관 일시. 명시적으로 영구 삭제할 때까지 보관",
             "format": "date-time",
             "nullable": true,
             "readOnly": true,
@@ -23995,7 +24105,7 @@
             "description": "테넌트별 학생 사용자 정의 필드 값. 정의의 stable key를 사용한다."
           },
           "deleted_at": {
-            "description": "삭제일시. 설정 시 30일 보관 후 자동 삭제",
+            "description": "퇴원 보관 일시. 명시적으로 영구 삭제할 때까지 보관",
             "format": "date-time",
             "nullable": true,
             "type": "string"
@@ -24160,7 +24270,7 @@
             "description": "테넌트별 학생 사용자 정의 필드 값. 정의의 stable key를 사용한다."
           },
           "deleted_at": {
-            "description": "삭제일시. 설정 시 30일 보관 후 자동 삭제",
+            "description": "퇴원 보관 일시. 명시적으로 영구 삭제할 때까지 보관",
             "format": "date-time",
             "nullable": true,
             "type": "string"
@@ -25108,7 +25218,7 @@
             "description": "테넌트별 학생 사용자 정의 필드 값. 정의의 stable key를 사용한다."
           },
           "deleted_at": {
-            "description": "삭제일시. 설정 시 30일 보관 후 자동 삭제",
+            "description": "퇴원 보관 일시. 명시적으로 영구 삭제할 때까지 보관",
             "format": "date-time",
             "nullable": true,
             "type": "string"
@@ -25263,6 +25373,21 @@
           "tenant",
           "updated_at",
           "user"
+        ],
+        "type": "object"
+      },
+      "StudentPermanentDeletionResult": {
+        "properties": {
+          "deleted": {
+            "type": "integer"
+          },
+          "storage_cleanup": {
+            "$ref": "#/components/schemas/StudentStorageCleanup"
+          }
+        },
+        "required": [
+          "deleted",
+          "storage_cleanup"
         ],
         "type": "object"
       },
@@ -25501,6 +25626,21 @@
           "parent_phone",
           "phone",
           "school_type"
+        ],
+        "type": "object"
+      },
+      "StudentStorageCleanup": {
+        "properties": {
+          "failed": {
+            "type": "integer"
+          },
+          "pending": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "pending"
         ],
         "type": "object"
       },
@@ -36747,7 +36887,14 @@
         "operationId": "core_program_retrieve",
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgramPublic"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -36766,9 +36913,35 @@
       "patch": {
         "description": "✅ Program SSOT Endpoint (Enterprise)\n\nGET  /api/v1/core/program/\n  - 로그인 전 AllowAny\n  - tenant resolve 필수\n  - DB write 발생 금지 (read-only 보장)\n\nPATCH /api/v1/core/program/\n  - Staff only\n  - tenant resolve 필수\n  - 해당 tenant의 Program만 수정 가능 (1:1)",
         "operationId": "core_program_partial_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedProgramUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedProgramUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedProgramUpdateRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgramPublic"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -63697,7 +63870,7 @@
     },
     "/api/v1/students/bulk_delete/": {
       "post": {
-        "description": "선택 학생 일괄 소프트 삭제 (30일 보관)\nPOST body: { \"ids\": [1, 2, 3, ...] }",
+        "description": "선택 학생 일괄 퇴원 보관 (자동 영구 삭제 없음)\nPOST body: { \"ids\": [1, 2, 3, ...] }",
         "operationId": "students_bulk_delete_create",
         "requestBody": {
           "content": {
@@ -63774,6 +63947,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StudentDetail"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "students"
+        ]
+      }
+    },
+    "/api/v1/students/bulk_permanent_delete_active/": {
+      "post": {
+        "description": "확인한 재원생만 일괄 영구 삭제합니다. 보관 중이거나 소속이 다른 학생이 있으면 전체 취소합니다.",
+        "operationId": "students_bulk_permanent_delete_active_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveStudentDeletionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveStudentDeletionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveStudentDeletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentPermanentDeletionResult"
                 }
               }
             },

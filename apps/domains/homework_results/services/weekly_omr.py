@@ -1,4 +1,4 @@
-"""Projection and access rules for Jeongseongwon's weekly booklet."""
+"""Projection and access rules for weekly booklets."""
 from datetime import date
 
 from django.db.models import F, OuterRef, Subquery

@@ -25,9 +25,9 @@ STOPPED = "생성이 중단되었습니다. 다시 시도하면 완료된 학생
 
 def authorize_batch_format(tenant, output_format):
     if output_format == OutputFormat.HWPX:
-        from apps.core.services.jsw_academy import jsw_enabled
+        from apps.core.services.learning_features import learning_features_enabled
 
-        if not jsw_enabled(tenant):
+        if not learning_features_enabled(tenant):
             raise PermissionDenied("이 학원에서는 한글 오답노트 일괄 출력을 사용할 수 없습니다.")
     elif output_format != OutputFormat.PDF:
         raise RangeSelectionError("출력 형식을 다시 선택해 주세요.")

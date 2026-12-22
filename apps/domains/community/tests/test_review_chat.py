@@ -3,10 +3,9 @@ from uuid import uuid4
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db.models.deletion import RestrictedError
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from rest_framework.test import APIClient
 
-from apps.core.services.jsw_academy import TENANT_CODE, TENANT_ID
 from apps.core.models import Tenant, TenantDomain, TenantMembership
 from apps.domains.community.models import ReviewChatMessage, ReviewChatRoom
 from apps.support.students.lifecycle import permanently_delete_students, soft_delete_student
@@ -15,14 +14,13 @@ from apps.support.students.lifecycle import permanently_delete_students, soft_de
 ROOT = "/api/v1/community/review-chat/"
 
 
-HOST = "qa-jsw.example.test"
+HOST = "qa-community-test.example.test"
 
 
-@override_settings(BILLING_EXEMPT_TENANT_IDS={TENANT_ID})
 class ReviewChatTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.tenant = Tenant.objects.create(id=TENANT_ID, code=TENANT_CODE, name="QA", is_active=True)
+        cls.tenant = Tenant.objects.create(code="qa-community-school", name="QA", is_active=True)
         cls.other = Tenant.objects.create(code="qa-chat-other", name="QA", is_active=True)
         TenantDomain.objects.create(host=HOST, tenant=cls.tenant, is_primary=False)
         TenantDomain.objects.create(host="qa-chat.example.test", tenant=cls.other, is_primary=False)
@@ -151,9 +149,12 @@ class ReviewChatTests(TestCase):
         self.assertEqual(self.open(self.student, self.peer).status_code, 404)
         self.assertEqual(self.open(self.owner, self.student, self.student).status_code, 400)
         self.assertEqual(self.api(self.parent, "get", "rooms/").status_code, 403)
-        self.assertEqual(self.api(self.teacher, "get", "rooms/", host="qa-chat.example.test").status_code, 404)
-        self.teacher.tenant.code = "qa-unmatched"
-        self.teacher.tenant.save(update_fields=["code"])
+        self.assertIn(self.api(self.teacher, "get", "rooms/", host="qa-chat.example.test").status_code, (403, 404))
+        foreign = self.api(self.foreign, "get", "rooms/", host="qa-chat.example.test")
+        self.assertEqual(foreign.status_code, 200)
+        self.assertFalse({row["id"] for row in foreign.json()["rooms"]} & {room["id"] for room in rooms})
+        self.tenant.program.is_active = False
+        self.tenant.program.save(update_fields=["is_active"])
         self.assertEqual(self.api(self.teacher, "get", "rooms/").status_code, 404)
 
     def test_history_paging_and_monotonic_per_member_cursor(self):

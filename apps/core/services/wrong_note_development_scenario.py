@@ -19,6 +19,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 from apps.core.models import OpsAuditLog, Program, TenantMembership
+from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.core.services.development_qa_ownership import WRONG_NOTE_SETUP_SCHEMA
 from apps.core.models.user import user_display_username
 from apps.core.services.development_qa_queue_ack import require_acks
@@ -502,17 +504,24 @@ def verify_student_exam(tenant, password, student, exam, first_session, graded_e
             "listed": len(matching), "pass_score": detail["pass_score"], "question_points": str(total)}
 
 
-def enable_jsw_scenario(tenant, seal):
-    """Only the sealed, disposable wrong-note run may opt into the extra exercises."""
+def require_learning_scenario(tenant, seal):
+    """Keep the checks on the sealed, disposable tenant without changing its program."""
     require(os.environ.get("ACADEMY_RUNTIME_ENV") == "development"
             and tenant.code.startswith("qa-ymath-realuse-wn-")
             and seal.action == "development.wrong-note.setup" and seal.result == "success"
             and seal.target_tenant_id == tenant.pk and seal.payload.get("tenant_id") == tenant.pk
             and seal.payload.get("tenant_code") == tenant.code and seal.payload.get("schema") == WRONG_NOTE_SETUP_SCHEMA,
             "Unexpected development report scope")
+    require(learning_features_enabled(tenant), "Learning tools unavailable")
+
+
+def enable_jsw_scenario(tenant, seal):
+    """Opt in only the sealed disposable tenant, after the common workflows."""
+    require_learning_scenario(tenant, seal)
     program = Program.objects.get(tenant=tenant, is_active=True)
     program.feature_flags = {**program.feature_flags, "jsw_academy": True}
     program.save(update_fields=["feature_flags"])
+    require(jsw_enabled(tenant), "Dedicated reports unavailable")
 
 
 def download_print_file(url, key, label):
@@ -693,7 +702,7 @@ def verify_form_batches(http, tenant, payload, seal):
     return sorted(ids)
 
 
-def verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer):
+def verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer):
     root = f"homeworks/{homework.pk}/weekly-omr/"
     target = {"enrollment_id": enrollment.pk}
     day = api(staff, "PUT", root, json={
@@ -818,7 +827,7 @@ def run(tenant, password):
         require(grading_state() == before, "Printing changed the approved keys or student grades")
         checks = verify_domain_lists(http, tenant, enrollments[0])
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
-        enable_jsw_scenario(tenant, seal)
+        require_learning_scenario(tenant, seal)
         before = grading_state()
         custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, payload, seal)}
         from apps.core.services.teacher_draft_development_scenario import verify_teacher_drafts
@@ -829,7 +838,10 @@ def run(tenant, password):
             custom["acknowledged_hwpx_job"] = verify_custom_hwpx(http, tenant, exam, enrollments[0], seal)
 
         verify_offline_answers(http, exam, enrollments[0], on_first_save=verify_first_print)
-        custom.update(verify_jsw_reports(http, tenant, password, exam, homework, *enrollments))
+        api(http, "GET", f"homeworks/{homework.pk}/weekly-omr/", 404)
+        api(http, "GET", f"results/admin/exams/{exam.pk}/review-report/settings/", 404)
+        enable_jsw_scenario(tenant, seal)
+        custom.update(verify_learning_reports(http, tenant, password, exam, homework, *enrollments))
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
         verify_mixed_review(http, exam)
     # Extend the same exam only after both students' original ZIP members have been checked.

@@ -1236,6 +1236,8 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
             last_error="storage_delete_failed",
         )
 
+        call_command("purge_deleted_students", "--dry-run", stdout=StringIO())
+        delete_object_r2_storage.assert_not_called()
         call_command("purge_deleted_students", "--days", "30", stdout=StringIO())
 
         intent.refresh_from_db()
@@ -2667,12 +2669,12 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertTrue(TenantMembership.objects.filter(tenant=self.tenant_b, user=remove_user).exists())
         self.assertTrue(Submission.objects.filter(tenant=self.tenant_b, user=remove_user).exists())
 
-    def test_jsw_retains_withdrawals_until_manual_deletion(self):
-        academy = Tenant.objects.create(id=12, code="jeongseongwon-lab", name="QA JSW")
-        user = User.objects.create_user(username="qa-jsw-withdrawn", tenant=academy)
+    def test_withdrawals_are_retained_until_manual_deletion(self):
+        academy = Tenant.objects.create(code="qa-long-term", name="QA")
+        user = User.objects.create_user(username="qa-withdrawn", tenant=academy)
         TenantMembership.ensure_active(tenant=academy, user=user, role="student")
         student = Student.objects.create(
-            user=user, tenant=academy, name="QA", ps_number="JSW", omr_code="88887777",
+            user=user, tenant=academy, name="QA", ps_number="ARCHIVE", omr_code="88887777",
         )
         soft_delete_student(student, tenant=academy)
         Student.objects.filter(pk=student.pk).update(deleted_at=timezone.now() - timedelta(days=365))
@@ -2683,8 +2685,7 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         permanently_delete_students(tenant=academy, student_ids=[student.id])
         self.assertFalse(Student.objects.filter(id=student.id).exists())
 
-    def test_purge_deleted_students_removes_fee_dependencies(self):
-        """30일 purge 명령도 lifecycle 영구삭제 그래프를 사용한다."""
+    def test_scheduled_cleanup_retains_preexisting_archives_and_fees_until_explicit_deletion(self):
         old_user = User.objects.create_user(
             username="old_deleted", password="test1234", tenant=self.tenant_a, name="Old",
         )
@@ -2711,7 +2712,11 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
             fee_template=template,
         )
 
-        call_command("purge_deleted_students", "--days", "30", stdout=StringIO())
+        for args in [(), ("--days", "0"), ("--days", "-1"), ("--dry-run",)]:
+            call_command("purge_deleted_students", *args, stdout=StringIO())
+            self.assertTrue(Student.objects.filter(id=old_student.id, deleted_at=old_student.deleted_at).exists())
+            self.assertTrue(StudentFee.objects.filter(student_id=old_student.id).exists())
 
+        permanently_delete_students(tenant=self.tenant_a, student_ids=[old_student.pk])
         self.assertFalse(Student.objects.filter(id=old_student.id).exists())
         self.assertFalse(StudentFee.objects.filter(student_id=old_student.id).exists())

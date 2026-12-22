@@ -11,7 +11,7 @@ from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from academy.adapters.db.django.repositories_ai import _scrub_terminal_job_payload
-from apps.core.models import Tenant, TenantMembership
+from apps.core.models import Program, Tenant, TenantMembership
 from apps.domains.ai.gateway import _cleanup_publish_failure_artifact
 from apps.domains.ai.services.job_access import user_can_read_job
 from apps.domains.tools import teacher_draft as tool
@@ -54,17 +54,18 @@ class TeacherDraftJobs(TestCase):
         self.assertEqual({r["job_id"] for r in signal["rows"]}, {"draft-0", "draft-2", "draft-3"})
         self.assertTrue(all(set(row) == {"job_id", "tenant_id"} for row in signal["rows"]))
 
-    def test_no_opt_in_or_student_or_missing_consent_or_contacts(self):
-        self.assertEqual(self.call(self.question).status_code, 404)
-        with patch.object(tool, "teacher_drafts_enabled", return_value=True), patch.object(tool, "upload_fileobj_to_r2_storage") as put:
+    def test_inactive_program_or_student_or_missing_consent_or_contacts(self):
+        with patch.object(tool, "upload_fileobj_to_r2_storage") as put:
+            Program.objects.filter(tenant=self.tenant).update(is_active=False)
+            self.assertEqual(self.call(self.question).status_code, 404)
+            Program.objects.filter(tenant=self.tenant).update(is_active=True)
             self.assertEqual(self.call(self.question, user=self.member("student")).status_code, 403)
             for bad in [{"privacy_confirmed": "false"}, {"question": "010-1234-5678"},
                         {"question": " "}, {"task": "grading", "max_score": "9", "rubric": "test"}]:
                 self.assertEqual(self.call({**self.question, **bad}).status_code, 400)
             put.assert_not_called()
 
-    @patch.object(tool, "teacher_drafts_enabled", return_value=True)
-    def test_photo_and_context_do_not_enter_queue(self, _enabled):
+    def test_photo_and_context_do_not_enter_queue(self):
         photo = BytesIO()
         Image.new("RGB", (500, 200), "white").save(photo, "PNG")
         captured = {}
@@ -85,8 +86,7 @@ class TeacherDraftJobs(TestCase):
             self.assertTrue(_scrub_terminal_job_payload(job))
             self.assertNotIn("draft_input_key", job.payload)
 
-    @patch.object(tool, "teacher_drafts_enabled", return_value=True)
-    def test_another_teacher_cannot_read_and_provider_errors_stay_private(self, _enabled):
+    def test_another_teacher_cannot_read_and_provider_errors_stay_private(self):
         job = SimpleNamespace(job_id="synthetic", status="DONE", payload={"request_user_id": str(self.owner.pk), "task": "reply"})
         stored = {"task": "reply", "review_status": "teacher_review_required", "text": "A proposal", "debug": "private"}
         with patch.object(tool.repositories_ai, "get_job_model_for_status", return_value=job) as read, \
@@ -100,8 +100,7 @@ class TeacherDraftJobs(TestCase):
             job.status = "FAILED"
             self.assertIsNone(self.call().data["result"])
 
-    @patch.object(tool, "teacher_drafts_enabled", return_value=True)
-    def test_retry_and_exact_owned_cleanup(self, _enabled):
+    def test_retry_and_exact_owned_cleanup(self):
         with patch.object(tool, "upload_fileobj_to_r2_storage"), patch.object(tool, "delete_object_r2_storage") as remove, \
              patch.object(tool, "dispatch_tools_ai_job", side_effect=[{"ok": False}, {"ok": True, "job_id": "2"}]) as send:
             self.assertEqual(self.call(self.question).status_code, 503)

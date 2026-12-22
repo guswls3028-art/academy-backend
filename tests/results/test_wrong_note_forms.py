@@ -37,8 +37,6 @@ class WrongNoteFormTests(TestCase):
         for target, replacement in (
             ("apps.infrastructure.storage.r2.upload_fileobj_to_r2_storage", save),
             ("apps.infrastructure.storage.r2.get_object_bytes_r2_storage", lambda *, key, **kw: self.objects.get(key)),
-            ("apps.domains.results.views.wrong_note_templates.jsw_enabled", lambda tenant: tenant == self.tenant),
-            ("apps.core.services.jsw_academy.jsw_enabled", lambda tenant: tenant == self.tenant),
             ("apps.domains.results.throttles.WrongNotePDFCreateThrottle.allow_request", lambda *args: True),
             ("apps.domains.results.services.wrong_note_pdf_service._load_question_image",
              lambda *args, **kw: Image.new("RGB", (340, 190), "#441122")),
