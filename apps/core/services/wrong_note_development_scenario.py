@@ -18,7 +18,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-from apps.core.models import OpsAuditLog, TenantMembership
+from apps.core.models import OpsAuditLog, Program, TenantMembership
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.core.services.learning_features import learning_features_enabled
 from apps.core.services.development_qa_ownership import WRONG_NOTE_SETUP_SCHEMA
 from apps.core.models.user import user_display_username
@@ -514,6 +515,15 @@ def require_learning_scenario(tenant, seal):
     require(learning_features_enabled(tenant), "Learning tools unavailable")
 
 
+def enable_jsw_scenario(tenant, seal):
+    """Opt in only the sealed disposable tenant, after the common workflows."""
+    require_learning_scenario(tenant, seal)
+    program = Program.objects.get(tenant=tenant, is_active=True)
+    program.feature_flags = {**program.feature_flags, "jsw_academy": True}
+    program.save(update_fields=["feature_flags"])
+    require(jsw_enabled(tenant), "Dedicated reports unavailable")
+
+
 def download_print_file(url, key, label):
     target = urlsplit(url)
     require(target.scheme == "https" and target.netloc == urlsplit(settings.R2_ENDPOINT).netloc
@@ -828,6 +838,9 @@ def run(tenant, password):
             custom["acknowledged_hwpx_job"] = verify_custom_hwpx(http, tenant, exam, enrollments[0], seal)
 
         verify_offline_answers(http, exam, enrollments[0], on_first_save=verify_first_print)
+        api(http, "GET", f"homeworks/{homework.pk}/weekly-omr/", 404)
+        api(http, "GET", f"results/admin/exams/{exam.pk}/review-report/settings/", 404)
+        enable_jsw_scenario(tenant, seal)
         custom.update(verify_learning_reports(http, tenant, password, exam, homework, *enrollments))
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
         verify_mixed_review(http, exam)

@@ -1,10 +1,14 @@
+from unittest.mock import patch
+
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.core.models import Tenant, TenantDomain, TenantMembership
+from apps.core.models import Program, Tenant, TenantDomain, TenantMembership
+from apps.core.services.jsw_academy import TENANT_CODE, TENANT_ID
+from apps.core.services.learning_features import learning_features_enabled
 from apps.domains.results.models import ExamAttempt, Result, ResultFact, ResultItem, ReviewExamReportProfile
 
 
@@ -14,7 +18,7 @@ HOST = "qa-results-test.example.test"
 class ReviewExamReportTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.tenant = Tenant.objects.create(code="qa-results-school", name="QA", is_active=True)
+        cls.tenant = Tenant.objects.create(id=TENANT_ID, code=TENANT_CODE, name="QA", is_active=True)
         TenantDomain.objects.create(tenant=cls.tenant, host=HOST, is_primary=False)
         cls.other = Tenant.objects.create(code="qa-report-other", name="QA", is_active=True)
         TenantDomain.objects.create(tenant=cls.other, host="qa-report.example.test", is_primary=False)
@@ -74,6 +78,22 @@ class ReviewExamReportTests(TestCase):
         self.assertEqual(self.request(self.staff, url).json(), saved.json())
         self.assertEqual(self.request(self.staff, url, "put", payload).status_code, 409)
         return url
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production")
+    def test_shared_learning_tools_do_not_grant_exam_report_access(self):
+        settings = self.enable(0)
+        exam, target = self.exams[0], self.roster[0]
+        self.tenant.code = "qa-other-academy"
+        self.tenant.save(update_fields=["code"])
+        Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": True})
+        self.assertTrue(learning_features_enabled(self.tenant))
+        self.assertEqual(self.request(self.staff, settings).status_code, 404)
+        self.assertEqual(self.request(self.staff, settings, "put", {}).status_code, 404)
+        staff_path = f"admin/exams/{exam.pk}/review-report/{target.pk}/"
+        self.assertEqual(self.request(self.staff, staff_path).status_code, 404)
+        mine = f"me/exams/{exam.pk}/review-report/"
+        self.assertEqual(self.request(target.student.user, mine).status_code, 404)
+        self.assertTrue(ReviewExamReportProfile.objects.get(exam=exam).enabled)
 
     def test_settings_permission_publication_and_exact_environment(self):
         url = self.enable(0)
