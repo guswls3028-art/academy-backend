@@ -10,6 +10,7 @@ from .landing_testimonial import LandingTestimonialSubmission
 from .ops_audit import OpsAuditLog
 from .platform_inbox import PlatformInboxIncidentState
 from .platform_push_outbox import PlatformPushOutbox
+from .developer_mail import DeveloperMailEvent
 from .worker_heartbeat import WorkerHeartbeatModel
 from .owner_recovery import OwnerRecovery
 from .login_throttle import LoginThrottleBucket
@@ -30,6 +31,7 @@ __all__ = [
     "OpsAuditLog",
     "PlatformInboxIncidentState",
     "PlatformPushOutbox",
+    "DeveloperMailEvent",
     "WorkerHeartbeatModel",
     "OwnerRecovery",
     "LoginThrottleBucket",

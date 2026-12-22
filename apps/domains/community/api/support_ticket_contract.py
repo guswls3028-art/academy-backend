@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from apps.domains.community.api.serializers import PostReplySerializer
 from apps.domains.community.models import support_kind_for_post, support_subject
+from apps.domains.community.models.post import LANDING_DESIGN_TITLE_PREFIX
 
 
 def landing_design_requests(qs):
     """Apply within the caller's authorized support scope, before pagination."""
-    return qs.filter(support_kind="feedback", title__startswith="[FB] [홈페이지 디자인 요청]")
+    return qs.filter(support_kind="feedback", title__startswith=LANDING_DESIGN_TITLE_PREFIX)
 
 
 def _serialized_reply(reply) -> dict:

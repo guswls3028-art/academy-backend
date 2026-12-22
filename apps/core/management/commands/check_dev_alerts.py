@@ -1,5 +1,5 @@
 # PATH: apps/core/management/commands/check_dev_alerts.py
-"""/dev 운영 규칙을 평가하고 외부 전송 없이 감사 로그에 집계한다."""
+"""/dev 운영 규칙 평가와 감사 집계. 정기 점검만 운영자 메일을 예약한다."""
 from __future__ import annotations
 
 import json
@@ -361,6 +361,7 @@ def rule_user_incidents(window_minutes: int | None = None):
             fingerprint,
             {
                 "source": source,
+                "fingerprint": fingerprint,
                 "tenant_id": log.target_tenant_id,
                 "tenant": tenant,
                 "route": route,
@@ -813,6 +814,7 @@ class Command(BaseCommand):
     help = "운영 상태를 점검하고 결과를 감사 로그에 기록합니다."
 
     def add_arguments(self, parser):
+        parser.add_argument("--queue-mail", action="store_true", help="운영자에게 보낼 경보를 등록합니다.")
         parser.add_argument(
             "--dry-run",
             action="store_true",
@@ -865,6 +867,11 @@ class Command(BaseCommand):
                 continue
             if result:
                 triggered.append((rule, result))
+
+        if opts["queue_mail"] and not opts["dry_run"]:
+            from apps.core.services.developer_mail import queue_alerts
+
+            queue_alerts(triggered)
 
         for rule, data in triggered:
             if silent:

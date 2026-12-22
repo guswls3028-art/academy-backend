@@ -487,8 +487,22 @@ messaging_image=$(docker inspect -f '{{.Config.Image}}' academy-messaging-develo
 (docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' academy-ai-development | grep -qx 'ACADEMY_RUNTIME_ENV=development')
 (docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' academy-ai-development | grep -qx 'AI_WORKER_IDLE_SCALE_IN_ENABLED=0')
 (redis6-cli ping 2>/dev/null || valkey-cli ping 2>/dev/null || redis-cli ping) | grep -q PONG
+docker exec -i academy-api python - <<'MAIL_PY'
+from importlib.util import find_spec
+import django
+django.setup()
+release = "__RELEASE_ID__"
+# initialize-api-development can bootstrap the last successful image before mail existed.
+if release.endswith("-run-0-0") and find_spec("apps.core.services.developer_mail") is None:
+    print("DEVELOPMENT_MAIL_LEGACY_BOOTSTRAP")
+else:
+    from apps.core.services.developer_mail_development_scenario import run
+    run(release=release, production_database="__PRODUCTION_DATABASE__")
+    print("DEVELOPMENT_MAIL_PASS remaining=0")
+MAIL_PY
 echo DEVELOPMENT_RUNTIME_PASS
 '@
+    $remote = $remote.Replace("__RELEASE_ID__", $ExpectedReleaseId)
     $remote = $remote.Replace("__DATABASE__", $script:ApiDevelopmentDatabaseName)
     $remote = $remote.Replace("__DATABASE_USER__", $script:ApiDevelopmentDatabaseUser)
     $remote = $remote.Replace("__PRODUCTION_DATABASE__", $ExpectedProductionDatabaseName)
@@ -548,6 +562,12 @@ echo DEVELOPMENT_RUNTIME_PASS
         $stderr = ([string]$invocation.StandardErrorContent).Trim()
         throw "API development candidate verification failed: status=$($invocation.Status) stderr=$stderr"
     }
+    $mailReceipt = @(([string]$invocation.StandardOutputContent -split '\r?\n') | Where-Object {
+        $_ -ceq "DEVELOPMENT_MAIL_PASS remaining=0" -or
+        ($ExpectedReleaseId.EndsWith("-run-0-0") -and $_ -ceq "DEVELOPMENT_MAIL_LEGACY_BOOTSTRAP")
+    })
+    if ($mailReceipt.Count -ne 1) { throw "Missing or ambiguous development mail receipt." }
+    Write-Host $mailReceipt[0]
 
     & (Join-Path $ScriptRoot "run-api-development-smoke.ps1") `
         -InstanceId $instanceId `

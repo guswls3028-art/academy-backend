@@ -2,7 +2,7 @@
 # /dev 콘솔 운영 알림 cron — check_dev_alerts (5분 주기).
 #
 # 룰: 사용자 5xx·화면 오류·문제 신고 / 만료 D-3 / 결제·worker 운영 위험 / 미답변 BUG/FB
-# 외부 알림 없이 규칙별 건수를 기록한다. 검사 또는 감사 기록 오류는 실패 처리한다.
+# 운영자 메일은 검증된 종류별 건수와 고정된 콘솔 주소만 전송한다.
 # --silent 콘솔에는 규칙 키와 건수만 남기고 사용자 작성 내용은 출력하지 않는다.
 # 모든 호출은 OpsAuditLog `cron.check_dev_alerts` 로 기록.
 #
@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "PDF 정리와 푸시 처리를 건너뛰고 운영 상태만 점검"
+        description: "PDF 정리, 푸시와 메일 발송을 건너뛰고 운영 상태만 점검"
         required: false
         default: "false"
       full_rules:
@@ -120,6 +120,9 @@ jobs:
           AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text --region ${{ env.AWS_REGION }})
           ECR_HOST="${AWS_ACCOUNT_ID}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com"
           ECR_IMAGE="${ECR_HOST}/academy-api@${API_DIGEST}"
+          if [ "$DRY_RUN" = false ]; then
+            echo "mail_image=$ECR_IMAGE" >> "$GITHUB_OUTPUT"
+          fi
           SSM_PARAMS=$(jq -n --arg region "$AWS_REGION" --arg image "$ECR_IMAGE" \
             --arg dry "$DRY_RUN" --arg full "$FULL_RULES" \
             --rawfile script scripts/v1/inline/run-dev-alerts-cron.sh \
@@ -175,3 +178,10 @@ jobs:
 
           echo "::error::SSM command timed out"
           exit 1
+
+      - name: Deliver developer requests and alerts
+        if: ${{ !cancelled() && steps.run.outputs.mail_image != '' && vars.ACADEMY_DEVELOPER_MAIL == 'enabled' }}
+        env:
+          INSTANCE_ID: ${{ steps.instance.outputs.id }}
+          ECR_IMAGE: ${{ steps.run.outputs.mail_image }}
+        run: python3 scripts/v1/send_developer_mail.py

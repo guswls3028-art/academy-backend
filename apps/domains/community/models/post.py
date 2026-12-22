@@ -11,6 +11,7 @@ SUPPORT_TITLE_PREFIXES = {
     "[FB]": "feedback",
     "[FEEDBACK]": "feedback",
 }
+LANDING_DESIGN_TITLE_PREFIX = "[FB] [홈페이지 디자인 요청]"
 
 
 def platform_support_kind_q(kind: str):

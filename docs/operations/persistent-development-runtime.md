@@ -667,7 +667,11 @@ OpenAI source/게시 권한은 [공급자 전환 계약](openai-provider.md)이 
    운영 활성화의 호환성/이력 보존 조건은 [OMR 소유 문서](../domain/omr.md#채점된-종이의-학생-귀속-정정)를 따른다.
 3. `deploy-api-development.ps1`이 새 candidate 인스턴스를 만들고 migration, DB 역할,
    운영 DB 접근 거부, 개발 큐, 개발 R2와 운영 R2 접근 거부, Redis, `/healthz`,
-   `/health`, 정확한 API/Tools/AI digest를 검증한다.
+   `/health`, 정확한 API/Tools/AI digest를 검증한다. 후보 API에서 합성 학원 교직원의
+   일반·디자인 문의를 등록하고 메일 예약, 만료 후 회수, 중복 접수 방지와 완료 기록을
+   검사한다. 외부 발행은 모의 처리하고 해당 시나리오의 행만 사용한다. 롤백 후
+   `DEVELOPMENT_MAIL_PASS remaining=0`가 필요하다. 이전 이미지로 개발 환경을 초기화하는
+   `-run-0-0` 실행만 메일 모듈이 없을 때 `DEVELOPMENT_MAIL_LEGACY_BOOTSTRAP`을 허용한다.
 4. `run-api-development-smoke.ps1`이 합성 학생 XLSX 파싱, 혼합 PDF의 4장 반전 PPTX 생성·재열기,
    API와 AI worker 설정 경로 각각에서 개발 R2 객체 put/get/delete를 실행하고
    각 처리시간을 기록한다.

@@ -109,6 +109,20 @@ def test_development_gate_runs_synthetic_excel_ppt_and_r2_review() -> None:
     assert "/academy/api/env" not in smoke
 
 
+def test_developer_mail_smoke_uses_verified_api_before_promotion() -> None:
+    deploy = DEPLOY.read_text(encoding="utf-8-sig")
+    start = deploy.index("docker exec -i academy-api python - <<'MAIL_PY'")
+    assert deploy.index("assert production_connect is False") < deploy.index('[ "$api_image" = "__API_IMAGE__" ]') < start
+    assert start < deploy.index("echo DEVELOPMENT_RUNTIME_PASS") < deploy.index("run-api-development-smoke.ps1")
+    program = deploy[start:].split("\n", 1)[1].split("\nMAIL_PY", 1)[0]
+    compile(program, "developer-mail-smoke", "exec")
+    assert 'release.endswith("-run-0-0") and find_spec("apps.core.services.developer_mail") is None' in program
+    assert 'run(release=release, production_database="__PRODUCTION_DATABASE__")' in program
+    assert '$remote.Replace("__RELEASE_ID__", $ExpectedReleaseId)' in deploy
+    assert '$_ -ceq "DEVELOPMENT_MAIL_PASS remaining=0"' in deploy
+    assert deploy.index("$mailReceipt.Count -ne 1") < deploy.index("run-api-development-smoke.ps1")
+
+
 def test_login_uat_cleanup_reuses_exact_owned_development_instance_and_requires_zero_residue() -> None:
     source = LOGIN_UAT_CLEANUP.read_text(encoding="utf-8-sig")
     contract = LOGIN_UAT_CLEANUP_CONTRACT.read_text(encoding="utf-8-sig")
