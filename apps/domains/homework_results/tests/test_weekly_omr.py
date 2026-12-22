@@ -10,17 +10,16 @@ from django.urls import resolve
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from apps.core.models import Tenant, TenantMembership, Program
-from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.domains.homework_results.models import Homework, WeeklyOmrResponse
 from apps.domains.homework_results.views.weekly_omr import StaffWeeklyOmr, StudentWeeklyOmrDays, StudentWeeklyOmrSubmit
 from apps.support.submissions.dependencies import homework_submission_revisions
 
 
-@patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
 class WeeklyOmrTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.tenant = Tenant.objects.create(id=12, code="jeongseongwon-lab", name="QA", is_active=True)
+        cls.tenant = Tenant.objects.create(code="qa-weekly-school", name="QA", is_active=True)
         user_model = get_user_model()
         cls.staff = user_model.objects.create_user(username="qa-omr-staff", tenant=cls.tenant, is_staff=True)
         cls.user = user_model.objects.create_user(username="qa-omr-student", tenant=cls.tenant)
@@ -130,7 +129,7 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(self.call(StudentWeeklyOmrDays, "get", user=self.staff).status_code, 403)
         with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
             self.assertEqual(self.call(StaffWeeklyOmr, "get", homework_id=self.homework.id).status_code, 200)
-        self.tenant.code = "different-tenant"
+        Program.objects.filter(tenant=self.tenant).update(is_active=False)
         self.assertEqual(self.call(StaffWeeklyOmr, "get", homework_id=self.homework.id).status_code, 404)
 
     def test_local_deadline_and_first_submission_survive_resubmission(self):
@@ -292,17 +291,19 @@ class WeeklyOmrTests(TestCase):
         expected = client.get(url, {"enrollment_id": self.enrollment.pk})
         self.assertEqual([d["homework_id"] for d in expected.data["days"]], [self.homework.pk])
 
-    def test_development_canary_requires_active_program_and_explicit_flag(self):
-        tenant = Tenant.objects.create(code="qa-jsw-canary", name="QA", is_active=True)
-        self.assertFalse(jsw_enabled(tenant))
-        Program.objects.update_or_create(tenant=tenant, defaults={"feature_flags": {"jsw_academy": True}, "is_active": True})
-        self.assertTrue(jsw_enabled(tenant))
+    def test_active_programs_work_without_flags_and_fail_closed_when_unavailable(self):
+        tenant = Tenant.objects.create(code="another-school", name="QA")
         with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
-            self.assertFalse(jsw_enabled(tenant))
-        tenant.is_active = False
-        self.assertFalse(jsw_enabled(tenant))
-        self.tenant.pk = 999
-        self.assertFalse(jsw_enabled(self.tenant))
+            self.assertTrue(learning_features_enabled(tenant))
+            self.assertTrue(learning_features_enabled(self.tenant))
+        self.assertFalse(learning_features_enabled(None))
+        self.assertFalse(learning_features_enabled(Tenant(code="unsaved")))
+        Program.objects.filter(tenant=tenant).update(is_active=False)
+        self.assertFalse(learning_features_enabled(tenant))
+        Program.objects.filter(tenant=tenant).delete()
+        self.assertFalse(learning_features_enabled(tenant))
+        self.tenant.is_active = False
+        self.assertFalse(learning_features_enabled(self.tenant))
 
     def test_comment_revisions_are_shared_only_by_the_same_session_and_student(self):
         self.config()

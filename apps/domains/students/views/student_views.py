@@ -11,6 +11,7 @@ from django.contrib.auth import get_user_model
 from django.db.models import Exists, F, OuterRef, Value
 from django.db.models.functions import NullIf, Trim
 
+from drf_spectacular.utils import extend_schema
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -70,6 +71,8 @@ from ..serializers import (
     StudentDetailSerializer,
     AddTagSerializer,
     StudentBulkCreateSerializer,
+    ActiveStudentDeletionSerializer,
+    StudentPermanentDeletionResultSerializer,
 )
 
 logger = logging.getLogger(__name__)
@@ -371,7 +374,7 @@ class StudentViewSet(ModelViewSet):
                 raise AccountNoticeDeliveryFailed()
 
     # ------------------------------
-    # DELETE: 소프트 삭제 (30일 보관)
+    # DELETE: 퇴원 보관 (자동 영구 삭제 없음)
     # ------------------------------
     @transaction.atomic
     def destroy(self, request, *args, **kwargs):
@@ -683,7 +686,7 @@ class StudentViewSet(ModelViewSet):
     )
     def bulk_delete(self, request):
         """
-        선택 학생 일괄 소프트 삭제 (30일 보관)
+        선택 학생 일괄 퇴원 보관 (자동 영구 삭제 없음)
         POST body: { "ids": [1, 2, 3, ...] }
         """
         ids = _bulk_lifecycle_ids(request.data, maximum_count=200)
@@ -762,10 +765,22 @@ class StudentViewSet(ModelViewSet):
         POST body: { "ids": [1, 2, 3, ...] }
         """
         ids = _bulk_lifecycle_ids(request.data)
+        return self._permanent_delete(request.tenant, ids)
 
-        tenant = request.tenant
+    @extend_schema(request=ActiveStudentDeletionSerializer, responses=StudentPermanentDeletionResultSerializer)
+    @action(detail=False, methods=["post"], url_path="bulk_permanent_delete_active")
+    def bulk_permanent_delete_active(self, request):
+        """확인한 재원생만 일괄 영구 삭제합니다. 보관 중이거나 소속이 다른 학생이 있으면 전체 취소합니다."""
+        ids = _bulk_lifecycle_ids(request.data, maximum_count=200)
+        confirmation = ActiveStudentDeletionSerializer(data=request.data)
+        confirmation.is_valid(raise_exception=True)
+        return self._permanent_delete(request.tenant, ids, confirmed_active_count=confirmation.validated_data["confirmed_count"])
+
+    def _permanent_delete(self, tenant, ids, *, confirmed_active_count=None):
         try:
-            result = permanently_delete_students(tenant=tenant, student_ids=ids)
+            result = permanently_delete_students(
+                tenant=tenant, student_ids=ids, confirmed_active_count=confirmed_active_count,
+            )
         except StudentLifecycleError as exc:
             return Response(
                 {"code": exc.code, "detail": exc.detail},

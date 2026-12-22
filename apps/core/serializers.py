@@ -80,6 +80,7 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 class ProgramPublicSerializer(serializers.ModelSerializer):
+    learning_features_enabled = serializers.SerializerMethodField()
     tenantCode = serializers.SerializerMethodField()
     isPlatformAdmin = serializers.SerializerMethodField()
 
@@ -88,6 +89,7 @@ class ProgramPublicSerializer(serializers.ModelSerializer):
         fields = [
             "tenantCode",
             "isPlatformAdmin",
+            "learning_features_enabled",
             "display_name",
             "brand_key",
             "login_variant",
@@ -95,6 +97,11 @@ class ProgramPublicSerializer(serializers.ModelSerializer):
             "ui_config",
             "is_active",
         ]
+
+    def get_learning_features_enabled(self, obj: Program) -> bool:
+        from apps.core.services.learning_features import learning_features_enabled
+
+        return learning_features_enabled(obj.tenant, program=obj)
 
     def get_tenantCode(self, obj: Program) -> str:
         tenant = getattr(obj, "tenant", None)

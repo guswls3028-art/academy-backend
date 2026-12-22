@@ -1,17 +1,17 @@
-"""Projection and access rules for Jeongseongwon's weekly booklet."""
+"""Projection and access rules for weekly booklets."""
 from datetime import date
 
 from django.db.models import F, OuterRef, Subquery
 from django.http import Http404
 from django.utils import timezone
 
-from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.domains.homework_results.models import Homework, WeeklyOmrResponse
 from apps.support.homework_results.weekly_omr_dependencies import weekly_omr_assignments
 
 
 def weekly_omr_enabled(tenant):
-    return jsw_enabled(tenant)
+    return learning_features_enabled(tenant)
 
 
 def require_weekly_omr(request):

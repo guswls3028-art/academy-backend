@@ -252,19 +252,17 @@ class LectureRangePrintTests(TestCase):
             self.assertEqual(response.status_code, 404)
         self.assertEqual(self.request("post", path + "retry/", tenant=foreign, user=other_admin).status_code, 404)
 
-    def enable_custom(self):
-        apps.get_model("core", "Program").objects.update_or_create(
-            tenant=self.tenant, defaults={"feature_flags": {"jsw_academy": True}, "is_active": True},
-        )
+    def set_program_active(self, active):
+        apps.get_model("core", "Program").objects.filter(tenant=self.tenant).update(is_active=active)
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_single_range_hwpx_requires_authorization_and_only_signs_the_child(self):
         payload = {**self.payload, "students": self.payload["students"][:1], "output_format": "hwpx"}
         for value in (None, "hwp", "zip", "PDF", ""):
             self.assertEqual(self.request("post", "batches/", {**payload, "output_format": value}).status_code, 400)
+        self.set_program_active(False)
         self.assertEqual(self.request("post", "batches/", payload).status_code, 403)
         self.assertFalse(WrongNoteBatch.objects.exists())
-        self.enable_custom()
+        self.set_program_active(True)
         created = self.request("post", "batches/", payload)
         self.assertEqual(created.data["output_format"], "hwpx")
         self.assertEqual(self.consume(), "DONE")
@@ -276,12 +274,10 @@ class LectureRangePrintTests(TestCase):
         self.assertEqual(self.sign.call_args.kwargs["content_type"], "application/vnd.hancom.hwpx")
         self.archive_upload.assert_not_called()
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_hwpx_batch_preserves_each_student_and_combines_the_same_sections_and_media(self):
         from hwpx import HwpxDocument, validate_package
         from lxml import etree
 
-        self.enable_custom()
         payload = {**self.payload, "output_format": "hwpx", "document_options": {"title": "Final & Review"}}
         batch_id = self.request("post", "batches/", payload).data["id"]
         self.assertEqual(self.request("post", "batches/", payload).data["id"], batch_id)
@@ -334,15 +330,14 @@ class LectureRangePrintTests(TestCase):
         self.assertEqual([r[:2] for r in result], [r[:2] for group in originals for r in group])
         with HwpxDocument.open(merged) as document:
             self.assertEqual(len(document.sections), len(result))
-        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
-            self.assertEqual(self.request("get", download, combined).status_code, 403)
-            self.assertEqual(self.request("post", path + "retry/").status_code, 403)
+        self.set_program_active(False)
+        self.assertEqual(self.request("get", download, combined).status_code, 403)
+        self.assertEqual(self.request("post", path + "retry/").status_code, 403)
+        self.set_program_active(True)
         docs.filter(pk=docs[0].pk).update(file_path="tenants/0/results/wrong-notes/1.hwpx")
         self.assertEqual(self.request("get", download, combined).status_code, 404)
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_partial_hwpx_archive_failure_removes_sibling_and_retries_in_original_format(self):
-        self.enable_custom()
         payload = {**self.payload, "output_format": "hwpx"}
         batch_id = self.request("post", "batches/", payload).data["id"]
         path = f"batches/{batch_id}/"
@@ -369,9 +364,7 @@ class LectureRangePrintTests(TestCase):
         for params in ({}, {"variant": "combined"}):
             self.assertIn(self.request("get", path + "download/", params).data["url"], self.objects)
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_wrong_student_file_fails_closed_before_any_archive_upload(self):
-        self.enable_custom()
         batch_id = self.request("post", "batches/", {**self.payload, "output_format": "hwpx"}).data["id"]
         self.assertEqual(self.consume(), "DONE")
         key = WrongNotePDF.objects.get(status="DONE").file_path
@@ -385,8 +378,8 @@ class LectureRangePrintTests(TestCase):
         self.assertEqual(self.request("get", f"batches/{batch_id}/download/").status_code, 409)
         self.sign.assert_not_called()
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_options_are_authorized_and_data_only_on_single_and_batch(self):
+        self.set_program_active(False)
         for path, payload in [("documents/", {"enrollment_id": self.students[0].pk}), ("batches/", self.payload)]:
             denied = self.request("post", path, {**payload, "document_options": {"title": "Review"}})
             self.assertEqual(denied.status_code, 403)
@@ -395,9 +388,7 @@ class LectureRangePrintTests(TestCase):
                 self.assertEqual(self.request("post", path, {**payload, "document_options": raw}).status_code, 400)
         self.assertFalse(WrongNotePDF.objects.exists())
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_custom_batch_pdf_reuses_only_identical_settings_and_retries_unchanged(self):
-        self.enable_custom()
         settings = {"title": "Second review", "accent": "#16465c", "writing_space_mm": 0}
         payload = {**self.payload, "document_options": settings}
         batch = self.request("post", "batches/", payload)
@@ -413,8 +404,9 @@ class LectureRangePrintTests(TestCase):
             self.assertIn("Second review", pdf[0].get_text())
             self.assertNotIn("풀이 공간", pdf[1].get_text())
             self.assertEqual(tuple(round(v*255) for v in pdf[0].get_drawings()[0]["fill"]), (22, 70, 92))
-        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
-            self.assertEqual(self.consume(), "FAILED")
+        self.set_program_active(False)
+        self.assertEqual(self.consume(), "FAILED")
+        self.set_program_active(True)
         self.assertEqual(self.request("post", f"batches/{pk}/retry/").status_code, 202)
         self.assertEqual(self.consume(), "DONE")
         self.assertEqual(WrongNotePDF.objects.filter(batch_id=pk, document_options=settings).count(), 3)
@@ -425,9 +417,7 @@ class LectureRangePrintTests(TestCase):
         self.assertEqual(default.data["id"], self.request("post", "batches/", {**self.payload, "document_options": {}}).data["id"])
         self.assertFalse(WrongNotePDF.objects.filter(batch_id=default.data["id"], document_options__isnull=False).exists())
 
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_custom_single_hwpx_is_read_from_saved_job_by_worker(self):
-        self.enable_custom()
         enrollment = self.students[0]
         question = apps.get_model("exams", "ExamQuestion").objects.get(sheet__exam=self.exam, number=1)
         result = Result.objects.create(enrollment=enrollment, target_type="exam", target_id=self.exam.pk, total_score=0, max_score=5)

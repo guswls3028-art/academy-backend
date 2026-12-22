@@ -1,22 +1,20 @@
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.core.services.jsw_academy import TENANT_CODE, TENANT_ID
 from apps.core.models import Tenant, TenantDomain, TenantMembership
 from apps.domains.results.models import ExamAttempt, Result, ResultFact, ResultItem, ReviewExamReportProfile
 
 
-HOST = "qa-jsw.example.test"
+HOST = "qa-results-test.example.test"
 
 
-@override_settings(BILLING_EXEMPT_TENANT_IDS={TENANT_ID})
 class ReviewExamReportTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.tenant = Tenant.objects.create(id=TENANT_ID, code=TENANT_CODE, name="QA", is_active=True)
+        cls.tenant = Tenant.objects.create(code="qa-results-school", name="QA", is_active=True)
         TenantDomain.objects.create(tenant=cls.tenant, host=HOST, is_primary=False)
         cls.other = Tenant.objects.create(code="qa-report-other", name="QA", is_active=True)
         TenantDomain.objects.create(tenant=cls.other, host="qa-report.example.test", is_primary=False)

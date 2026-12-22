@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndStaff
-from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.domains.results.models import WrongNoteTemplate
 from apps.domains.results.services.wrong_note_document_options import normalize_options
 from apps.domains.results.throttles import WrongNotePDFCreateThrottle
@@ -44,7 +44,7 @@ class StaffForms(APIView):
 
     def check_permissions(self, request):
         super().check_permissions(request)
-        if not jsw_enabled(request.tenant):
+        if not learning_features_enabled(request.tenant):
             raise PermissionDenied("이 학원에서는 오답노트 양식을 저장할 수 없습니다.")
 
     def forms(self):

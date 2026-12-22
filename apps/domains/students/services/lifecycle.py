@@ -599,8 +599,14 @@ def permanently_delete_students(
     *,
     tenant,
     student_ids: Iterable[int],
+    confirmed_active_count: int | None = None,
 ) -> StudentPermanentDeleteResult:
+    """Existing callers select archived students only. Active deletion requires an exact selection."""
     ids = validate_student_lifecycle_ids(student_ids)
+    active_only = confirmed_active_count is not None
+    if active_only and (type(confirmed_active_count) is not int or not 1 <= confirmed_active_count <= 200
+                        or confirmed_active_count != len(ids)):
+        raise StudentLifecycleError("invalid_student_count", "선택한 학생 수를 다시 확인해 주세요.")
 
     if not tenant:
         raise StudentLifecycleError("tenant_required", "tenant가 필요합니다.")
@@ -613,7 +619,7 @@ def permanently_delete_students(
             Student.objects.filter(
                 tenant=tenant,
                 id__in=ids,
-                deleted_at__isnull=False,
+                deleted_at__isnull=active_only,
                 user__isnull=False,
             ).values_list("user_id", flat=True)
         )
@@ -627,9 +633,21 @@ def permanently_delete_students(
             Student.objects.select_for_update().filter(
                 tenant=tenant,
                 id__in=ids,
-                deleted_at__isnull=False,
-            ).select_related("user")
+                deleted_at__isnull=active_only,
+            ).select_related("user").order_by("id")
         )
+        if active_only:
+            if len(to_delete) != confirmed_active_count:
+                raise StudentLifecycleError(
+                    "student_selection_changed", "학생 목록이 변경되었습니다. 새로고침 후 대상을 다시 확인해 주세요.",
+                )
+            # Preserve withdrawal invariants without queuing a withdrawal notification.
+            # All changes roll back if even one permanent deletion is blocked.
+            now = timezone.now()
+            to_delete = [
+                soft_delete_student(student, tenant=tenant, deleted_at=now).student
+                for student in to_delete
+            ]
         if not to_delete:
             return StudentPermanentDeleteResult(0, tuple(), tuple())
 

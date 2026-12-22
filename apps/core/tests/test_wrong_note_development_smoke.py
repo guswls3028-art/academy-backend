@@ -64,7 +64,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         from apps.core.services.wrong_note_development_scenario import (
             api, expected_answer, login, verify_manual_grades, verify_mixed_review, verify_student_exam,
             verify_roster_and_homework, verify_offline_answers, verify_domain_lists,
-            enable_jsw_scenario, verify_jsw_reports, verify_custom_hwpx,
+            require_learning_scenario, verify_learning_reports, verify_custom_hwpx,
         )
         from apps.domains.enrollment.models import Enrollment
         from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestionProposal
@@ -111,8 +111,8 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
 
             seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant)
             with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"), self.assertRaises(CommandError):
-                enable_jsw_scenario(tenant, seal)
-            enable_jsw_scenario(tenant, seal)
+                require_learning_scenario(tenant, seal)
+            require_learning_scenario(tenant, seal)
             objects = {}
 
             def consume(model):
@@ -145,7 +145,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
                 self.assertEqual(WrongNotePDF.objects.get(enrollment=enrollment).status, "DONE")
             peer = Enrollment.objects.filter(tenant=tenant, lecture=enrollment.lecture).exclude(pk=enrollment.pk).get()
             homework = Homework.objects.get(session=first, tenant=tenant, title="합성 배정")
-            receipt = verify_jsw_reports(staff, tenant, password, exam, homework, enrollment, peer)
+            receipt = verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer)
             self.assertTrue(all(receipt.values()))
             exam.sessions.add(second)
             graded_exam_id = verify_manual_grades(staff, tenant, enrollment, first)

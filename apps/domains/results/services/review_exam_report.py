@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from django.db.models import Exists, OuterRef, Q
 from django.http import Http404
 
-from apps.core.services.jsw_academy import jsw_enabled, question_fields, school_key
+from apps.core.services.learning_features import learning_features_enabled, question_fields, school_key
 from apps.domains.results.models import ResultFact, ResultItem, ReviewExamReportProfile
 from apps.domains.results.services.exam_analysis_metrics import load_analysis_scores
 from apps.domains.results.services.omr_subjective_completion import pending_omr_result_ids
@@ -13,7 +13,7 @@ from apps.support.results.review_exam_dependencies import question_counts, repor
 
 def require_review(request):
     tenant = getattr(request, "tenant", None)
-    if not jsw_enabled(tenant):
+    if not learning_features_enabled(tenant):
         raise Http404
 
 

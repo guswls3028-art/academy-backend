@@ -3,7 +3,7 @@ from fractions import Fraction
 
 from django.db.models import OuterRef, Subquery
 
-from apps.core.services.jsw_academy import question_fields, school_key
+from apps.core.services.learning_features import question_fields, school_key
 from apps.domains.homework_results.models import WeeklyOmrComment, WeeklyOmrResponse
 from apps.domains.homework_results.services.weekly_omr import assignments, question_types_for
 

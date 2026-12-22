@@ -329,6 +329,30 @@ class AddTagSerializer(serializers.Serializer):
     tag_id = serializers.IntegerField()
 
 
+class ActiveStudentDeletionSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=200)
+    confirmed_count = serializers.IntegerField(min_value=1, max_value=200)
+
+    def validate(self, attrs):
+        # Inspect raw values as DRF integer coercion also accepts whole floats.
+        ids = self.initial_data["ids"]
+        count = self.initial_data["confirmed_count"]
+        if (type(count) is not int or not isinstance(ids, list) or any(type(pk) is not int for pk in ids)
+                or len(ids) != count or len(set(ids)) != count):
+            raise serializers.ValidationError("중복 없이 선택한 학생과 인원을 다시 확인해 주세요.")
+        return attrs
+
+
+class StudentStorageCleanupSerializer(serializers.Serializer):
+    pending = serializers.IntegerField()
+    failed = serializers.IntegerField()
+
+
+class StudentPermanentDeletionResultSerializer(serializers.Serializer):
+    deleted = serializers.IntegerField()
+    storage_cleanup = StudentStorageCleanupSerializer()
+
+
 class StudentBulkItemSerializer(serializers.Serializer):
     """엑셀 일괄 등록용 단일 학생 데이터"""
 

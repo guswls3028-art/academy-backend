@@ -23,7 +23,7 @@ from rest_framework.views import APIView
 
 from academy.adapters.db.django import repositories_ai
 from apps.core.permissions import TenantResolvedAndStaff
-from apps.core.services.jsw_academy import teacher_drafts_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.infrastructure.storage.r2 import delete_object_r2_storage, upload_fileobj_to_r2_storage
 from apps.support.tools.ai_dependencies import dispatch_tools_ai_job
 
@@ -86,7 +86,7 @@ class TeacherDraftBase(APIView):
 
     def check_permissions(self, request):
         super().check_permissions(request)
-        if not teacher_drafts_enabled(request.tenant):
+        if not learning_features_enabled(request.tenant):
             raise Http404
 
     def finalize_response(self, request, response, *args, **kwargs):

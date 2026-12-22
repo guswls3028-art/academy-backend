@@ -846,10 +846,10 @@ def generate_and_store_wrong_note_pdf(
     deadline_monotonic = time.monotonic() + PDF_GENERATION_DEADLINE_SECONDS
     options = getattr(job, "document_options", None)
     if options or (getattr(job, "batch_id", None) and getattr(job, "output_format", "pdf") == "hwpx"):
-        from apps.core.services.jsw_academy import jsw_enabled
+        from apps.core.services.learning_features import learning_features_enabled
         from apps.domains.results.services.wrong_note_document_options import normalize_options
 
-        if not jsw_enabled(tenant):
+        if not learning_features_enabled(tenant):
             raise WrongNotePDFStaleError("학원의 맞춤 양식 사용 권한을 확인해 주세요.")
         try:
             options = normalize_options(options)

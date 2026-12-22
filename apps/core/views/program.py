@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 
 from drf_yasg.utils import swagger_auto_schema
+from drf_spectacular.utils import extend_schema
 
 from apps.core.permissions import (
     TenantResolved,
@@ -42,6 +43,7 @@ class ProgramView(APIView):
       - 해당 tenant의 Program만 수정 가능 (1:1)
     """
 
+    @extend_schema(responses=ProgramPublicSerializer)
     @swagger_auto_schema(auto_schema=None)
     def get(self, request):
         tenant = getattr(request, "tenant", None)
@@ -83,6 +85,7 @@ class ProgramView(APIView):
                 status=500,
             )
 
+    @extend_schema(request=ProgramUpdateSerializer, responses=ProgramPublicSerializer)
     @swagger_auto_schema(auto_schema=None)
     def patch(self, request):
         tenant = getattr(request, "tenant", None)

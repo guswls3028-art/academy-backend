@@ -36,7 +36,7 @@ HTTP와 운영 명령은 생명주기 서비스를 호출하는 compatibility fa
 
 | 축 | 저장값 | 의미 |
 |---|---|---|
-| 학생 삭제 | `Student.deleted_at` | 학생 계정·업무 접근 정지와 복구 가능 상태. 기본 30일 보관, 정성원영어는 자동 만료 제외 |
+| 학생 삭제 | `Student.deleted_at` | 학생 계정·업무 접근 정지와 복구 가능 상태. 모든 학원에서 자동 만료 없이 보관 |
 | 계정 접근 | `User.is_active` + 현재 tenant의 `TenantMembership.is_active` | 현재 tenant 로그인 가능 여부 |
 | 관리 대상 | `Student.is_managed` | 교직원 목록/업무 분류이며 로그인·수강 권한을 바꾸지 않음 |
 | 강의 수강 | `Enrollment.status` | 강의별 `ACTIVE`/`PENDING`/`INACTIVE` 권한 |
@@ -145,11 +145,25 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
 
 현재 facade:
 
-- `StudentViewSet.bulk_permanent_delete`
+- `StudentViewSet.bulk_permanent_delete`는 이미 보관한 학생만 영구 삭제한다.
+- `StudentViewSet.bulk_permanent_delete_active`는 재원생만 영구 삭제한다.
 - `StudentViewSet.bulk_resolve_conflicts`의 delete 후 재등록 경로
 - `StudentViewSet.deleted_duplicates_fix`
 - `check_deleted_student_duplicates --fix`
-- `purge_deleted_students`
+
+인증된 같은 학원의 교직원은 학생을 보관하거나 즉시 영구 삭제할 수 있다.
+개별 DELETE는 기존처럼 퇴원 보관 후 학부모 퇴원 알림을 요청한다.
+`bulk_delete`는 알림 없이 보관한다. 둘 다 기존 복구 경로를 유지한다.
+
+즉시 영구 삭제는 `POST /api/v1/students/bulk_permanent_delete_active/`에
+중복 없는 양의 정수 배열 `ids`(1~200명)와 확인 인원 `confirmed_count`를 보낸다.
+잘못된 수량이나 ID는 400이다. 학원·계정·학생을 잠그고 재원생 명단과 대조한다.
+누락·타 학원·보관 중인 학생이 한 명이라도 있으면 409 `student_selection_changed`로
+전체를 거부한다. 목록을 새로 읽고 대상을 다시 확인한다. 보관 처리와 기존 영구 삭제를
+같은 트랜잭션에서 수행하며 퇴원 알림은 요청하지 않는다. 생성 중인 오답노트나
+보관 자료의 소유권 충돌 등으로 거부되면 보관과 접근 정지까지 모두 되돌린다.
+성공 응답의 `deleted`와 `storage_cleanup.pending/failed`로 삭제 수와 후속 정리 상태를 확인한다.
+`test_bulk_lifecycle_inputs.py`에서 권한·명단·반복 요청과 롤백을 검증한다.
 
 정리 범위:
 
@@ -234,13 +248,19 @@ SSOT: `permanently_delete_students(tenant=..., student_ids=[...])`
 
 ## 5. Retention 운영
 
-- 삭제한 학생은 기본 30일 보관 후 자동 영구 삭제 대상이다. 정성원영어(학원 ID 12와 코드 `jeongseongwon-lab` 동시 일치)의 퇴원생은 `purge_deleted_students`에서 기간과 무관하게 제외한다. 이미 퇴원 처리되어 남은 기록에도 적용한다. 접근 정지·복구 규칙과 교직원의 명시적 영구 삭제 권한·대상 검증은 그대로 유지한다. 이미 영구 삭제된 기록을 복원하지 않는다. `test_bulk_permanent_delete_tenant_isolation.py`가 장기 보관, 타 학원 기본 정리와 명시적 삭제를 검사한다.
-- 운영 스케줄은 EventBridge `academy-v1-purge-soft-deleted`: 매일 03:15 KST.
-- 실행 명령은 API 컨테이너에서 `python manage.py purge_deleted_students`.
-- cleanup intent만 재시도할 때는
-  `python manage.py process_submission_storage_cleanup --limit 1000`을 사용한다.
-  매일 purge 명령도 학생 대상 유무와 무관하게 pending/failed intent를 먼저·후에
-  재시도한다.
+- 학생 기록의 복구 여부를 학원이 결정하도록 30일 뒤 자동 영구 삭제를 폐지했다.
+  기존 퇴원생과 새로 보관하는 학생 모두 기간과 무관하게 보관한다.
+  계정과 업무 접근 정지·복구 규칙은 유지하며 이미 영구 삭제된 기록은 복원하지 않는다.
+  `students.0023`은 필드 설명만 바꾸고 기존 행을 수정하지 않는다.
+- EventBridge `academy-v1-purge-soft-deleted`는 매일 03:15 KST에 API 컨테이너에서
+  호환 명령 `python manage.py purge_deleted_students`를 호출한다.
+  이 명령은 학생을 조회하거나 삭제하지 않고 기존 저장소 정리 요청만 최대 1,000건
+  재시도한다. 기존 `--days` 값은 무시하며 `--dry-run`은 저장소도 건드리지 않는다.
+  영상 정리 일정은 그대로다. 수동 재시도는 `python manage.py process_submission_storage_cleanup --limit 1000`.
+  이전 버전의 예약 명령은 학생을 지울 수 있으므로 롤백 시 이 보관 정책을 유지하는
+  버전으로 복구한다.
+- `test_bulk_permanent_delete_tenant_isolation.py`에서 장기 보관, 수강료 보존,
+  명시적 영구 삭제와 저장소 재시도를 검증한다.
 - 수동 점검:
 
 ```powershell
@@ -344,9 +364,9 @@ Parent를 잠글 수 있다. 학생 생성 API는 PostgreSQL 교착 오류(`40P0
 보장이 아니다. 교체 완료와 구 프로세스 종료를 확인하고, 실제 PostgreSQL에서
 실패 거래의 부분 쓰기 없음, 재시도 성공과 저장·재조회, 기존 학부모 계정 보존을 검증한다.
 
-### 정성원영어 대화의 학생 영구 삭제
+### 학원 대화의 학생 영구 삭제
 
 학생 계정 정리에서 제거 대상으로 판정한 해당 학원의 학생 멤버십에 대해 개인방·본인
 발신과 읽음 기록을 먼저 삭제한다. 다른 반 참여자의 발신 및 다른 학원 멤버십에 속한
 발신은 남는다. 방과 참여자의 학원이 서로 다른 참조가 발견되면 삭제 트랜잭션 전체를
-되돌린다. [대화 권한·회귀 검사](community.md#정성원영어-대화)
+되돌린다. [대화 권한·회귀 검사](community.md#학원-대화)
