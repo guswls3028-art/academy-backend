@@ -724,8 +724,8 @@ processor 완료를 확인하는 TransactionTestCase로 검증한다.
 기존 `SubmissionStorageCleanupIntent` 및 processor를 재사용하며 새 테이블/queue는 없다.
 failed/pending과 15분 이상 stale PROCESSING은 기존 command
 `process_submission_storage_cleanup --limit 1000`으로 재시도하고 cleaned 키는 다시
-삭제하지 않는다. `purge_deleted_students`도 학생 삭제 대상 유무와 무관하게 이
-processor를 먼저 호출한다. `infra/terraform/purge_schedule.tf`의 EventBridge rule
+삭제하지 않는다. `purge_deleted_students`는 이 processor만 호출하며
+퇴원생을 자동으로 삭제하지 않는다. `infra/terraform/purge_schedule.tf`의 EventBridge rule
 `${var.naming_prefix}-purge-soft-deleted`(현재 SSOT `academy-v1-purge-soft-deleted`),
 `cron(15 18 * * ? *)` → target `SsmRunCommandPurgeSoftDeleted` → `tag:Name=academy-v1-api`
 → `docker exec academy-api python manage.py purge_deleted_students`가 기존 예약 실행이다.
@@ -868,12 +868,22 @@ ORM 삭제, 사전 확인 이후 참조 보호, 빈 삭제·명시적 전체 공
 정상 재시도 및 tenant cascade 정리를 검사한다. 실제 isolated 실사용과 정확 후보
 운영 배포·readback은 별도 증거로 확인한다.
 
-## 정성원영어 대화
+## 학원 대화
 
-정성원영어의 학생·학부모와 교직원은 메시지 목록에서 대화를 이어간다.
-서버는 요청에 연결된 활성 학원 ID 12와 코드 `jeongseongwon-lab`, 로그인 계정과 활성 멤버십을 확인한다.
-격리 개발 환경에서는 활성 프로그램에 `jsw_academy: true`를 설정한 `qa-` 학원으로 검증한다.
-이 학원 범위는 [주간지](homework-grading.md)와 [실모 분석표](exam-grading.md)에도 적용된다.
+모든 활성 학원에서 학생·학부모와 교직원이 메시지 목록을 통해 대화한다.
+학원과 프로그램이 모두 활성 상태일 때 공개 프로그램 조회와 수정 응답의
+읽기 전용 필드 `learning_features_enabled`가 참이다. 이 조건은
+[맞춤 오답노트](exam-grading.md#맞춤-오답노트)와 [교사용 AI 초안](teacher-drafts.md)에도
+적용한다. 학원별로 따로 켤 필요가 없다. 정성원영어의
+[실모 분석표](exam-grading.md#정성원영어-전용-실모-분석표)와
+[주간지 OMR](homework-grading.md#정성원영어-전용-주간지-omr)은 별도 권한을 확인한다.
+기존 설정, 브랜딩과 자료는 유지하며 다른 학원으로 복사하지 않는다.
+공통 기능 권한은 개발용 플래그에 의존하지 않는다. API와 작업 처리기는 요청이나
+작업에 연결된 학원과 프로그램의 활성 상태를 다시 확인하며 기능별 역할을 검사한다.
+프로그램 누락이나 비활성 상태에서는 사용을 거부하며, 복구 후 다시 조회한다.
+`test_program_update_integrity.py`와 `test_weekly_omr.py`에서 기본 허용과 차단을 검증한다.
+
+대화에는 로그인 계정과 같은 학원의 활성 멤버십이 필요하다.
 학생은 삭제되지 않은 본인 프로필이 있어야 한다. 같은 학원에 활성 자녀가 연결된 학부모는
 본인과 교직원의 개인방만 사용하며 자녀의 대화와 단체방을 열 수 없다. 학생과 학부모는
 교직원을 선택해 개인방을 열고 교직원은 학생·학부모 여러 명과 각각 별도 방을 열 수 있다.

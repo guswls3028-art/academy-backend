@@ -7,7 +7,7 @@ from django.db.models.functions import Coalesce
 from django.http import Http404
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.learning_features import learning_features_enabled
 from apps.core.models import TenantMembership
 from apps.core.services.tenant_access import STAFF_ROLES
 from apps.domains.community.models import CommunityUserBlock, ReviewChatMessage, ReviewChatRead, ReviewChatRoom
@@ -34,7 +34,7 @@ def active_members(tenant_id):
 
 def actor(request):
     tenant = getattr(request, "tenant", None)
-    if not jsw_enabled(tenant):
+    if not learning_features_enabled(tenant):
         raise Http404
     member = active_members(tenant.pk).filter(user_id=request.user.pk).first()
     if not member:

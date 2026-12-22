@@ -3,14 +3,16 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.core.models import Tenant, TenantMembership
 from apps.core.models.user import user_internal_username
+from apps.core.r2_paths import profile_photo_key
 from apps.domains.parents.test_support import create_parent_account_fixture
 from apps.domains.students.models import Student
+from apps.support.students.lifecycle_dependencies import process_pending_submission_storage_cleanup
 from apps.domains.students.services import (
     StudentLifecycleError,
     permanently_delete_students,
@@ -19,7 +21,7 @@ from apps.domains.students.services import (
 
 
 class BulkStudentLifecycleInputTests(TestCase):
-    actions = ("bulk_delete", "bulk_restore", "bulk_permanent_delete")
+    actions = ("bulk_delete", "bulk_restore", "bulk_permanent_delete", "bulk_permanent_delete_active")
 
     @classmethod
     def setUpTestData(cls):
@@ -132,6 +134,109 @@ class BulkStudentLifecycleInputTests(TestCase):
         self.assertTrue(Student.objects.filter(pk=self.other.pk, tenant=self.foreign).exists())
         self.assertEqual(self.post("bulk_permanent_delete", {"ids": selection}).data["deleted"], 0)
 
+    def test_active_deletion_requires_exact_active_scope_count_and_role(self):
+        action = "bulk_permanent_delete_active"
+        before = self.snapshot()
+        for body in (
+            {"ids": [self.active.pk]},
+            {"ids": [self.active.pk], "confirmed_count": True},
+            {"ids": [self.active.pk], "confirmed_count": 2},
+            {"ids": [self.active.pk, self.active.pk], "confirmed_count": 1},
+            {"ids": [self.active.pk] * 201, "confirmed_count": 201},
+        ):
+            self.assertEqual(self.post(action, body).status_code, 400)
+        for stale in (self.deleted.pk, self.other.pk, 999999):
+            response = self.post(action, {"ids": [self.active.pk, stale], "confirmed_count": 2})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.data["code"], "student_selection_changed")
+        self.assertEqual(self.post("bulk_permanent_delete", {"ids": [self.active.pk]}).data["deleted"], 0)
+        self.client.force_authenticate(user=self.active.user)
+        self.assertEqual(self.post(action, {"ids": [self.active.pk], "confirmed_count": 1}).status_code, 403)
+        self.assertEqual(self.snapshot(), before)
+
+    @patch("apps.domains.students.views.student_views.send_event_notification")
+    def test_active_deletion_is_atomic_retry_safe_and_sends_no_withdrawal(self, notify):
+        action = "bulk_permanent_delete_active"
+        self.assertEqual(self.post("bulk_restore", {"ids": [self.deleted.pk]}).data["restored"], 1)
+        body = {"ids": [self.active.pk, self.deleted.pk], "confirmed_count": 2}
+        before = self.snapshot()
+        with self.captureOnCommitCallbacks(execute=True):
+            with patch("apps.domains.students.services.lifecycle.active_wrong_note_pdf_exists_for_students",
+                       return_value=True):
+                response = self.post(action, body)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.data["code"], "wrong_note_pdf_running")
+            self.assertEqual(self.snapshot(), before)
+            response = self.post(action, body)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data, {"deleted": 2, "storage_cleanup": {"pending": 0, "failed": 0}})
+            self.assertFalse(Student.objects.filter(pk__in=body["ids"]).exists())
+            self.assertTrue(Student.objects.filter(pk=self.other.pk).exists())
+            self.assertEqual(self.post(action, body).status_code, 409)
+        notify.assert_not_called()
+
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
+    def test_profile_photo_survives_archive_restore_and_is_cleaned_only_after_commit(self, delete):
+        key = profile_photo_key(tenant_id=self.tenant.pk, student_id=self.active.pk, unique_id="1234abcd", ext="webp")
+        Student.objects.filter(pk=self.active.pk).update(profile_photo_r2_key=key)
+        body = {"ids": [self.active.pk]}
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.post("bulk_delete", body).data["deleted"], 1)
+            self.assertEqual(Student.objects.get(pk=self.active.pk).profile_photo_r2_key, key)
+            self.assertEqual(self.post("bulk_restore", body).data["restored"], 1)
+            self.assertEqual(Student.objects.get(pk=self.active.pk).profile_photo_r2_key, key)
+        delete.assert_not_called()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.post("bulk_permanent_delete_active", {**body, "confirmed_count": 1})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["storage_cleanup"], {"pending": 1, "failed": 0})
+            delete.assert_not_called()
+        delete.assert_called_once_with(key=key)
+
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
+    def test_profile_photo_scope_mismatch_rolls_back_entire_roster(self, delete):
+        self.assertEqual(self.post("bulk_restore", {"ids": [self.deleted.pk]}).data["restored"], 1)
+        def key(tenant, student):
+            return profile_photo_key(tenant_id=tenant.pk, student_id=student.pk, unique_id="0123abcd", ext="jpg")
+
+        valid = key(self.tenant, self.active)
+        second = key(self.tenant, self.deleted)
+        Student.objects.filter(pk=self.active.pk).update(profile_photo_r2_key=valid)
+        for bad in (key(self.foreign, self.deleted), valid, second + "/../0123abcd.jpg",
+                    second.replace("0123abcd", "legacy"), second + ".exe", " " + second):
+            with self.subTest(bad=bad), self.captureOnCommitCallbacks(execute=True):
+                Student.objects.filter(pk=self.deleted.pk).update(profile_photo_r2_key=bad)
+                before = self.snapshot()
+                response = self.post("bulk_permanent_delete_active", {
+                    "ids": [self.active.pk, self.deleted.pk], "confirmed_count": 2,
+                })
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.data["code"], "storage_cleanup_scope_mismatch")
+                self.assertEqual(self.snapshot(), before)
+        delete.assert_not_called()
+
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
+    def test_profile_photo_with_surviving_owner_is_not_scheduled(self, delete):
+        key = profile_photo_key(tenant_id=self.tenant.pk, student_id=self.deleted.pk, unique_id="0123abcd", ext="png")
+        Student.objects.filter(pk__in=[self.deleted.pk, self.other.pk]).update(profile_photo_r2_key=key)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.post("bulk_permanent_delete", {"ids": [self.deleted.pk]})
+            self.assertEqual(response.data, {"deleted": 1, "storage_cleanup": {"pending": 0, "failed": 0}})
+        self.assertEqual(Student.objects.get(pk=self.other.pk).profile_photo_r2_key, key)
+        delete.assert_not_called()
+
+    @patch("apps.domains.students.services.lifecycle.schedule_detached_storage_cleanup",
+           side_effect=RuntimeError("simulated write failure"))
+    def test_profile_photo_intent_failure_rolls_back_deleted_student(self, schedule):
+        key = profile_photo_key(tenant_id=self.tenant.pk, student_id=self.deleted.pk, unique_id="0123abcd", ext="jpeg")
+        Student.objects.filter(pk=self.deleted.pk).update(profile_photo_r2_key=key)
+        before = self.snapshot()
+        response = self.post("bulk_permanent_delete", {"ids": [self.deleted.pk]})
+        schedule.assert_called_once_with(tenant_id=self.tenant.pk, object_keys=(key,))
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(Student.objects.get(pk=self.deleted.pk).profile_photo_r2_key, key)
+
     def test_soft_delete_existing_limit_and_current_membership_are_preserved(self):
         before = self.snapshot()
         self.assertEqual(self.post("bulk_delete", {"ids": [self.active.pk] * 201}).status_code, 400)
@@ -200,3 +305,26 @@ class BulkStudentLifecycleInputTests(TestCase):
         self.assertEqual(len(response.data["failed"]), 1)
         self.assertNotIn("private-storage-key-qa", response.content.decode())
         self.assertTrue(Student.objects.filter(pk=self.deleted.pk).exists())
+
+
+class StudentPhotoCleanupCommitTests(TransactionTestCase):
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
+    def test_failed_photo_cleanup_is_counted_and_retried_once(self, delete):
+        tenant = Tenant.objects.create(code="qa-photo-cleanup", name="QA")
+        user = get_user_model().objects.create_user(username="qa-photo-student", tenant=tenant)
+        TenantMembership.ensure_active(tenant=tenant, user=user, role="student")
+        student = Student.objects.create(tenant=tenant, user=user, name="QA", ps_number="PHOTO", omr_code="12345678")
+        key = profile_photo_key(tenant_id=tenant.pk, student_id=student.pk, unique_id="deadbeef", ext="gif")
+        Student.objects.filter(pk=student.pk).update(profile_photo_r2_key=key)
+        soft_delete_student(student, tenant=tenant)
+        delete.side_effect = RuntimeError("simulated storage failure")
+        result = permanently_delete_students(tenant=tenant, student_ids=[student.pk])
+        self.assertEqual((result.deleted_count, result.storage_cleanup_pending_count, result.storage_cleanup_failed_count),
+                         (1, 0, 1))
+        self.assertFalse(Student.objects.filter(pk=student.pk).exists())
+        delete.assert_called_once_with(key=key)
+        delete.reset_mock()
+        delete.side_effect = None
+        self.assertEqual(process_pending_submission_storage_cleanup().cleaned, 1)
+        self.assertEqual(process_pending_submission_storage_cleanup().cleaned, 0)
+        delete.assert_called_once_with(key=key)

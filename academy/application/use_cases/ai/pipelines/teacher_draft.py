@@ -16,7 +16,7 @@ def handle_teacher_draft(job):
 
     from academy.adapters.ai.teacher_draft import generate_teacher_draft
     from apps.core.models import Tenant
-    from apps.core.services.jsw_academy import teacher_drafts_enabled
+    from apps.core.services.learning_features import learning_features_enabled
     from apps.core.services.tenant_access import user_has_active_staff_access
     from apps.core.tenant.context import clear_current_tenant, get_current_tenant, set_current_tenant
     from apps.domains.ai.services.quota import consume_ai_quota
@@ -35,7 +35,7 @@ def handle_teacher_draft(job):
             raise ValueError
         set_current_tenant(tenant)
         user = get_user_model().objects.get(pk=user_id, is_active=True)
-        if not teacher_drafts_enabled(tenant) or not user_has_active_staff_access(user, tenant):
+        if not learning_features_enabled(tenant) or not user_has_active_staff_access(user, tenant):
             return AIResult.failed(job.id, "teacher access changed")
         path = download_r2_key_to_tmp(r2_key=key, job_id=job.id)
         if Path(path).stat().st_size > 5_000_000:

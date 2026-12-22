@@ -1,4 +1,4 @@
-"""Access to Jeongseongwon features on an already resolved tenant."""
+"""Jeongseongwon's exam reports and weekly booklet on an already resolved academy."""
 import os
 
 from apps.core.models import Program
@@ -9,25 +9,18 @@ TENANT_CODE = "jeongseongwon-lab"
 
 
 def jsw_enabled(tenant):
-    if not tenant or not tenant.is_active:
+    if not getattr(tenant, "pk", None) or not tenant.is_active:
         return False
+    program = Program.objects.filter(
+        tenant_id=tenant.pk, tenant__code=tenant.code, tenant__is_active=True, is_active=True,
+    )
     if tenant.pk == TENANT_ID and tenant.code == TENANT_CODE:
-        return True
-    # Synthetic canary tenants cannot opt in outside isolated development.
+        return program.exists()
+    # The isolated QA exercises use disposable tenant IDs, never a production identity.
     if os.environ.get("ACADEMY_RUNTIME_ENV") != "development" or not tenant.code.startswith("qa-"):
         return False
-    flags = Program.objects.filter(tenant=tenant, is_active=True).values_list("feature_flags", flat=True).first()
+    flags = program.values_list("feature_flags", flat=True).first()
     return isinstance(flags, dict) and flags.get("jsw_academy") is True
-
-
-def teacher_drafts_enabled(tenant):
-    if jsw_enabled(tenant):
-        return True
-    # Keep ordinary QA screens unchanged while exercising the teacher workflow on a sealed FE run.
-    return bool(tenant and tenant.is_active and os.environ.get("ACADEMY_RUNTIME_ENV") == "development"
-                and tenant.code.startswith("qa-ymath-realuse-fe-")
-                and Program.objects.filter(tenant=tenant, is_active=True,
-                                           feature_flags__teacher_drafts_qa=True).exists())
 
 
 def question_fields(label):

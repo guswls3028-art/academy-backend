@@ -57,10 +57,10 @@ def request_document_options(request):
 def authorized_document_options(tenant, options, *, output_format="pdf"):
     if not options:
         return None
-    from apps.core.services.jsw_academy import jsw_enabled
+    from apps.core.services.learning_features import learning_features_enabled
     from rest_framework.exceptions import PermissionDenied
 
-    if not jsw_enabled(tenant):
+    if not learning_features_enabled(tenant):
         raise PermissionDenied("이 학원에서는 맞춤 오답노트 양식을 사용할 수 없습니다.")
     if options.get("template_id"):
         from apps.domains.results.models import WrongNoteTemplate

@@ -252,7 +252,7 @@ class Student(TimestampModel):
         null=True,
         blank=True,
         db_index=True,
-        help_text="삭제일시. 설정 시 30일 보관 후 자동 삭제",
+        help_text="퇴원 보관 일시. 명시적으로 영구 삭제할 때까지 보관",
     )
 
     schedule_hidden_before = models.DateField(

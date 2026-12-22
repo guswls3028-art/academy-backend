@@ -23,6 +23,23 @@ class ProgramUpdateIntegrityTests(TestCase):
         force_authenticate(request, user=self.owner)
         return ProgramView.as_view()(request)
 
+    def test_learning_features_follow_public_program_and_tenant_without_opt_in(self):
+        def bootstrap():
+            request = APIRequestFactory().get("/api/v1/core/program/")
+            request.tenant = self.tenant
+            return ProgramView.as_view()(request).data["learning_features_enabled"]
+
+        self.assertIs(bootstrap(), True)
+        # No user-editable program flag can grant or revoke these tools.
+        response = self.update({"display_name": "School", "learning_features_enabled": False})
+        self.assertIs(response.data["learning_features_enabled"], True)
+        self.assertNotIn("learning_features_enabled", response.data["feature_flags"])
+        Program.objects.filter(pk=self.program.pk).update(is_active=False)
+        self.assertIs(bootstrap(), False)
+        Program.objects.filter(pk=self.program.pk).update(is_active=True)
+        Tenant.objects.filter(pk=self.tenant.pk).update(is_active=False)
+        self.assertIs(bootstrap(), False)
+
     def test_branding_patch_preserves_concurrent_cancellation_and_other_settings(self):
         stale = Program.objects.get(pk=self.program.pk)
         Program.objects.filter(pk=self.program.pk).update(
