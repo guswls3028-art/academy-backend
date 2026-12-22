@@ -168,7 +168,9 @@ preview→confirm 경로에서 선생이 명시적으로 확인한 경우에만 
 
 - 모든 알림톡 큐 payload는 계속 `OWNER_TENANT_ID`와 공용 template ID로 정규화하며, 원 업무 테넌트는 서명된 `source_tenant_id`로 보존한다.
 - worker는 공용 template 허용 검증을 먼저 끝낸 뒤 provider 호출 직전에만 `AlimtalkChannelBinding`을 조회한다. binding이 `active`이고 같은 공용 template ID의 `AlimtalkTemplateBinding`이 `APPROVED`이며 source/channel 본문 지문이 같을 때만 tenant PFID/template ID로 치환한다.
-- 검수 중(`pending_templates`)에는 공용 owner 채널을 계속 사용한다. 활성 binding의 템플릿 매핑이 없거나 지문이 달라졌으면 API/UI에 `suspended`로 투영하고 공용으로 조용히 되돌리지 않고 fail-closed한다.
+- 검수 중(`pending_templates`)에는 공용 owner 채널을 계속 사용한다. 활성 채널은 아래 기준으로 필요한 양식이 빠졌거나 승인·지문 검증에 실패하면 API/UI에 `suspended`로 표시한다. 실제 발송은 요청한 양식마다 검증하고 공용 채널로 우회하지 않는다.
+- 메시지 화면의 **알림톡 보내기**와 설정의 **발송 상태 확인**은 같은 학원의 필수 양식을 기준으로 한다. 통합 양식과 가입·인증 등 공용 필수 양식은 항상 포함한다. `TENANT_OPT_IN_AUTO_TRIGGERS`에 속하는 질문 답변 등의 전용 양식은 해당 학원이 그 트리거를 켰을 때만 포함한다. 공용 계정이 선택 양식을 승인해도 사용하지 않는 학원의 일반 발송은 계속 가능하다. 설정 변경은 다음 조회부터 반영한다.
+- 활성 채널의 필수 양식은 승인 상태, 비어 있지 않은 전용 양식 ID와 일치하는 비어 있지 않은 전달 지문을 모두 확인한다. 누락 시 운영자가 해당 연결을 복구한 뒤 다시 확인한다. 등록 명령의 전체 승인 목록, 기존 연결·설정·이력, 교직원 발송 권한과 대표·관리자 전용 진단 권한은 유지한다. 진단은 메시지를 보내지 않는다. 회귀 검증은 `apps/domains/messaging/tests/test_tenant_channels.py`의 학원별 선택 여부, 필수 양식 손상, 복구 후 재조회 및 전용 경로 검사를 따른다.
 - tenant별 AutoSendConfig는 enabled/delay/본문 메모 등 업무 설정으로만 사용한다. 과거 `Tenant.kakao_pfid`, `messaging_provider`, 자체 Solapi/Ppurio 키와 MessageTemplate 승인 흔적은 새 binding의 출처가 될 수 없다.
 - 공급자·API 키·발신번호는 공용 Solapi 설정만 사용하며 tenant별 credential/provider 분기는 복구하지 않는다.
 - `send_alimtalk_via_owner()`는 `OWNER_TENANT_ID`의 exact trigger AutoSendConfig에 연결된 APPROVED 템플릿만 사용한다.

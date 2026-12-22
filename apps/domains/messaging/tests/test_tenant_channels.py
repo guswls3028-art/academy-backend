@@ -12,12 +12,15 @@ from apps.core.models import Tenant
 from apps.domains.messaging.models import (
     AlimtalkChannelBinding,
     AlimtalkTemplateBinding,
+    AutoSendConfig,
+    MessageTemplate,
     NotificationLog,
 )
 from apps.domains.messaging.tenant_channels import (
     TenantAlimtalkRouteError,
     build_template_fingerprint,
     get_tenant_channel_status,
+    required_common_template_ids,
     resolve_alimtalk_delivery_route,
 )
 from apps.domains.messaging.management.commands.configure_tenant_alimtalk_channel import (
@@ -260,6 +263,82 @@ class TenantChannelCommandTests(TestCase):
     def setUp(self):
         self.owner = Tenant.objects.create(id=1, code="owner", name="Owner")
         self.tenant = Tenant.objects.create(id=3, code="limglish", name="임근혁 영어")
+
+    def _active_channel_with_optional_template(self):
+        now = timezone.now()
+        channel = AlimtalkChannelBinding.objects.create(
+            tenant=self.tenant, channel_id="VERIFIED-CHANNEL", status="active",
+            verified_at=now, last_synced_at=now,
+        )
+        for trigger, sid in [("password_find_otp", "OTP"), ("qna_answered", "QNA")]:
+            template = MessageTemplate.objects.create(
+                tenant=self.owner, name=trigger, body=trigger,
+                solapi_template_id=sid, solapi_status="APPROVED",
+            )
+            AutoSendConfig.objects.create(
+                tenant=self.owner, trigger=trigger, template=template, enabled=True,
+            )
+        for sid in set(required_common_template_ids()) - {"QNA"}:
+            AlimtalkTemplateBinding.objects.create(
+                channel=channel, source_template_id=sid, channel_template_id=f"verified-{sid}",
+                status="APPROVED", source_fingerprint="same", channel_fingerprint="same",
+                last_synced_at=now,
+            )
+        return channel
+
+    @patch("apps.domains.messaging.solapi_sender_client.get_active_sender_numbers", return_value=["0212345678"])
+    @patch("apps.domains.messaging.views.info_views.can_manage_messaging_settings", return_value=True)
+    def test_unused_opt_in_does_not_block_info_or_diagnostics(self, _manage, _numbers):
+        from apps.domains.messaging.alimtalk_content_builders import SOLAPI_ATTENDANCE
+        from apps.domains.messaging.views.info_views import (
+            ChannelCheckView, MessagingInfoView, TestCredentialsView,
+        )
+
+        channel = self._active_channel_with_optional_template()
+        request = SimpleNamespace(tenant=self.tenant)
+        info = MessagingInfoView().get(request).data
+        self.assertTrue(info["alimtalk_available"])
+        self.assertEqual(info["custom_channel_status"], "active")
+        self.assertEqual(info["custom_channel_required_templates"], channel.template_bindings.count())
+        self.assertEqual(info["custom_channel_approved_templates"], channel.template_bindings.count())
+        self.assertTrue(ChannelCheckView().get(request).data["shared"])
+        self.assertTrue(TestCredentialsView().post(request).data["all_ok"])
+        self.assertIn("QNA", required_common_template_ids())
+        for sid in (SOLAPI_ATTENDANCE, "OTP"):
+            route = resolve_alimtalk_delivery_route(
+                source_tenant_id=self.tenant.id, common_channel_id="COMMON", common_template_id=sid,
+            )
+            self.assertEqual(route.source, "tenant_verified")
+        with self.assertRaises(TenantAlimtalkRouteError):
+            resolve_alimtalk_delivery_route(
+                source_tenant_id=self.tenant.id, common_channel_id="COMMON", common_template_id="QNA",
+            )
+
+    def test_opt_in_is_tenant_scoped_and_rechecked_after_toggle_and_mapping(self):
+        channel = self._active_channel_with_optional_template()
+        opt_in = AutoSendConfig.objects.create(tenant=self.tenant, trigger="qna_answered", enabled=False)
+        self.assertEqual(get_tenant_channel_status(self.tenant.id)["custom_channel_status"], "active")
+        opt_in.enabled = True
+        opt_in.save()
+        self.assertTrue(get_tenant_channel_status(self.tenant.id)["custom_channel_routing_blocked"])
+        mapping = AlimtalkTemplateBinding.objects.create(
+            channel=channel, source_template_id="QNA", channel_template_id="tenant-qna",
+            status="APPROVED", source_fingerprint="same", channel_fingerprint="drift",
+            last_synced_at=timezone.now(),
+        )
+        self.assertTrue(get_tenant_channel_status(self.tenant.id)["custom_channel_routing_blocked"])
+        mapping.channel_fingerprint = "same"
+        mapping.save()
+        self.assertEqual(get_tenant_channel_status(self.tenant.id)["custom_channel_status"], "active")
+
+    def test_unselected_optional_template_cannot_mask_a_broken_required_mapping(self):
+        channel = self._active_channel_with_optional_template()
+        otp = channel.template_bindings.get(source_template_id="OTP")
+        for field, value in (("channel_template_id", "  "), ("source_fingerprint", ""), ("status", "PENDING")):
+            with self.subTest(field=field):
+                channel.template_bindings.filter(pk=otp.pk).update(**{field: value})
+                self.assertTrue(get_tenant_channel_status(self.tenant.id)["custom_channel_routing_blocked"])
+                otp.save()
 
     def test_worker_context_translates_only_at_the_provider_boundary(self):
         from apps.worker.messaging_worker.sqs_main import (
