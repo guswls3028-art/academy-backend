@@ -131,6 +131,20 @@ def _answer_review_version(submission: Submission) -> str | None:
     return submission.updated_at.isoformat()
 
 
+def _has_unedited_omr_mark(submission: Submission) -> bool:
+    """Editing a different row cannot resolve a pending uncertain mark."""
+    for answer, meta in submission.answers.values_list("answer", "meta"):
+        signal = (meta or {}).get("omr") or {}
+        if not signal or signal.get("expected_multi_answer"):
+            continue
+        if signal.get("status") in ("ok", "blank") and signal.get("marking") != "multi":
+            continue
+        detected = ",".join(str(v).strip() for v in signal.get("detected") or [] if str(v).strip())
+        if detected == answer:
+            return True
+    return False
+
+
 def _replacement_review_conflict(submission: Submission, request):
     """Replacing a graded sibling must not double as implicit answer approval."""
     review = (submission.meta or {}).get("manual_review") or {}
@@ -1016,13 +1030,16 @@ class SubmissionViewSet(ModelViewSet):
         # answer review available after the student is known.
         pending = []
         if submission.source == Submission.Source.OMR_SCAN and review.get("required") and not allow_duplicate:
-            for reason in review.get("reasons") or []:
+            mark_reasons = {"ANSWER_SCORE_AMBIGUOUS", "ANSWER_LOW_CONFIDENCE", "ANSWER_STATUS_NOT_OK"}
+            reasons = review.get("reasons") or []
+            pending_mark = answers_changed and mark_reasons.intersection(reasons) and _has_unedited_omr_mark(submission)
+            for reason in reasons:
                 if str(reason).startswith("IDENTIFIER_") or reason == "DUPLICATE_ENROLLMENT":
                     if resolved_enrollment_id is None:
                         pending.append(reason)
                     else:
                         meta.pop("duplicate_conflict", None)
-                elif not confirming_answers and not answers_changed:
+                elif not confirming_answers and (not answers_changed or (reason in mark_reasons and pending_mark)):
                     pending.append(reason)
         review["required"] = bool(pending)
         if pending:

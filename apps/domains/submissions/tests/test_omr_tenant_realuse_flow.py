@@ -1375,6 +1375,23 @@ class OMRMapperReviewPolicyTests(TestCase):
         self.assertTrue(submission.meta["manual_review"]["required"])
         self.assertNotIn("resolved_at", submission.meta["manual_review"])
 
+    def test_editing_another_row_does_not_confirm_uncertain_marks(self):
+        exam, enrollment, submission = self._apply_uncertain_scan(
+            identifier={"status": "ok", "identifier": "12345678"}, detected=["1"],
+        )
+        second = submission.answers.get(answer="2")
+        saved = self._save_review(submission, answers=[{"exam_question_id": second.exam_question_id, "answer": "3"}])
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data["code"], "OMR_REVIEW_REQUIRED")
+        submission.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(second.answer, "3")
+        self.assertTrue(submission.meta["manual_review"]["required"])
+        self.assertFalse(Result.objects.filter(target_id=exam.pk).exists())
+        confirmed = self._save_review(submission, answer_review_version=submission.updated_at.isoformat())
+        self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(Result.objects.get(target_id=exam.pk, enrollment=enrollment).total_score, 50)
+
     def test_picking_student_does_not_confirm_uncertain_marks(self):
         exam, enrollment, submission = self._apply_uncertain_scan(
             identifier={"status": "blank"}, detected=["1", "2"],

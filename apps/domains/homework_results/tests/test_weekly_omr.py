@@ -53,6 +53,18 @@ class WeeklyOmrTests(TestCase):
         values.update(changes)
         return self.call(StudentWeeklyOmrSubmit, "post", data=values, user=self.user, homework_id=self.homework.pk)
 
+    def test_identical_clock_ticks_do_not_allow_stale_key_or_attempt_writes(self):
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 21, tzinfo=timezone.utc)):
+            original = self.config().data["day"]["revision"]
+            updated = self.config(revision=original, answer_key="321").data["day"]["revision"]
+            self.assertNotEqual(original, updated)
+            self.assertEqual(self.config(revision=original, answer_key="111").status_code, 409)
+            first = self.submit(updated, choices="123").data
+            second = self.submit(updated, previous_revision=first["revision"], choices="321").data
+            self.assertNotEqual(first["revision"], second["revision"])
+            self.assertEqual(self.submit(updated, previous_revision=first["revision"], choices="111").status_code, 409)
+            self.assertEqual(WeeklyOmrResponse.objects.get(attempt=2).choices, "321")
+
     def test_manual_submit_reload_regrade_and_collision(self):
         state = self.config()
         self.assertEqual(state.status_code, 200, state.data)
@@ -124,7 +136,8 @@ class WeeklyOmrTests(TestCase):
             self.assertEqual(self.submit(rev, choices=special, previous_revision=response.data["revision"]).status_code, 400)
         self.assertEqual(WeeklyOmrResponse.objects.get().choices, "")
 
-        reviewed = self.call(StaffWeeklyOmr, "patch", data={**update, "choices": "-*3"}, homework_id=self.homework.id)
+        with patch("django.utils.timezone.now", return_value=datetime.fromisoformat(response.data["revision"])):
+            reviewed = self.call(StaffWeeklyOmr, "patch", data={**update, "choices": "-*3"}, homework_id=self.homework.id)
         self.assertEqual(reviewed.status_code, 200, reviewed.data)
         self.assertEqual(reviewed.data["distribution"], [[0] * 5, [0] * 5, [0, 0, 1, 0, 0]])
         row = self.call(StudentWeeklyOmrDays, "get", user=self.user).data[0]["response"]
