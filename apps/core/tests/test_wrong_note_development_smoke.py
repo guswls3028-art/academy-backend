@@ -148,7 +148,9 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             api(staff, "GET", f"homeworks/{homework.pk}/weekly-omr/", 404)
             api(staff, "GET", f"results/admin/exams/{exam.pk}/review-report/settings/", 404)
             enable_jsw_scenario(tenant, seal)
-            receipt = verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer)
+            with patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2") as upload:
+                receipt = verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer)
+                upload.assert_called_once()
             self.assertTrue(all(receipt.values()))
             exam.sessions.add(second)
             graded_exam_id = verify_manual_grades(staff, tenant, enrollment, first)

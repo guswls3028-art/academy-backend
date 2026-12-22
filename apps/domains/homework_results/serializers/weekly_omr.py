@@ -39,7 +39,9 @@ class WeeklyOmrPhotoGrade(serializers.Serializer):
     enrollment_id = serializers.IntegerField(min_value=1)
     revision = serializers.CharField()
     day_revision = serializers.CharField()
-    choices = serializers.RegexField(r"\A[1-5]{1,100}\Z", trim_whitespace=False)
+    # Only a staff member reviewing the actual photo can record an explicit
+    # blank (-) or multiple marks (*). An unfinished review stays empty.
+    choices = serializers.RegexField(r"\A[1-5*-]{1,100}\Z", trim_whitespace=False)
 
 
 class WeeklyOmrDayInfo(serializers.Serializer):

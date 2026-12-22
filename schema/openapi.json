@@ -13632,7 +13632,7 @@
         "properties": {
           "choices": {
             "minLength": 1,
-            "pattern": "^[1-5]{1,100}$",
+            "pattern": "^[1-5*-]{1,100}$",
             "type": "string"
           },
           "day_revision": {

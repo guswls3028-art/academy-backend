@@ -312,9 +312,13 @@ def _refresh_omr_score_review_after_key(*, submission, answer_key, choice_questi
         return
     meta = dict(submission.meta or {})
     review = dict(meta.get("manual_review") or {})
-    reasons = set(review.get("reasons") or [])
-    if meta.get("manual_edits") or review.get("resolved_at"):
-        return
+    reasons = set(review.get("reasons") or []) if review.get("required") else set()
+    # Identity-only saves leave the scan subject to the next answer key.
+    # Preserve explicit answer decisions and older audit rows of unknown intent.
+    edits = meta.get("manual_edits") or []
+    if edits or review.get("resolved_at"):
+        if not edits or any(not isinstance(edit, dict) or edit.get("answers_confirmed") is not False for edit in edits):
+            return
 
     correct = answer_key.answers
     if not isinstance(correct, dict) or not choice_question_ids or any(
@@ -340,8 +344,8 @@ def _refresh_omr_score_review_after_key(*, submission, answer_key, choice_questi
         omr_meta = dict(answer.meta["omr"])
         detected = [part.strip() for part in answer.answer.split(",") if part.strip()]
         expected = correct.get(str(answer.exam_question_id))
-        expected_multi = len(detected) > 1 and answer_matches(detected, expected)
         status = str(omr_meta.get("status") or "").lower()
+        expected_multi = status in ("ok", "multi") and len(detected) > 1 and answer_matches(detected, expected)
         marking = str(omr_meta.get("marking") or "").lower()
         score_signal = marking == "multi" or status not in ("ok", "blank")
         has_score_signal |= score_signal
@@ -377,6 +381,8 @@ def _refresh_omr_score_review_after_key(*, submission, answer_key, choice_questi
         return
     review["reasons"] = sorted(reasons)
     review["required"] = bool(reasons)
+    if reasons:
+        review.pop("resolved_at", None)
     review["updated_at"] = timezone.now().isoformat()
     meta["manual_review"] = review
     submission.meta = meta

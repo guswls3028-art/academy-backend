@@ -104,6 +104,12 @@ def _scan_is_from_another_review_session(submission: Submission, session_id: int
     ).exists()
 
 
+_MARK_REVIEW_REASONS = frozenset({
+    "ANSWER_BLANK_OR_MULTI", "MULTI_MARK", "ANSWER_LOW_CONFIDENCE",
+    "ANSWER_SCORE_AMBIGUOUS", "ANSWER_STATUS_NOT_OK",
+})
+
+
 def _answer_review_version(submission: Submission) -> str | None:
     meta = submission.meta or {}
     review = meta.get("manual_review")
@@ -119,16 +125,44 @@ def _answer_review_version(submission: Submission) -> str | None:
         return None
     reasons = review.get("reasons")
     if not isinstance(reasons, list) or not reasons or any(
-        str(reason).strip().upper() not in {
-            "ANSWER_BLANK_OR_MULTI",
-            "ANSWER_LOW_CONFIDENCE",
-            "ANSWER_SCORE_AMBIGUOUS",
-            "ANSWER_STATUS_NOT_OK",
-        }
+        str(reason).strip().upper() not in _MARK_REVIEW_REASONS
         for reason in reasons
     ):
         return None
     return submission.updated_at.isoformat()
+
+
+def _has_unedited_omr_mark(submission: Submission) -> bool:
+    """Editing a different row cannot resolve a pending uncertain mark."""
+    for answer, meta in submission.answers.values_list("answer", "meta"):
+        signal = (meta or {}).get("omr") or {}
+        if not signal or signal.get("expected_multi_answer"):
+            continue
+        if signal.get("status") in ("ok", "blank") and signal.get("marking") != "multi":
+            continue
+        detected = ",".join(str(v).strip() for v in signal.get("detected") or [] if str(v).strip())
+        if detected == answer:
+            return True
+    return False
+
+
+def _replacement_review_conflict(submission: Submission, request):
+    """Replacing a graded sibling must not double as implicit answer approval."""
+    review = (submission.meta or {}).get("manual_review") or {}
+    if not review.get("required"):
+        return None
+    reasons = review.get("reasons") or []
+    if not any(reason != "DUPLICATE_ENROLLMENT" for reason in reasons):
+        return None
+    if (
+        request.data.get("confirm_replacement_answers") is True
+        and request.data.get("expected_edit_revision") == submission.updated_at.isoformat()
+    ):
+        return None
+    return Response({
+        "code": "OMR_REPLACEMENT_REVIEW_REQUIRED",
+        "detail": "최신 원본과 판독 답안을 대조하고 채택해 주세요. 기존 답안지는 유지됩니다.",
+    }, status=status.HTTP_409_CONFLICT)
 
 
 def _omr_edit_retired(submission: Submission) -> bool:
@@ -872,6 +906,10 @@ class SubmissionViewSet(ModelViewSet):
                 )
             ):
                 return _review_session_conflict()
+            if allow_duplicate:
+                conflict = _replacement_review_conflict(submission, request)
+                if conflict is not None:
+                    return conflict
             if exam_id and not allow_duplicate:
                 dup_qs = (
                     Submission.objects
@@ -980,15 +1018,38 @@ class SubmissionViewSet(ModelViewSet):
                 "note": note,
                 "updated_answers_count": updated,
                 "changed_answers_count": answers_changed,
+                "answers_confirmed": bool(answers_changed or confirming_answers or allow_duplicate),
                 "identifier": identifier,
                 "resolved_enrollment_id": resolved_enrollment_id,
                 "exam_enrollment_created": exam_enrollment_created,
             }
         )
 
-        meta.setdefault("manual_review", {})
-        meta["manual_review"]["required"] = False
-        meta["manual_review"]["resolved_at"] = timezone.now().isoformat()
+        review = meta.setdefault("manual_review", {})
+        # Picking a student (including a no-op autosave of all cells) is not a
+        # confirmation of what the detector saw. Keep the separate versioned
+        # answer review available after the student is known.
+        pending = []
+        if submission.source == Submission.Source.OMR_SCAN and review.get("required") and not allow_duplicate:
+            reasons = review.get("reasons") or []
+            pending_mark = (
+                answers_changed and not _MARK_REVIEW_REASONS.isdisjoint(reasons)
+                and _has_unedited_omr_mark(submission)
+            )
+            for reason in reasons:
+                if str(reason).startswith("IDENTIFIER_") or reason == "DUPLICATE_ENROLLMENT":
+                    if resolved_enrollment_id is None:
+                        pending.append(reason)
+                    else:
+                        meta.pop("duplicate_conflict", None)
+                elif not confirming_answers and (not answers_changed or (reason in _MARK_REVIEW_REASONS and pending_mark)):
+                    pending.append(reason)
+        review["required"] = bool(pending)
+        if pending:
+            review["reasons"] = pending
+            review.pop("resolved_at", None)
+        else:
+            review["resolved_at"] = timezone.now().isoformat()
 
         # ✅ 검증된 enrollment_id가 있으면 submission에 반영 (+ identifier_status matched)
         save_fields = ["meta", "updated_at"]
@@ -1153,6 +1214,18 @@ class SubmissionViewSet(ModelViewSet):
         if (representative_scan_replaced or active_scan_replaced) and not decision.graded:
             return _reject_unready_replacement(submission.id, decision.readiness)
         submission.refresh_from_db(fields=["status", "enrollment_id", "updated_at"])
+        if pending:
+            return Response({
+                "submission_id": submission.id,
+                "status": submission.status,
+                "enrollment_id": submission.enrollment_id,
+                "edit_revision": submission.updated_at.isoformat(),
+                "graded": False,
+                "readiness": readiness_payload(decision.readiness),
+                "score": None,
+                "code": "OMR_REVIEW_REQUIRED",
+                "detail": "저장했습니다. 원본과 판독 결과를 확인한 뒤 채점을 확정해 주세요.",
+            })
         if not decision.graded:
             missing = set(decision.readiness.missing)
             configuration = {"answer_key", "sheet", "grading_configuration"}
@@ -1284,6 +1357,9 @@ class SubmissionViewSet(ModelViewSet):
                 ):
                     return _review_session_conflict()
 
+            conflict = _replacement_review_conflict(submission, request)
+            if conflict is not None:
+                return conflict
             now = timezone.now()
             actor = f"admin.accept_from_duplicates.user_{getattr(request.user, 'id', '?')}"
 

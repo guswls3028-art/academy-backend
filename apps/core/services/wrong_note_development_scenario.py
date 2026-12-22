@@ -702,6 +702,32 @@ def verify_form_batches(http, tenant, payload, seal):
     return sorted(ids)
 
 
+def verify_jsw_photo_marks(staff, student, homework, target, root, day, first):
+    # Exercise a real student photo resubmission under the disposable tenant.
+    with fitz.open() as doc:
+        page = doc.new_page(width=240, height=100)
+        for line, text in enumerate(("1. 1", "2.", "3. 2 3")):
+            page.insert_text((12, 22 + line * 25), text)
+        image = page.get_pixmap().tobytes("png")
+    media = api(student, "POST", f"submissions/submissions/homework/{homework.pk}/media/", 201,
+                data={**target, "position": 0, "client_file_id": str(uuid.uuid4()), "upload_batch_id": str(uuid.uuid4())},
+                files={"file": ("qa-weekly.png", image, "image/png")})
+    attempt = {**target, "revision": day["revision"], "previous_revision": first["revision"]}
+    api(student, "POST", root + "submit/", 400, json={**attempt, "choices": "1-*"})
+    photo = api(student, "POST", root + "submit/", 201, json={**attempt, "photo_id": media["id"]})
+    require(photo["attempt"] == 2 and photo["correct"] is None, "An unreviewed photo was graded")
+    marks = {**target, "revision": photo["revision"], "day_revision": day["revision"], "choices": "1-*"}
+    api(staff, "PATCH", root, json=marks)
+    api(staff, "PATCH", root, 409, json={**marks, "choices": "123"})
+    state = api(staff, "GET", root)
+    require(state["distribution"] == [[1, 0, 0, 0, 0], [0] * 5, [0] * 5], "Invalid photo marks entered the distribution")
+    days = api(student, "GET", "homeworks/weekly-omr/mine/")
+    saved = next(item["response"] for item in days if item["homework_id"] == homework.pk
+                 and item["enrollment_id"] == target["enrollment_id"])
+    require(saved["choices"] == "1-*" and saved["correct"] == 1 and not saved["achieved"],
+            "Photo mark positions or score changed after reload")
+
+
 def verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer):
     root = f"homeworks/{homework.pk}/weekly-omr/"
     target = {"enrollment_id": enrollment.pk}
@@ -736,13 +762,14 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
         api(student, "PUT", report, 403, json=comment)
         api(student, "GET", settings_path, 403)
         answer = {**target, "revision": day["revision"], "choices": "121"}
-        api(student, "POST", root + "submit/", 201, json=answer)
+        first = api(student, "POST", root + "submit/", 201, json=answer)
         require(api(student, "POST", root + "submit/", json=answer)["attempt"] == 1, "Duplicate booklet attempt")
         own = api(student, "GET", report, params=target)
         require(own["comment"] == comment["comment"] and own["days"][0]["correct"] == 2
                 and own["rounds"] == [{"number": 1, "complete": True}]
                 and own["days"][0]["class_average_pct"] is None and "answer_key" not in own,
                 "Weekly answer readback or small-cohort privacy differs")
+        verify_jsw_photo_marks(staff, student, homework, target, root, day, first)
         exam_report = api(student, "GET", f"results/me/exams/{exam.pk}/review-report/")
         require(exam_report["status"] == "ready" and exam_report["rounds"] == teacher_report["rounds"]
                 and exam_report["trends"][-1]["score"] == exam.max_score
@@ -753,7 +780,9 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
         api(student, "POST", messages, 201, json={"client_id": str(uuid.uuid4()), "body": "QA student reply"})
     history = api(staff, "GET", messages)["messages"]
     require(len(history) == 2 and history[-1]["body"] == "QA student reply", "Private reply missing after reload")
-    require(api(staff, "GET", report, params=target)["days"][0]["correct"] == 2, "Teacher missing student response")
+    latest = api(staff, "GET", report, params=target)
+    require(latest["days"][0]["correct"] == 1 and [item["number"] for item in latest["wrong"]] == [2, 3],
+            "Teacher report did not preserve the latest photo marks")
     return {"weekly": True, "mock_exam": True, "private_chat": True}
 
 

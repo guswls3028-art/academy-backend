@@ -19,13 +19,13 @@ def ambiguous_answer_can_change_score(
     정답 후보와 전혀 겹치지 않는 애매한 선/낙서는 자동 오답으로 확정 가능하다.
     """
     detected = frozenset(str(v).strip() for v in detected_values if str(v).strip())
+    # Only called for a review signal. A true blank is handled separately.
+    # An unreadable response or a tentative match to the key can change a grade.
     if not detected:
-        return False
+        return True
 
     correct_sets = correct_answer_sets(correct_answer)
     if not correct_sets:
         return True
-    if detected in correct_sets:
-        return False
 
     return any(bool(detected & correct) for correct in correct_sets)

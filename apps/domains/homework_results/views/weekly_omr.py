@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.db import transaction
 from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import TruncDate
@@ -25,6 +27,14 @@ from apps.support.homework_results.weekly_omr_dependencies import submitted_phot
 from apps.support.submissions.dependencies import homework_submission_is_teacher_reviewed, homework_submission_media_lock_keys, request_student
 
 
+def _advance_revision(saved, previous):
+    # The homework lock serializes writes, but a coarse clock can still issue
+    # the same ISO timestamp twice, even across two different attempt rows.
+    if previous is not None and saved.updated_at <= previous:
+        saved.updated_at = previous + timedelta(microseconds=1)
+        type(saved).objects.filter(pk=saved.pk).update(updated_at=saved.updated_at)
+
+
 def staff_homework(request, homework_id, *, lock=False):
     qs = Homework.objects.filter(
         tenant=request.tenant, session__lecture__tenant=request.tenant,
@@ -49,7 +59,8 @@ def staff_state(tenant, homework):
         entry = entries.get(assignment.enrollment_id)
         if entry and entry.choices:
             for counts, choice in zip(distribution, entry.choices):
-                counts[int(choice) - 1] += 1
+                if choice in "12345":
+                    counts[int(choice) - 1] += 1
         rows.append({
             "enrollment_id": assignment.enrollment_id, "student_name": assignment.enrollment.student.name,
             "response": result(day, entry),
@@ -90,7 +101,8 @@ class StaffWeeklyOmr(APIView):
             return conflict("제출본이 있는 Day는 문항 수와 시작 번호를 유지해야 합니다.")
         if day and "question_types" not in values and day.question_types:
             values["question_types"] = question_types_for(day, values["first_number"], len(values["answer_key"]))
-        WeeklyOmrDay.objects.update_or_create(homework=homework, defaults=values)
+        saved, _ = WeeklyOmrDay.objects.update_or_create(homework=homework, defaults=values)
+        _advance_revision(saved, day.updated_at if day else None)
         return Response(staff_state(request.tenant, homework))
 
     @extend_schema(request=WeeklyOmrPhotoGrade, responses=WeeklyOmrStaffState)
@@ -110,7 +122,9 @@ class StaffWeeklyOmr(APIView):
             raise ValidationError({"choices": "사진에서 확인한 모든 문항의 선택지를 입력해 주세요."})
         entry.choices = data["choices"]
         entry.confirmed_by = request.user
+        previous = entry.updated_at
         entry.save(update_fields=["choices", "confirmed_by", "updated_at"])
+        _advance_revision(entry, previous)
         return Response(staff_state(request.tenant, homework))
 
 
@@ -262,5 +276,6 @@ class StudentWeeklyOmrSubmit(StudentWeeklyOmrBase):
             raise ValidationError({"choices": "모든 문항의 선택지를 입력해 주세요."})
         saved = day.responses.create(enrollment_id=enrollment_id, choices=choices, photo=photo, via_photo=photo is not None,
                                      attempt=entry.attempt + 1 if entry else 1)
+        _advance_revision(saved, entry.updated_at if entry else None)
         saved.first_submitted_at = entry.first_submitted_at if entry else saved.created_at
         return Response(result(day, saved), status=201)

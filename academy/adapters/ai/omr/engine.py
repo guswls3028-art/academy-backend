@@ -58,6 +58,7 @@ class AnswerDetectConfig:
     use_quality_adaptive: bool = True
     # v10: border density 특성 (부분 마킹/오염 구분)
     use_border_density: bool = True
+    review_faint_marks: bool = False
 
 
 def detect_omr_answers_v7(
@@ -505,11 +506,13 @@ def _compute_bubble_score(
     # Pen/pencil ink also darkens the interior beyond the printed numeral. Compare
     # those pixels with nearby paper so shadows do not masquerade as ink.
     interior_contrast = None
+    local_contrast = 0.0
     if mask is not None:
         paper_pixels = raw_roi[mask == 0]
         raw_center = raw_roi[margin_y:roi_h - margin_y, margin_x:roi_w - margin_x]
         if paper_pixels.size and raw_center.size:
             paper_level = float(np.percentile(paper_pixels, 75))
+            local_contrast = max(0.0, (paper_level - float(np.mean(raw_center))) / 255.0)
             interior_contrast = max(0.0, (
                 paper_level - float(np.percentile(raw_center, 60))
             ) / 255.0)
@@ -562,6 +565,7 @@ def _compute_bubble_score(
     }
     if interior_contrast is not None:
         details["interior_contrast"] = round(interior_contrast, 4)
+        details["local_contrast"] = round(local_contrast, 4)
         details["composite_score"] = round(score, 4)
         # Printed numerals can have a higher mean darkness than faint pencil.
         # Give the paper-relative ink evidence priority while retaining
@@ -669,31 +673,11 @@ def _detect_single_question(
     # Four/five filled choices contaminate the bottom-half noise pool. Require
     # positive per-bubble ink evidence before using this dense-mark path; a
     # uniformly dark row or printed outlines must not become multiple answers.
-    dense_candidates = [
-        (label, details) for label, _, details in fills
+    dense_marks = [
+        label for label, _, details in fills
         if details.get("raw_darkness", 0.0) >= 0.20
+        and details.get("local_contrast", 0.0) >= 0.20
     ]
-    dense_marks = []
-    # Ordinary one/two/three-choice rows never pay for another image statistic.
-    if config.use_elliptical_mask and len(dense_candidates) >= max(3, len(fills) - 1):
-        rects_by_label = {rect["label"]: rect for rect in bubble_rects}
-        for label, details in dense_candidates:
-            rect = rects_by_label[label]
-            x, y, w, h = (rect[key] for key in ("x", "y", "w", "h"))
-            roi = gray_raw[y:y + h, x:x + w]
-            if not roi.size:
-                continue
-            mask = np.zeros((h, w), dtype=np.uint8)
-            cv2.ellipse(mask, (w // 2, h // 2), (w // 2, h // 2), 0, 0, 360, 255, -1)
-            paper = roi[mask == 0]
-            mx, my = int(w * 0.2), int(h * 0.2)
-            center = roi[my:h - my, mx:w - mx]
-            if not paper.size or not center.size:
-                continue
-            contrast = max(0.0, (float(np.percentile(paper, 75)) - float(np.mean(center))) / 255.0)
-            details["local_contrast"] = round(contrast, 4)
-            if contrast >= 0.20:
-                dense_marks.append(label)
     if len(dense_marks) >= max(3, len(fills) - 1):
         dense_marks.sort(key=lambda label: choice_order[label])
         contrast = min(details["local_contrast"] for label, _, details in fills if label in dense_marks)
@@ -743,7 +727,29 @@ def _detect_single_question(
     _REL_BLANK_TH = max(0.04, 2.0 * noise_std)  # 동적 threshold
     is_blank = relative_top < _REL_BLANK_TH
 
-    if is_blank:
+    # A small centre dot can miss both the 60th percentile and peripheral
+    # band. A light second mark can also trail the darkest choice by a large
+    # gap. Require local paper contrast AND separation from the printed row.
+    # This is evidence for review only, never a new high-confidence answer.
+    review_ink: set[str] = set()
+    if config.review_faint_marks and len(fills) >= 3 and all("local_contrast" in d for _, _, d in fills):
+        centers = sorted(d["local_contrast"] for _, _, d in fills)
+        baseline = centers[(len(centers) - 1) // 2]
+        for label, _, details in fills:
+            center = details["local_contrast"]
+            excess = center - baseline
+            compact = excess >= 0.10 and center >= 0.15
+            faint = excess >= 0.04 and center >= 0.115 and details["interior_contrast"] >= 0.10
+            # A single thin pencil stroke may have lower absolute contrast.
+            # Require it to stand out from the runner-up as well as the median.
+            stroke = (
+                is_blank and label == top_label and gap >= 0.01 and center >= 0.10
+                and center - centers[-2] >= 0.035 and details["interior_contrast"] >= 0.05
+            )
+            if compact or faint or stroke:
+                review_ink.add(label)
+
+    if is_blank and not review_ink:
         return OMRAnswerV1(
             version=meta_version, question_id=q_num,
             detected=[], marking="blank",
@@ -756,13 +762,13 @@ def _detect_single_question(
     # multi를 검사하면 "진한 3번 + 연한 4번" 같은 명확한 이중마킹을 single로 접는다.
     noise_floor = median_score + _REL_BLANK_TH
     marked_pairs = [(l, s) for l, s, _ in fills if s >= noise_floor]
-    marked_labels = {l for l, _ in marked_pairs}
+    marked_labels = {l for l, _ in marked_pairs} | review_ink
     marked = sorted(
         marked_labels,
         key=lambda label: choice_order.get(str(label), len(choice_order)),
     )
 
-    if len(marked_pairs) > 1:
+    if len(marked_pairs) > 1 and len(marked_pairs) == len(marked):
         weakest_mark = min(s for _, s in marked_pairs)
         unmarked_scores = [s for l, s, _ in fills if l not in marked_labels]
         next_score = max(unmarked_scores) if unmarked_scores else median_score
@@ -790,8 +796,7 @@ def _detect_single_question(
                 raw=raw_data,
             )
 
-    if gap < config.conf_gap_threshold:
-
+    if is_blank or gap < config.conf_gap_threshold or review_ink - {top_label}:
         raw_data["multi_decision"] = {
             "noise_floor": round(noise_floor, 4),
             "decision": "ambiguous_multi" if len(marked) > 1 else "ambiguous_single",
@@ -800,7 +805,7 @@ def _detect_single_question(
             version=meta_version, question_id=q_num,
             detected=marked,
             marking="multi" if len(marked) > 1 else "single",
-            confidence=round(gap, 4),
+            confidence=round(min(gap, config.conf_gap_threshold), 4),
             status="ambiguous",
             raw=raw_data,
         )
