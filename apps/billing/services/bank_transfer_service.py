@@ -291,6 +291,15 @@ def submit_notice(
                 "updated_at",
             ]
         )
+
+    from apps.core.services.developer_mail import enqueue_mail
+
+    # Rejected notices reuse their PK. An identical retry returns before this point.
+    enqueue_mail(
+        kind="billing",
+        key=f"{notice.pk}:{notice.submitted_at.isoformat()}",
+        tenant_id=invoice.tenant_id,
+    )
     return notice
 
 

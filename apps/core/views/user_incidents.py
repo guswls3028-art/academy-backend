@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from django.db import transaction
 from rest_framework import serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -61,6 +62,7 @@ class UserIncidentReportView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndMember]
     throttle_classes = [UserIncidentReportThrottle]
 
+    @transaction.atomic
     def post(self, request):
         serializer = UserIncidentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -89,6 +91,8 @@ class UserIncidentReportView(APIView):
             payload=payload,
         )
         if log is None:
+            # record_audit catches save/signal errors. Roll back an incomplete report.
+            transaction.set_rollback(True)
             return Response(
                 {"detail": "문제 접수를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,

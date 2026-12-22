@@ -34,21 +34,41 @@ from apps.domains.community.models import (
     PostLike,
     PostReply,
     PostReplyLike,
+    support_kind_for_post,
 )
+from apps.domains.community.models.post import LANDING_DESIGN_TITLE_PREFIX
 
 
 @receiver(post_save, sender=PostEntity)
 def on_platform_support_created(sender, instance: PostEntity, created: bool, **kwargs):
-    if (
-        not created
-        or instance.post_type != "board"
-        or instance.support_kind not in {"bug", "feedback"}
-    ):
+    if not created or instance.post_type != "board":
+        return
+    kind = support_kind_for_post(instance)
+    if not kind:
         return
 
-    from apps.core.services.platform_push import enqueue_platform_inbox
+    from apps.core.services.developer_mail import enqueue_mail
 
-    enqueue_platform_inbox(kind=instance.support_kind, item_id=instance.id)
+    if instance.support_kind in {"bug", "feedback"}:
+        from apps.core.services.platform_push import enqueue_platform_inbox
+
+        enqueue_platform_inbox(kind=instance.support_kind, item_id=instance.id)
+    if instance.support_kind == "feedback" and instance.title.startswith(LANDING_DESIGN_TITLE_PREFIX):
+        kind = "design"
+    enqueue_mail(kind=kind, key=str(instance.pk), tenant_id=instance.tenant_id)
+
+
+@receiver(post_save, sender=PostReply)
+def on_platform_support_followup(sender, instance: PostReply, created: bool, **kwargs):
+    if not created or instance.author_role != "staff":
+        return
+    post = instance.post
+    if post.tenant_id != instance.tenant_id or post.post_type != "board" or not support_kind_for_post(post):
+        return
+
+    from apps.core.services.developer_mail import enqueue_mail
+
+    enqueue_mail(kind="followup", key=str(instance.pk), tenant_id=instance.tenant_id)
 
 
 def _safe_get_user_id(student) -> int | None:

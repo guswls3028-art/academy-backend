@@ -1686,7 +1686,10 @@ python() {
     shift
     echo "$*" >> calls
     test "$1" != "$FAIL" || return 1
-    if [ "$1" = help ] && [ "$HAS_CLEANUP" = 1 ]; then echo cleanup_failed_wrong_note_pdfs; fi
+    if [ "$1" = help ] && [ "$HAS_CLEANUP" = 1 ]; then
+        echo cleanup_failed_wrong_note_pdfs
+        echo developer_mail
+    fi
 }
 docker() {
     echo "docker $1" >> calls
@@ -1729,7 +1732,8 @@ docker() {
                 expected.append("cleanup_failed_wrong_note_pdfs --silent --limit 50")
             expected.append("dispatch_platform_push --silent")
         rules = "" if full else " --rule user_incidents --rule messaging_delivery_health"
-        expected.append("check_dev_alerts --silent" + rules + (" --dry-run" if dry else ""))
+        mail = " --queue-mail" if has_cleanup and failure != "help" else ""
+        expected.append("check_dev_alerts --silent" + rules + (" --dry-run" if dry else mail))
     assert calls == expected
     assert (tmp_path / "env").read_text().strip() == "SYNTHETIC=yes"
 

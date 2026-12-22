@@ -77,7 +77,14 @@ def notify_new_platform_consult(
         and instance.tenant_id == owner_tenant_id
         and instance.source in {"promo-contact", "promo-demo"}
     ):
+        from apps.core.services.developer_mail import enqueue_mail
+
         _queue_platform_push(kind="contact", item_id=instance.id)
+        enqueue_mail(
+            kind="demo" if instance.source == "promo-demo" else "contact",
+            key=str(instance.pk),
+            tenant_id=instance.tenant_id,
+        )
 
 
 @receiver(post_save, sender=OpsAuditLog)
@@ -88,4 +95,7 @@ def notify_new_platform_incident(
     **kwargs,
 ):
     if created and instance.action == "user_incident.manual":
+        from apps.core.services.developer_mail import enqueue_mail
+
         _queue_platform_push(kind="incident", item_id=instance.id)
+        enqueue_mail(kind="incident", key=str(instance.pk), tenant_id=instance.target_tenant_id)

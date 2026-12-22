@@ -739,7 +739,7 @@ class PostViewSet(viewsets.ModelViewSet):
             return self._parent_read_only_response("댓글 작성")
         # 자료실은 일방향 다운로드용 — 모든 사용자(staff 포함) 댓글 차단
         # (정책 SSOT: models/post.py:DOWNLOAD_ONLY_POST_TYPES)
-        from apps.domains.community.models.post import DOWNLOAD_ONLY_POST_TYPES
+        from apps.domains.community.models.post import DOWNLOAD_ONLY_POST_TYPES, support_kind_for_post
         post_type = getattr(post, "post_type", "")
         if post_type in DOWNLOAD_ONLY_POST_TYPES:
             return Response(
@@ -827,6 +827,10 @@ class PostViewSet(viewsets.ModelViewSet):
             )
             if not created:
                 return Response(PostReplySerializer(reply).data)
+        elif post_type == "board" and support_kind_for_post(post):
+            # Support follow-ups are board replies with a transactional mail event.
+            with transaction.atomic():
+                reply = save_reply()
         else:
             reply = save_reply()
 
