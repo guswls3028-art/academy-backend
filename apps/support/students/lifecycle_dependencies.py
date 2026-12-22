@@ -162,6 +162,14 @@ def delete_submission_storage_for_permanent_delete(
     )
 
 
+def schedule_detached_storage_cleanup(
+    *, tenant_id: int, object_keys: tuple[str, ...],
+) -> tuple[int, ...]:
+    from apps.domains.submissions.services.lifecycle import schedule_detached_storage_cleanup as schedule
+
+    return schedule(tenant_id=tenant_id, object_keys=object_keys)
+
+
 def submission_storage_cleanup_status_counts(
     *,
     intent_ids: tuple[int, ...],

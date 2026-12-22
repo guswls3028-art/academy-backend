@@ -1,15 +1,14 @@
 # ──────────────────────────────────────────────
-# Data retention purge — soft-deleted students(30d) / videos(180d)
+# Storage cleanup retries and soft-deleted video purge (180d)
 #
 # Scheduling: 매일 03:15 KST = 18:15 UTC (purge-raw-videos 03:00 KST와 분리)
 # Trigger: EventBridge → SSM RunCommand → API EC2(docker exec)
 #
 # 설계 이유:
-#  - 개인정보 처리방침/이용약관에 명시된 보유기간(학생 30일, 영상 180일)을
-#    실제로 이행하기 위해 자동 파기 배치가 필요.
+#  - 학생은 보관 기간에 따라 자동으로 삭제하지 않는다.
 #  - billing_schedule.tf와 동일한 SSM RunCommand 패턴 — 전용 Batch job을
 #    두기엔 과함.
-#  - purge_deleted_students: DB soft-deleted 30일 초과 건 완전 삭제.
+#  - purge_deleted_students: 기존 저장소 정리 요청만 재시도.
 #  - purge_deleted_videos: DB + R2 오브젝트 180일 초과 건 완전 삭제.
 # ──────────────────────────────────────────────
 
@@ -53,7 +52,7 @@ resource "aws_iam_role_policy" "eventbridge_ssm_purge" {
 
 resource "aws_cloudwatch_event_rule" "purge_soft_deleted" {
   name                = "${var.naming_prefix}-purge-soft-deleted"
-  description         = "Daily purge of soft-deleted students(30d) and videos(180d) at 03:15 KST"
+  description         = "Daily storage cleanup retries and soft-deleted video purge (180d) at 03:15 KST"
   schedule_expression = "cron(15 18 * * ? *)" # 18:15 UTC = 03:15 KST
   state               = "ENABLED"
 }
