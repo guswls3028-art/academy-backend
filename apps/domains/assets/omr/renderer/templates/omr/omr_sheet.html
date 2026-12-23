@@ -233,7 +233,7 @@ body{background:#fff;font-family:'Malgun Gothic','맑은 고딕',sans-serif;colo
           </div>
         </div>
         <div class="sec">
-          <div class="sec-h">학생 식별번호 (전화번호 뒤 8자리)</div>
+          <div class="sec-h">{{ identifier_title }}</div>
           <div class="sec-b">
             <div class="ph-guide">0 0 0 0 – 0 0 0 0</div>
             <div class="ph-write">
@@ -246,7 +246,7 @@ body{background:#fff;font-family:'Malgun Gothic','맑은 고딕',sans-serif;colo
         </div>
       </div>
       <div class="lp-note" style="position:relative">
-        <b>답안지 작성 안내</b>
+        <b>답안지 작성 안내</b>{% if print_note %}<span style="float:right;font-size:5.5pt">{{ print_note }}</span>{% endif %}
         <div style="margin-top:0.5mm">
           {% for instruction in instructions %}<div style="display:flex;margin-bottom:0.3mm"><span style="min-width:2.5mm">{{ forloop.counter }}.</span><span>{{ instruction }}</span></div>{% endfor %}
           {% if mc_count > 0 %}<div class="note-mark"><span style="min-width:2.5mm">{{ marking_instruction_number }}.</span><span>올바른 마킹: </span><span class="good"></span><span style="margin-left:2mm">잘못된 마킹: </span><span class="bad">✓ △ ─</span></div>{% endif %}
@@ -267,7 +267,7 @@ body{background:#fff;font-family:'Malgun Gothic','맑은 고딕',sans-serif;colo
           {% for row in col.rows %}
           <div class="ar{% if row.is_g10 %} ar-g10{% elif row.is_g5 %} ar-g5{% endif %}{% if row.is_zebra %} ar-zebra{% endif %}">
             <div class="ar-n">{{ row.number }}</div>
-            <div class="ar-bs">{% for lbl in choices_labels %}<span class="bu">{{ lbl }}</span>{% endfor %}</div>
+            <div class="ar-bs">{% for lbl in choices_labels %}<span class="bu"{% if not lbl %} style="visibility:hidden"{% endif %}>{{ lbl }}</span>{% endfor %}</div>
           </div>
           {% endfor %}
         </div>

@@ -388,7 +388,7 @@ class OMRPdfRenderer:
         c.line(x, _y(t_name), x + w, _y(t_name))
 
         # 3) 전화번호
-        _header(c, x, w, t_phone, "학생 식별번호 (전화번호 뒤 8자리)", accent)
+        _header(c, x, w, t_phone, doc.identifier_text[0], accent)
         c.setStrokeColor(C1); c.setLineWidth(S1)
         c.line(x, _y(t_phone), x + w, _y(t_phone))
         self._phone(c, x, w, t_phone)
@@ -561,6 +561,9 @@ class OMRPdfRenderer:
 
         c.setFont(_FB, 6.5); c.setFillColor(CT2)
         c.drawString(ix, ty, "답안지 작성 안내")
+        if doc.print_note:
+            c.setFont(_FN, 5.5)
+            c.drawRightString(x + w - _mm(pad), ty, doc.print_note)
 
         y0 = ty - _mm(4.5)
         line = 0
@@ -570,9 +573,9 @@ class OMRPdfRenderer:
 
         # 1. 전화번호
         c.setFont(_FN, 5.5); c.setFillColor(CT3)
-        c.drawString(ix, _line_y(line), "1. 전화번호는 본인 휴대폰 번호 뒤 8자리를 적어주세요.")
+        c.drawString(ix, _line_y(line), "1. " + doc.identifier_text[1])
         line += 1
-        c.drawString(nix, _line_y(line), "휴대폰이 없으면 부모님 번호 뒤 8자리를 적어주세요.")
+        c.drawString(nix, _line_y(line), doc.identifier_text[2])
         line += 1
         instruction_number = 2
 
@@ -667,7 +670,7 @@ class OMRPdfRenderer:
             else:
                 vw = frame_x + frame_w - col_x
             sections.append(('mc', col_x, vw, MC_COL_W, s, e))
-            question_numbers_by_section[col_x] = doc.resolved_choice_question_numbers[s - 1:e]
+            question_numbers_by_section[col_x] = doc.display_choice_question_numbers[s - 1:e]
         if has_essay:
             ex = frame_x + nmc * (MC_COL_W + MC_COL_GAP)
             essay_columns = doc.essay_columns
@@ -799,7 +802,8 @@ class OMRPdfRenderer:
             for qi in range(cnt):
                 rc = bt + (qi + 0.5) * rh
                 for bi, bx_mm in enumerate(bxs):
-                    self._answer_bubble(c, bx_mm, rc, str(bi + 1))
+                    if doc.bubble_labels[bi]:
+                        self._answer_bubble(c, bx_mm, rc, doc.bubble_labels[bi])
 
         # ═══ ⑥ 컬럼 로컬 앵커 (MC 컬럼만) — 답안 프레임 외부 상/하단 ═══
         # engine._compute_column_transforms가 검출해 컬럼별 local affine 잔차 보정.

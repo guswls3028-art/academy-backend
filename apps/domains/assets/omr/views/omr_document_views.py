@@ -11,6 +11,8 @@ import re
 
 from django.http import HttpResponse
 
+from ..services.print_options import apply_print_options
+
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -126,6 +128,7 @@ def _build_exam_doc(*, request, exam_id: int) -> tuple[OMRDocument | None, Respo
     doc = OMRDocumentService.from_exam(
         exam=exam, tenant=request.tenant, **params
     )
+    doc = apply_print_options(doc, request.data, exam=exam, tenant=request.tenant)
     return _prepare_print(doc, request.data)
 
 
@@ -141,7 +144,7 @@ def _build_tools_doc(*, request) -> tuple[OMRDocument | None, Response | None]:
         exam_title=exam_title,
         **params,
     )
-    return _prepare_print(doc, data)
+    return _prepare_print(apply_print_options(doc, data), data)
 
 
 # ──────────────────────────────────────────────
