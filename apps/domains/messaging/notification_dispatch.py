@@ -297,6 +297,15 @@ def build_student_list_preview(
     context_per_student = context_per_student or {}
     shared_context = shared_context or {}
 
+    card_renderer = None
+    if trigger == SCHOOL_REPORT_REQUEST_TRIGGER:
+        from apps.domains.messaging import school_report_card
+
+        if school_report_card.matches_template(template):
+            if not shared_context.get("시험명") or not shared_context.get("사이트링크"):
+                return {"error": "성적표 제출 회차와 주소를 확인해 주세요."}
+            card_renderer = school_report_card.render
+
     recipients = []
     for resolved in resolved_recipients:
         name = resolved.student_name
@@ -318,9 +327,15 @@ def build_student_list_preview(
             **context_per_student.get(resolved.student_id, {}),
         }
 
-        body = (template.body or "").strip()
-        for k, v in ctx.items():
-            body = body.replace(f"#{{{k}}}", str(v))
+        if card_renderer:
+            card_values, body, full_message_body = card_renderer(
+                academy_name, name, shared_context["시험명"], shared_context["사이트링크"],
+            )
+            alimtalk_reps = [{"key": k, "value": v} for k, v in card_values.items()]
+        else:
+            body = (template.body or "").strip()
+            for k, v in ctx.items():
+                body = body.replace(f"#{{{k}}}", str(v))
         if len(body) > MAX_PREVIEW_MESSAGE_BODY_LENGTH:
             return {
                 "error": "생성된 알림톡 본문이 허용 길이를 초과했습니다.",
@@ -340,17 +355,14 @@ def build_student_list_preview(
                 student_name=name,
                 site_url=site_url,
             ) if template_type else [{"key": k, "value": str(v)} for k, v in ctx.items()]
-        else:
+            full_message_body = render_alimtalk_preview_text(unified_type, alimtalk_reps)
+        elif not card_renderer:
             alimtalk_reps = [
                 {"key": k, "value": str(v)}
                 for k, v in ctx.items()
                 if trigger != SCHOOL_REPORT_REQUEST_TRIGGER or f"#{{{k}}}" in template.body
             ]
-        full_message_body = (
-            render_alimtalk_preview_text(unified_type, alimtalk_reps)
-            if use_unified and unified_type
-            else body
-        )
+            full_message_body = body
 
         recipients.append({
             "student_id": resolved.student_id,

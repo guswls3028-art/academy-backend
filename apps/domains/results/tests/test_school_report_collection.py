@@ -502,3 +502,59 @@ class SchoolReportCollectionTests(TestCase):
             self.assertEqual(outboxes.get().origin_id, "2026:1:first")
             config.refresh_from_db()
             self.assertFalse(config.enabled)
+
+    @override_settings(
+        SOLAPI_KAKAO_PF_ID="TEST-PF", SOLAPI_API_KEY="test-key",
+        SOLAPI_API_SECRET="test-secret", SOLAPI_SENDER="01000000000",
+    )
+    def test_owner_report_card_button_uses_current_student_tenant_address(self):
+        from apps.domains.messaging.school_report_card import BODY, BUTTON_NAME, SUBTITLE
+
+        trigger = "school_report_request"
+        configs = apps.get_model("messaging", "AutoSendConfig").objects
+        outboxes = apps.get_model("messaging", "ScheduledNotification").objects.filter(trigger=trigger)
+        template = apps.get_model("messaging", "MessageTemplate").objects.create(
+            tenant=self.other, name="QA school report card", category="grades", subject=SUBTITLE,
+            body=BODY, is_system=True, solapi_status="APPROVED", solapi_template_id="QA-SCHOOL-BUTTON",
+        )
+        configs.create(tenant=self.other, trigger=trigger, template=template, enabled=False)
+        self.tenant.domains.update_or_create(is_primary=True, defaults={"host": "old.example.test"})
+        with override_settings(OWNER_TENANT_ID=self.other.id), patch(
+            "apps.domains.messaging.scheduled.process_due_notifications"
+        ) as dispatch:
+            self.assertEqual(self.preview_alimtalk().status_code, 409)
+            configs.create(tenant=self.tenant, trigger=trigger, enabled=False)
+            self.assertEqual(self.preview_alimtalk(context={"성적표제출주소": "wrong.example.test"}).status_code, 400)
+            stale = self.preview_alimtalk()
+            self.assertEqual(stale.status_code, 200, stale.data)
+            self.tenant.domains.filter(is_primary=True).update(host="school.example.test")
+            self.assertEqual(self.confirm_alimtalk(stale.data["preview_token"]).status_code, 409)
+            self.assertFalse(outboxes.exists())
+            dispatch.assert_not_called()
+
+            preview = self.preview_alimtalk()
+            self.assertEqual(preview.status_code, 200, preview.data)
+            recipient, = preview.data["recipients"]
+            exam = "2026학년도 1학기 중간고사"
+            address = f"school.example.test/student/submit/school-report?{urlencode(TERM)}"
+            for value in (self.tenant.name, self.student.name, exam):
+                self.assertIn(value, recipient["message_body"])
+            self.assertNotIn("school.example.test", recipient["message_body"])
+            for value in (exam, BUTTON_NAME, f"https://{address}"):
+                self.assertIn(value, recipient["full_message_body"])
+
+            token = preview.data["preview_token"]
+            sent = self.confirm_alimtalk(token)
+            self.assertEqual(sent.status_code, 200, sent.data)
+            self.assertEqual(sent.data["pending_count"], 1)
+            self.assertEqual(self.confirm_alimtalk(token).data, sent.data)
+            dispatch.assert_called_once()
+            payload = outboxes.get().payload
+            self.assertEqual(payload["template_id"], template.solapi_template_id)
+            self.assertEqual(payload["text"], recipient["message_body"])
+            self.assertEqual((payload["target_type"], payload["target_id"]), ("student", self.student.id))
+            self.assertCountEqual(payload["alimtalk_replacements"], [
+                {"key": "학원명", "value": self.tenant.name}, {"key": "학생이름", "value": self.student.name},
+                {"key": "시험명", "value": exam}, {"key": "성적표제출주소", "value": address},
+            ])
+            self.assertFalse(configs.filter(trigger=trigger, enabled=True).exists())
