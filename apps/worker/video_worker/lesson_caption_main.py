@@ -85,8 +85,12 @@ def main():
     if len(sys.argv) != 2 or not os.environ.get("DJANGO_SETTINGS_MODULE") or not os.environ.get("AWS_BATCH_JOB_ID"):
         return 2
     import django
+    from django.apps import apps
 
-    django.setup()
+    # The isolated canary calls the entrypoint inside an initialized Django runtime.
+    # A second setup would reconfigure process logging and detach existing handlers.
+    if not apps.ready:
+        django.setup()
     return 0 if process(UUID(sys.argv[1])) else 1
 
 

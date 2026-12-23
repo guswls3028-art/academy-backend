@@ -155,7 +155,9 @@ class CaptionTests(APITestCase):
         before = counts()
         with patch.dict(connection.settings_dict, NAME="academy_api_development"), patch(
             "academy.adapters.video.playback_export._remux_stored_rendition", side_effect=read_fixture,
-        ), patch("academy.adapters.video.lesson_speech.decode", return_value=ROWS) as decode:
+        ), patch("academy.adapters.video.lesson_speech.decode", return_value=ROWS) as decode, patch(
+            "django.setup", side_effect=AssertionError("Do not reconfigure a running Django app"),
+        ):
             verify_caption_processing(storage, bucket, keys)
             self.assertEqual(counts(), before)
             decode.assert_called_once()
@@ -164,6 +166,21 @@ class CaptionTests(APITestCase):
             with self.assertRaisesRegex(RuntimeError, "caption_publication_boundary_failed"):
                 verify_caption_processing(storage, bucket, keys)
             self.assertEqual(counts(), before)
+
+    def test_standalone_caption_entrypoint_still_initializes_django(self):
+        from uuid import uuid4
+
+        from apps.worker.video_worker import lesson_caption_main
+
+        attempt = uuid4()
+        with patch.dict("os.environ", {"AWS_BATCH_JOB_ID": "synthetic", "DJANGO_SETTINGS_MODULE": "test"}), patch(
+            "sys.argv", ["lesson_caption_main", str(attempt)],
+        ), patch("django.apps.apps", ready=False), patch("django.setup") as setup, patch.object(
+            lesson_caption_main, "process", return_value=True,
+        ) as process_job:
+            self.assertEqual(lesson_caption_main.main(), 0)
+            setup.assert_called_once_with()
+            process_job.assert_called_once_with(attempt)
 
     def test_question_chapters_and_bounded_offsets(self):
         cues = []
