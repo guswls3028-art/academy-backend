@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from academy.adapters.video.lesson_speech import collect, propose_chapters
@@ -45,6 +46,8 @@ class CaptionTests(APITestCase):
         self.edit("publish", confirmed=True, version=initial["version"], status=409)
         self.edit("publish", confirmed=True)
         self.assertEqual(self.learner()["cues"], ROWS)
+        with override_settings(SECRET_KEY="rotated-test-api"):
+            self.assertEqual(self.learner()["cues"], ROWS)
         self.learner(actor=self.parent_user, status=403)
         self.edit("save", cues=[dict(ROWS[0], text="바꾸는 중")])
         self.assertEqual(self.learner()["cues"], ROWS)
@@ -83,7 +86,9 @@ class CaptionTests(APITestCase):
             self.edit("generate", confirmed=True)
         submit.assert_called_once()
         attempt = CaptionJob.objects.get().attempt
-        with patch("apps.worker.video_worker.lesson_caption_main.transcribe", return_value=ROWS) as decode:
+        with override_settings(SECRET_KEY="isolated-test-worker"), patch(
+            "apps.worker.video_worker.lesson_caption_main.transcribe", return_value=ROWS,
+        ) as decode:
             self.assertTrue(process(attempt))
             self.assertFalse(process(attempt))
             decode.assert_called_once()

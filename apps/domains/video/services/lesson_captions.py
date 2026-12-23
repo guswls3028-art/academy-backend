@@ -1,5 +1,6 @@
 """Teacher-reviewed, opt-in lesson captions. No player depends on a successful job."""
 
+import hashlib
 from datetime import timedelta
 from uuid import uuid4
 
@@ -42,9 +43,12 @@ def source_for(tenant, video_id, *, lock=False):
     source = resolve_media_source(video, lock=lock)
     if not _canonical(source) or not _active_placement(video, source) or not source.duration:
         raise NotFound("재생 준비가 끝난 수강생 전용 영상에서 사용할 수 있습니다.")
-    media = salted_hmac("video.caption.media", repr((
+    # A durable media fingerprint must survive key rotation and independent API/Batch settings.
+    # It is internal only. The editor version below remains a signed token.
+    media = hashlib.sha256(repr((
+        "video.caption.media.v1",
         tenant.pk, video.pk, video.session_id, source.pk, source.duration, source.current_job_id, source.hls_path,
-    )), algorithm="sha256").hexdigest()
+    )).encode("utf-8")).hexdigest()
     return video, source, media
 
 
