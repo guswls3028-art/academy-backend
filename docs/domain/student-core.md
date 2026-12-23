@@ -1206,6 +1206,14 @@ the independent analytics projection does not acquire this board publication dat
   HTTP 전송을 차단한다. `apps/support/teacher_app/tests/test_student_reminders.py`에서
   기기 동의, 대상별 동시 예약·변경·취소, 제출 후 제외, 권한과 재시도·실패 처리를 확인한다.
 
+## 학생 오답 접수·응시 설정과 삭제
+
+보관한 학생의 제출 이력과 시험별 온라인 응시 설정은 복구를 위해 유지한다.
+영구삭제에서는 선택한 학생의 `ExamOnlineAccess`와 수강별 `WrongNoteReport`만 정리한다.
+강의 전체의 오답 접수 설정과 공용 시험은 유지한다. 시험·강의·과제의 학원이 다르거나
+수강과 접수 강의가 다르면 삭제 전체를 취소한다. 관계 목록과 정상 삭제·타 학원 참조 시
+롤백은 `test_bulk_permanent_delete_tenant_isolation.py`로 검증한다.
+
 ## 학생 알림 기기와 삭제
 
 삭제 상태인 학생에게는 [학생 기기 알림](#학생-기기-알림)을 보내지 않는다.

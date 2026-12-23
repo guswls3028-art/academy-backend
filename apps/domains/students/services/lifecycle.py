@@ -40,6 +40,7 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("community_postentity", "created_by_id"),
     ("community_postreply", "created_by_id"),
     ("results_student_reported_score", "student_id"),
+    ("exams_exam_online_access", "student_id"),
     ("surveys_response", "student_id"),
     ("surveys_recipient", "student_id"),
     ("clinic_sessionparticipant", "student_id"),
@@ -102,6 +103,12 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
     "results.ExamAttempt": (("exam__tenant_id", False),),
     "results.Result": (("attempt__exam__tenant_id", True),),
     "results.ResultFact": (("attempt__exam__tenant_id", True),),
+    "results.WrongNoteReport": (
+        ("collection__lecture__tenant_id", False),
+        ("collection__exam__tenant_id", True),
+        ("collection__homework__tenant_id", True),
+        ("collection__homework__session__lecture__tenant_id", True),
+    ),
     "results.WrongNotePDF": (
         ("lecture__tenant_id", True),
         ("exam__tenant_id", True),
@@ -997,6 +1004,10 @@ def _permanently_delete_selected_students(
         )
 
         _assert_no_cross_tenant_student_refs(student_id_clause, student_id_params)
+        exam_access = apps.get_model("exams", "ExamOnlineAccess").objects.filter(student_id__in=student_ids)
+        if exam_access.exclude(exam__tenant=tenant).exists():
+            raise StudentLifecycleError("cross_tenant_reference", "개인 응시 설정의 시험 소유 학원이 일치하지 않습니다.")
+        exam_access.filter(student__tenant=tenant, exam__tenant=tenant).delete()
         review_usage = apps.get_model("video", "VideoReviewWatchUsage").objects.filter(student_id__in=student_ids)
         if review_usage.exclude(video__tenant=tenant).exists():
             raise StudentLifecycleError("cross_tenant_reference", "복습 기록의 영상 소유 학원이 일치하지 않습니다.")
@@ -1032,6 +1043,15 @@ def _permanently_delete_selected_students(
                             "cross_tenant_reference",
                             f"{model_label}.{tenant_path} has a cross-tenant enrollment reference",
                         )
+
+            reports = apps.get_model("results", "WrongNoteReport")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, collection__lecture__tenant=tenant,
+            )
+            if reports.exclude(collection__lecture_id=F("enrollment__lecture_id")).exists() or reports.filter(
+                collection__homework_id__isnull=False,
+            ).exclude(collection__homework__session__lecture_id=F("enrollment__lecture_id")).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "오답 접수와 수강의 강의가 일치하지 않습니다.")
+            reports.delete()
 
             comments = apps.get_model("homework_results", "WeeklyOmrComment")._base_manager.filter(
                 enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, session__lecture__tenant=tenant,

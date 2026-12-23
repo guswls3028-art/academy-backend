@@ -2562,6 +2562,42 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertFalse(FeePayment.objects.filter(student_id=self.student_a.id).exists())
         self.assertFalse(Student.objects.filter(id=self.student_a.id).exists())
 
+    def test_permanent_delete_scopes_wrong_number_reports_and_exam_access(self):
+        from django.apps import apps
+
+        exam_model = apps.get_model("exams", "Exam")
+        access_model = apps.get_model("exams", "ExamOnlineAccess")
+        collections = apps.get_model("results", "WrongNoteCollection")
+        reports = apps.get_model("results", "WrongNoteReport")
+        exam = exam_model.objects.create(tenant=self.tenant_a, title="local")
+        foreign = exam_model.objects.create(tenant=self.tenant_b, title="foreign")
+        access = access_model.objects.create(
+            exam=foreign, student=self.student_a, attempt_number=1, online_allowed=False,
+        )
+        group = collections.objects.create(lecture=self.lecture_a, exam=exam, sheet_version="initial")
+        report = reports.objects.create(
+            collection=group, enrollment=self.enrollment_a, numbers=[1], sheet_version="initial",
+        )
+
+        def assert_blocked():
+            with self.assertRaises(StudentLifecycleError) as caught:
+                permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.id])
+            self.assertEqual(caught.exception.code, "cross_tenant_reference")
+            self.assertTrue(reports.objects.filter(pk=report.pk).exists())
+            self.assertTrue(access_model.objects.filter(pk=access.pk).exists())
+
+        assert_blocked()
+        access_model.objects.filter(pk=access.pk).update(exam=exam)
+        collections.objects.filter(pk=group.pk).update(exam=foreign)
+        assert_blocked()
+        collections.objects.filter(pk=group.pk).update(exam=exam)
+        result = permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.id])
+        self.assertEqual(result.deleted_count, 1)
+        self.assertFalse(reports.objects.filter(pk=report.pk).exists())
+        self.assertFalse(access_model.objects.filter(pk=access.pk).exists())
+        self.assertTrue(collections.objects.filter(pk=group.pk).exists())
+        self.assertTrue(exam_model.objects.filter(pk=foreign.pk).exists())
+
     def test_permanent_delete_waits_for_running_wrong_note_pdf(self):
         from django.apps import apps
 

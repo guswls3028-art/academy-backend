@@ -7,7 +7,7 @@ class ExamOnlineAccess(BaseModel):
     """A student's next ordinary sitting, independent of replaceable enrollment rows."""
 
     exam = models.ForeignKey("exams.Exam", on_delete=models.CASCADE, related_name="online_access_rules")
-    student = models.ForeignKey("students.Student", on_delete=models.CASCADE, related_name="+")
+    student = models.ForeignKey("students.Student", on_delete=models.CASCADE, related_name="exam_online_access_rules")
     attempt_number = models.PositiveIntegerField()
     online_allowed = models.BooleanField(default=True)
 

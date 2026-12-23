@@ -21,7 +21,7 @@ class Migration(migrations.Migration):
                 ('attempt_number', models.PositiveIntegerField()),
                 ('online_allowed', models.BooleanField(default=True)),
                 ('exam', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='online_access_rules', to='exams.exam')),
-                ('student', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='+', to='students.student')),
+                ('student', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='exam_online_access_rules', to='students.student')),
             ],
             options={
                 'db_table': 'exams_exam_online_access',
