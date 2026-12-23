@@ -106,11 +106,51 @@ OpenAPI는 월 생성의 `GenerateInvoices` 요청과 생성·건너뜀·오류 
 학생 식별자 변경 거부, soft-delete와 생성의 경합, 동일 직접 배정의 201/400 직렬화도
 같은 PostgreSQL 축에서 검증한다.
 
+## 교재 안내와 학생 공개 범위
+
+교재 안내도 기존 월 청구서 한 건의 명세를 사용한다. 별도 원장이나 교재별 수납
+배분은 만들지 않는다. 교재와 다른 비목을 함께 청구하면 교재 항목 금액은 발행 당시
+할인을 반영한 명세이고, 미납액은 청구서 전체의 잔액이다. 새 항목은
+`InvoiceItem.issued_fee_type`을 저장한다. 기존 항목은 동일 학원의 연결 비목이
+교재비이고 명칭이 같으며 비목의 마지막 수정이 항목 생성보다 앞설 때만
+교재로 분류한다. 출처가 사라지거나 바뀐 명칭을 추정하지 않는다.
+
+원장·관리자는 `/api/v1/fees/deposit-account/`에서 이 학원의 학생용 입금 계좌를
+조회하고 PUT으로 교체한다. 현재 `version`을 `expected_version`으로 보내며
+은행·계좌번호·예금주를 모두 비우면 공개가 중단된다. 학원 구독용 계좌와 분리한다.
+학생·연결 보호자는 잔액이 있는 유효한 청구서 상세에서만 계좌를 조회한다.
+실제 송금, 입금 자동 확인, 영수증 발급 기능은 제공하지 않는다.
+
+`POST /api/v1/fees/invoices/{id}/guide/`는 청구 버전, 전체 교재 항목별 안내
+`textbook_note`, 성공 수납별 공개 증빙 번호 `public_receipt`, 내부 `memo`를 받아
+같은 잠금 안에서 대상 일치 여부를 검사하고 한 번에 저장한다. 기존 입금자 메모를
+자동으로 공개하지 않는다. 학생·보호자 응답은 허용 필드만 반환하여 담당자·연락처·
+내부 메모·입금자명·안내 이력을 제외한다. 다른 학원 또는 다른 학생의 청구서에
+잘못 연결된 납부는 학생·선택 자녀 내역에서 제외하고 원본은 유지한다.
+
+## 앱 안에서 미납 재안내
+
+원장·관리자는 `POST /api/v1/fees/invoices/reminders/`로 `request_id`와 선택한
+1~500건의 `items`를 보낸다. 각 원소는 청구서 `id`와 `expected_version`이다.
+한 학원에서 미삭제 학생의 미납·부분납·연체 청구서를 ID 순으로 잠근다. 상태·버전·
+실제 수납 합계와 잔액을 다시 검증하고 한 건이라도 바뀌면 전체 등록을 거절한다.
+409에서는 목록을 다시 조회해 선택하고, 응답 유실은 같은 요청으로 재확인한다.
+같은 선택·버전·요청 키의 재시도는 이력을 추가하지 않는다.
+
+요청 시각·당시 잔액·인증된 요청자 식별자와 표시 이름은 월 청구서의 `reminder_history`에 보존되어 학생 영구 삭제 때
+청구서와 같이 정리된다. 요청자 정보는 클라이언트 입력을 사용하지 않고 관리 권한이
+있는 사용자에게만 청구서 상세에서 제공한다. 직원의 이름이 바뀌어도 당시 이름을
+유지하고, 과거 미기록 요청자는 추정하지 않는다. 학생·보호자는 현재 청구서와 일치하는 최신 안내만 본다.
+부분 수납·완납·취소·청구서 수정 후에는 이전 안내가 종료된다. 취소 후 미납으로
+되돌아가도 새 안내는 관리자가 다시 등록해야 한다. 단순 연체 상태 전환은 유지한다.
+기기 알림·메시지 작업을 만들지 않으며 기존 완납 알림 정책은 그대로 적용한다.
+화면 흐름은 [수납 화면](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/FEES-OPERATIONS.md)에서 다룬다.
+
 ## 집중 검증
 
 ```powershell
 $env:DJANGO_SETTINGS_MODULE='apps.api.config.settings.test'
-python manage.py test apps.domains.fees.tests.test_payment_lifecycle
+python manage.py test apps.domains.fees.tests.test_payment_lifecycle apps.domains.fees.tests.test_invoice_guides
 python manage.py makemigrations --check --dry-run
 ```
 

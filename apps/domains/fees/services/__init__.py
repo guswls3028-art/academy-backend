@@ -286,6 +286,7 @@ def generate_monthly_invoices(
                             invoice=invoice,
                             fee_template=template,
                             description=template.name,
+                            issued_fee_type=template.fee_type,
                             amount=amount,
                         ))
                     InvoiceItem.objects.bulk_create(items)
@@ -369,8 +370,8 @@ def record_payment(
 
     invoice = (
         StudentInvoice.objects
-        .select_for_update()
-        .get(id=invoice_id, tenant=tenant)
+        .select_for_update(of=("self",))
+        .get(id=invoice_id, tenant=tenant, student__tenant=tenant)
     )
 
     if invoice.status == "CANCELLED":
@@ -384,6 +385,8 @@ def record_payment(
             idempotency_key=idempotency_key,
         ).first()
         if existing:
+            if existing.student_id != invoice.student_id:
+                raise ValueError("수납 기록의 학생 정보를 확인해 주세요.")
             if existing.status != "SUCCESS":
                 raise ValueError(
                     "해당 idempotency_key는 이미 사용되어 취소/환불된 수납입니다. "
@@ -483,14 +486,14 @@ def cancel_payment(tenant, payment_id: int) -> FeePayment:
     )
     invoice = (
         StudentInvoice.objects
-        .select_for_update()
-        .get(id=payment_ref.invoice_id, tenant=tenant)
+        .select_for_update(of=("self",))
+        .get(id=payment_ref.invoice_id, tenant=tenant, student__tenant=tenant)
     )
     payment = (
         FeePayment.objects
         .select_for_update()
         .select_related("invoice")
-        .get(id=payment_id, tenant=tenant, invoice=invoice)
+        .get(id=payment_id, tenant=tenant, invoice=invoice, student_id=invoice.student_id)
     )
 
     if payment.status != "SUCCESS":
@@ -512,8 +515,8 @@ def cancel_invoice(tenant, invoice_id: int) -> StudentInvoice:
     """청구서를 취소한다. 성공한 수납이 있으면 취소 불가."""
     invoice = (
         StudentInvoice.objects
-        .select_for_update()
-        .get(id=invoice_id, tenant=tenant)
+        .select_for_update(of=("self",))
+        .get(id=invoice_id, tenant=tenant, student__tenant=tenant)
     )
 
     has_active_payments = invoice.payments.filter(status="SUCCESS").exists()
@@ -685,7 +688,7 @@ def _recalculate_invoice(invoice: StudentInvoice):
     """
     paid_sum = (
         invoice.payments
-        .filter(status="SUCCESS")
+        .filter(status="SUCCESS", tenant_id=invoice.tenant_id, student_id=invoice.student_id)
         .aggregate(total=Sum("amount"))["total"]
     ) or 0
 
@@ -705,7 +708,12 @@ def _recalculate_invoice(invoice: StudentInvoice):
         invoice.status = "PENDING"
         invoice.paid_at = None
 
-    invoice.save(update_fields=["paid_amount", "status", "paid_at", "updated_at"])
+    fields = ["paid_amount", "status", "paid_at", "updated_at"]
+    if invoice.reminder_history:
+        # Equal database timestamps must not revive a notice after payment reversal.
+        invoice.reminder_history[-1]["closed"] = True
+        fields.append("reminder_history")
+    invoice.save(update_fields=fields)
 
 
 def _send_payment_complete_notification(

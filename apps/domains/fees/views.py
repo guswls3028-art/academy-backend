@@ -2,7 +2,7 @@
 
 import logging
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema, extend_schema_view
@@ -45,7 +45,7 @@ from .serializers import (
     FeePaymentSerializer,
     RecordPaymentSerializer,
 )
-from . import services
+from . import services, guides, serializers as fee_api
 
 logger = logging.getLogger(__name__)
 
@@ -330,7 +330,7 @@ class StudentInvoiceViewSet(
         tenant = self.request.tenant
         qs = (
             StudentInvoice.objects
-            .filter(tenant=tenant)
+            .filter(tenant=tenant, student__tenant=tenant)
             .select_related("student")
         )
 
@@ -366,12 +366,19 @@ class StudentInvoiceViewSet(
         # 강의 필터: 해당 강의의 비목이 포함된 청구서
         lecture_id = parse_query_int(self.request.query_params, "lecture", min_value=1)
         if lecture_id is not None:
-            qs = qs.filter(items__fee_template__lecture_id=lecture_id).distinct()
+            qs = qs.filter(items__tenant=tenant, items__fee_template__tenant=tenant,
+                           items__fee_template__lecture_id=lecture_id,
+                           items__fee_template__lecture__tenant=tenant).distinct()
+
+        qs = guides.with_textbooks(qs, tenant)
 
         # 비목 유형 필터
         fee_type = self.request.query_params.get("fee_type")
-        if fee_type:
-            qs = qs.filter(items__fee_template__fee_type=fee_type).distinct()
+        if fee_type == "TEXTBOOK":
+            qs = qs.filter(has_textbooks=True)
+        elif fee_type:
+            qs = qs.filter(items__tenant=tenant, items__fee_template__tenant=tenant,
+                           items__fee_template__fee_type=fee_type).distinct()
 
         # 정렬: 미납 우선 (OVERDUE → PENDING → PARTIAL → PAID)
         ordering = self.request.query_params.get("ordering", "")
@@ -431,6 +438,23 @@ class StudentInvoiceViewSet(
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @extend_schema(request=fee_api.InvoiceReminderRequestSerializer,
+                   responses={200: fee_api.InvoiceReminderResultSerializer})
+    @action(detail=False, methods=["post"])
+    def reminders(self, request):
+        serializer = fee_api.InvoiceReminderRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(guides.remind(request.tenant, actor=request.user, **serializer.validated_data))
+
+    @extend_schema(request=fee_api.InvoiceGuideWriteSerializer, responses={200: StudentInvoiceDetailSerializer})
+    @action(detail=True, methods=["post"])
+    def guide(self, request, pk=None):
+        invoice = self.get_object()
+        serializer = fee_api.InvoiceGuideWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        saved = guides.save_guide(request.tenant, invoice.id, **serializer.validated_data)
+        return Response(StudentInvoiceDetailSerializer(saved).data)
+
     @extend_schema(
         request=GenerateInvoicesSerializer,
         responses={200: GenerateInvoicesResultSerializer},
@@ -466,7 +490,7 @@ class FeePaymentViewSet(ModelViewSet):
         tenant = self.request.tenant
         qs = (
             FeePayment.objects
-            .filter(tenant=tenant)
+            .filter(tenant=tenant, student__tenant=tenant, invoice__tenant=tenant, invoice__student_id=F("student_id"))
             .select_related("student", "invoice")
         )
 
@@ -533,7 +557,7 @@ class FeePaymentViewSet(ModelViewSet):
             payment = services.cancel_payment(request.tenant, int(pk))
         except ValueError as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except FeePayment.DoesNotExist:
+        except (FeePayment.DoesNotExist, StudentInvoice.DoesNotExist):
             return Response({"detail": "수납 기록을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
 
         return Response(FeePaymentSerializer(payment).data)
@@ -542,6 +566,22 @@ class FeePaymentViewSet(ModelViewSet):
 # ========================================================
 # Dashboard (수납 현황)
 # ========================================================
+
+class FeeDepositAccountView(APIView):
+    permission_classes = [IsAuthenticated, TenantResolvedAndFeeManager]
+
+    @extend_schema(responses={200: fee_api.FeeDepositAccountReadSerializer})
+    def get(self, request):
+        account = guides.FeeDepositAccount.objects.filter(tenant=request.tenant).first()
+        return Response(guides.account_data(request.tenant, account))
+
+    @extend_schema(request=fee_api.FeeDepositAccountWriteSerializer,
+                   responses={200: fee_api.FeeDepositAccountReadSerializer})
+    def put(self, request):
+        serializer = fee_api.FeeDepositAccountWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(guides.save_account(request.tenant, **serializer.validated_data))
+
 
 class FeeDashboardView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndFeeManager]
@@ -574,7 +614,7 @@ class FeeOverdueView(APIView):
         tenant = request.tenant
         overdue = (
             StudentInvoice.objects
-            .filter(tenant=tenant, status="OVERDUE")
+            .filter(tenant=tenant, student__tenant=tenant, status="OVERDUE")
             .select_related("student")
             .order_by("due_date", "id")
         )
@@ -593,7 +633,7 @@ def _resolve_student_or_children(request, tenant):
     어느 쪽도 아니면 None.
     """
     student = get_request_student(request)
-    if student and student.tenant_id == tenant.id:
+    if student and student.tenant_id == tenant.id and student.deleted_at is None:
         return [student]
     return None
 
@@ -602,6 +642,7 @@ class StudentFeeInvoiceListView(APIView):
     """학생 본인 또는 학부모(자녀)의 청구서 목록."""
     permission_classes = [IsAuthenticated, TenantResolvedAndMember]
 
+    @extend_schema(responses={200: fee_api.FamilyInvoiceListSerializer(many=True)})
     def get(self, request):
         tenant = request.tenant
         students = _resolve_student_or_children(request, tenant)
@@ -616,7 +657,7 @@ class StudentFeeInvoiceListView(APIView):
             .order_by("-billing_year", "-billing_month", "-id")
         )
 
-        data = StudentInvoiceListSerializer(invoices, many=True).data
+        data = fee_api.FamilyInvoiceListSerializer(guides.with_textbooks(invoices, tenant), many=True).data
         return Response(data)
 
 
@@ -624,6 +665,7 @@ class StudentFeeInvoiceDetailView(APIView):
     """학생 본인 또는 학부모(자녀)의 청구서 상세."""
     permission_classes = [IsAuthenticated, TenantResolvedAndMember]
 
+    @extend_schema(responses={200: fee_api.FamilyInvoiceDetailSerializer})
     def get(self, request, pk):
         tenant = request.tenant
         students = _resolve_student_or_children(request, tenant)
@@ -632,17 +674,15 @@ class StudentFeeInvoiceDetailView(APIView):
 
         try:
             invoice = (
-                StudentInvoice.objects
-                .filter(tenant=tenant, student__in=students)
+                guides.with_textbooks(StudentInvoice.objects.filter(tenant=tenant, student__in=students), tenant)
                 .exclude(status="CANCELLED")
                 .select_related("student")
-                .prefetch_related("items")
                 .get(pk=pk)
             )
         except StudentInvoice.DoesNotExist:
             return Response({"detail": "청구서를 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
 
-        data = StudentInvoiceDetailSerializer(invoice).data
+        data = fee_api.FamilyInvoiceDetailSerializer(invoice).data
         return Response(data)
 
 
@@ -650,6 +690,7 @@ class StudentFeePaymentListView(APIView):
     """학생 본인 또는 학부모(자녀)의 납부 내역."""
     permission_classes = [IsAuthenticated, TenantResolvedAndMember]
 
+    @extend_schema(responses={200: fee_api.FamilyPaymentSerializer(many=True)})
     def get(self, request):
         tenant = request.tenant
         students = _resolve_student_or_children(request, tenant)
@@ -658,10 +699,11 @@ class StudentFeePaymentListView(APIView):
 
         payments = (
             FeePayment.objects
-            .filter(tenant=tenant, student__in=students, status="SUCCESS")
+            .filter(tenant=tenant, student__in=students, status="SUCCESS", invoice__tenant=tenant,
+                    invoice__student_id=F("student_id")).exclude(invoice__status="CANCELLED")
             .select_related("invoice", "student")
             .order_by("-paid_at", "-id")
         )
 
-        data = FeePaymentSerializer(payments, many=True).data
+        data = fee_api.FamilyPaymentSerializer(payments, many=True).data
         return Response(data)

@@ -6044,6 +6044,358 @@
         ],
         "type": "object"
       },
+      "FamilyInvoiceDetail": {
+        "properties": {
+          "active_reminder_at": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
+          "billing_month": {
+            "description": "청구 월 (1-12)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "billing_year": {
+            "description": "청구 연도",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "readOnly": true,
+            "type": "string"
+          },
+          "deposit_account": {
+            "additionalProperties": {},
+            "nullable": true,
+            "readOnly": true,
+            "type": "object"
+          },
+          "due_date": {
+            "description": "납부 기한",
+            "format": "date",
+            "type": "string"
+          },
+          "has_textbooks": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "id": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "invoice_number": {
+            "description": "청구번호 (예: FEE-2026-04-0001)",
+            "maxLength": 40,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "outstanding_amount": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "paid_amount": {
+            "description": "납부 총액 (원)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paid_at": {
+            "description": "완납 일시",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "payments": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status8a1Enum"
+          },
+          "status_display": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "total_amount": {
+            "description": "청구 총액 (원)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_reminder_at",
+          "billing_month",
+          "billing_year",
+          "created_at",
+          "deposit_account",
+          "due_date",
+          "has_textbooks",
+          "id",
+          "invoice_number",
+          "items",
+          "outstanding_amount",
+          "payments",
+          "status_display",
+          "total_amount"
+        ],
+        "type": "object"
+      },
+      "FamilyInvoiceList": {
+        "properties": {
+          "active_reminder_at": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
+          "billing_month": {
+            "description": "청구 월 (1-12)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "billing_year": {
+            "description": "청구 연도",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "readOnly": true,
+            "type": "string"
+          },
+          "due_date": {
+            "description": "납부 기한",
+            "format": "date",
+            "type": "string"
+          },
+          "has_textbooks": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "id": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "invoice_number": {
+            "description": "청구번호 (예: FEE-2026-04-0001)",
+            "maxLength": 40,
+            "type": "string"
+          },
+          "outstanding_amount": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "paid_amount": {
+            "description": "납부 총액 (원)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paid_at": {
+            "description": "완납 일시",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status8a1Enum"
+          },
+          "status_display": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "total_amount": {
+            "description": "청구 총액 (원)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_reminder_at",
+          "billing_month",
+          "billing_year",
+          "created_at",
+          "due_date",
+          "has_textbooks",
+          "id",
+          "invoice_number",
+          "outstanding_amount",
+          "status_display",
+          "total_amount"
+        ],
+        "type": "object"
+      },
+      "FamilyPayment": {
+        "properties": {
+          "amount": {
+            "description": "납부 금액 (원)",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "invoice_number": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "paid_at": {
+            "description": "납부 일시",
+            "format": "date-time",
+            "type": "string"
+          },
+          "payment_method_display": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "public_receipt": {
+            "maxLength": 100,
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "id",
+          "invoice_number",
+          "paid_at",
+          "payment_method_display"
+        ],
+        "type": "object"
+      },
+      "FeeDepositAccountRead": {
+        "properties": {
+          "bank": {
+            "oneOf": [
+              {
+                "pattern": "^[^<>\\u0000-\\u001f]{1,30}$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          },
+          "holder": {
+            "oneOf": [
+              {
+                "pattern": "^[^<>\\u0000-\\u001f]{1,60}$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          },
+          "number": {
+            "oneOf": [
+              {
+                "maxLength": 35,
+                "pattern": "^[0-9]+(?:-[0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bank",
+          "holder",
+          "number",
+          "version"
+        ],
+        "type": "object"
+      },
+      "FeeDepositAccountWriteRequest": {
+        "properties": {
+          "bank": {
+            "oneOf": [
+              {
+                "pattern": "^[^<>\\u0000-\\u001f]{1,30}$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          },
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "holder": {
+            "oneOf": [
+              {
+                "pattern": "^[^<>\\u0000-\\u001f]{1,60}$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          },
+          "number": {
+            "oneOf": [
+              {
+                "maxLength": 35,
+                "pattern": "^[0-9]+(?:-[0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bank",
+          "expected_version",
+          "holder",
+          "number"
+        ],
+        "type": "object"
+      },
       "FeePayment": {
         "properties": {
           "amount": {
@@ -6082,6 +6434,11 @@
           },
           "payment_method_display": {
             "readOnly": true,
+            "type": "string"
+          },
+          "public_receipt": {
+            "maxLength": 100,
+            "nullable": true,
             "type": "string"
           },
           "receipt_note": {
@@ -7906,33 +8263,34 @@
         ],
         "type": "object"
       },
-      "InvoiceItem": {
+      "InvoiceGuideWriteRequest": {
         "properties": {
-          "amount": {
-            "description": "금액 (할인 반영 후)",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "description": {
-            "description": "항목명 (스냅샷)",
-            "maxLength": 200,
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
             "type": "string"
           },
-          "fee_template": {
-            "nullable": true,
-            "type": "integer"
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TextbookNoteRequest"
+            },
+            "type": "array"
           },
-          "id": {
-            "readOnly": true,
-            "type": "integer"
+          "memo": {
+            "type": "string"
+          },
+          "payments": {
+            "items": {
+              "$ref": "#/components/schemas/PublicReceiptRequest"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "amount",
-          "description",
-          "id"
+          "expected_version",
+          "items",
+          "memo",
+          "payments"
         ],
         "type": "object"
       },
@@ -8062,6 +8420,40 @@
           "supply_amount",
           "tenant_code",
           "total_amount"
+        ],
+        "type": "object"
+      },
+      "InvoiceReminderRequestRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderSelectionRequest"
+            },
+            "type": "array"
+          },
+          "request_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "request_id"
+        ],
+        "type": "object"
+      },
+      "InvoiceReminderResult": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "count",
+          "replayed"
         ],
         "type": "object"
       },
@@ -16499,6 +16891,112 @@
         ],
         "type": "string"
       },
+      "PromptItem": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requested": {
+            "type": "boolean"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "version": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lecture",
+          "name",
+          "requested",
+          "student_id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PromptPreview": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PromptItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "PromptResult": {
+        "properties": {
+          "applied": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "unchanged": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied",
+          "skipped",
+          "unchanged"
+        ],
+        "type": "object"
+      },
+      "PromptSelectionRequest": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "version": {
+            "minLength": 1,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PromptWriteRequest": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/PromptSelectionRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "active",
+          "selections"
+        ],
+        "type": "object"
+      },
       "PublicBoardPostDetail": {
         "description": "detail — content 포함.",
         "properties": {
@@ -16921,6 +17419,32 @@
           "summary",
           "title",
           "view_count"
+        ],
+        "type": "object"
+      },
+      "PublicReceiptRequest": {
+        "properties": {
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "public_receipt": {
+            "oneOf": [
+              {
+                "maxLength": 100,
+                "pattern": "^[^<>\\u0000-\\u001f]*$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "public_receipt"
         ],
         "type": "object"
       },
@@ -19182,6 +19706,48 @@
         "required": [
           "student_id",
           "student_name"
+        ],
+        "type": "object"
+      },
+      "ReminderEvent": {
+        "properties": {
+          "amount": {
+            "type": "integer"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "requested_by_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "requested_by_name": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "at"
+        ],
+        "type": "object"
+      },
+      "ReminderSelectionRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_version",
+          "id"
         ],
         "type": "object"
       },
@@ -27746,6 +28312,11 @@
       },
       "StudentInvoiceDetail": {
         "properties": {
+          "active_reminder_at": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
           "billing_month": {
             "description": "청구 월 (1-12)",
             "format": "int64",
@@ -27759,6 +28330,10 @@
             "maximum": 9223372036854775807,
             "minimum": 0,
             "type": "integer"
+          },
+          "can_remind": {
+            "readOnly": true,
+            "type": "boolean"
           },
           "created_at": {
             "format": "date-time",
@@ -27775,6 +28350,10 @@
             "format": "date",
             "type": "string"
           },
+          "has_textbooks": {
+            "readOnly": true,
+            "type": "boolean"
+          },
           "id": {
             "readOnly": true,
             "type": "integer"
@@ -27786,7 +28365,8 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/InvoiceItem"
+              "additionalProperties": {},
+              "type": "object"
             },
             "readOnly": true,
             "type": "array"
@@ -27812,8 +28392,24 @@
             "type": "string"
           },
           "payments": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
             "readOnly": true,
-            "type": "string"
+            "type": "array"
+          },
+          "reminder_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "reminder_history": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderEvent"
+            },
+            "nullable": true,
+            "readOnly": true,
+            "type": "array"
           },
           "status": {
             "$ref": "#/components/schemas/Status8a1Enum"
@@ -27848,30 +28444,45 @@
             "format": "date-time",
             "readOnly": true,
             "type": "string"
+          },
+          "version": {
+            "readOnly": true,
+            "type": "string"
           }
         },
         "required": [
+          "active_reminder_at",
           "billing_month",
           "billing_year",
+          "can_remind",
           "created_at",
           "due_date",
+          "has_textbooks",
           "id",
           "invoice_number",
           "items",
           "outstanding_amount",
           "payments",
+          "reminder_count",
+          "reminder_history",
           "status_display",
           "student",
           "student_name",
           "student_parent_phone",
           "student_phone",
           "total_amount",
-          "updated_at"
+          "updated_at",
+          "version"
         ],
         "type": "object"
       },
       "StudentInvoiceList": {
         "properties": {
+          "active_reminder_at": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
           "billing_month": {
             "description": "청구 월 (1-12)",
             "format": "int64",
@@ -27886,6 +28497,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "can_remind": {
+            "readOnly": true,
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "readOnly": true,
@@ -27895,6 +28510,10 @@
             "description": "납부 기한",
             "format": "date",
             "type": "string"
+          },
+          "has_textbooks": {
+            "readOnly": true,
+            "type": "boolean"
           },
           "id": {
             "readOnly": true,
@@ -27925,6 +28544,10 @@
             "nullable": true,
             "type": "string"
           },
+          "reminder_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
           "status": {
             "$ref": "#/components/schemas/Status8a1Enum"
           },
@@ -27945,20 +28568,29 @@
             "maximum": 9223372036854775807,
             "minimum": 0,
             "type": "integer"
+          },
+          "version": {
+            "readOnly": true,
+            "type": "string"
           }
         },
         "required": [
+          "active_reminder_at",
           "billing_month",
           "billing_year",
+          "can_remind",
           "created_at",
           "due_date",
+          "has_textbooks",
           "id",
           "invoice_number",
           "outstanding_amount",
+          "reminder_count",
           "status_display",
           "student",
           "student_name",
-          "total_amount"
+          "total_amount",
+          "version"
         ],
         "type": "object"
       },
@@ -30683,6 +31315,32 @@
           "extra_large"
         ],
         "type": "string"
+      },
+      "TextbookNoteRequest": {
+        "properties": {
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "textbook_note": {
+            "oneOf": [
+              {
+                "maxLength": 300,
+                "pattern": "^[^<>\\u0000]*$",
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "textbook_note"
+        ],
+        "type": "object"
       },
       "TotalConfigRequest": {
         "properties": {
@@ -34875,6 +35533,100 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ClinicSessionReminderResponse"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "clinic"
+        ]
+      }
+    },
+    "/api/v1/clinic/sessions/{session_id}/booking-prompt/": {
+      "get": {
+        "operationId": "clinic_sessions_booking_prompt_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptPreview"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "clinic"
+        ]
+      },
+      "put": {
+        "operationId": "clinic_sessions_booking_prompt_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptWriteRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptWriteRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptResult"
                 }
               }
             },
@@ -45280,6 +46032,80 @@
         ]
       }
     },
+    "/api/v1/fees/deposit-account/": {
+      "get": {
+        "operationId": "fees_deposit_account_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeeDepositAccountRead"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "fees"
+        ]
+      },
+      "put": {
+        "operationId": "fees_deposit_account_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeeDepositAccountWriteRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/FeeDepositAccountWriteRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/FeeDepositAccountWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeeDepositAccountRead"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "fees"
+        ]
+      }
+    },
     "/api/v1/fees/invoices/": {
       "get": {
         "operationId": "fees_invoices_list",
@@ -45358,6 +46184,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GenerateInvoicesResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "fees"
+        ]
+      }
+    },
+    "/api/v1/fees/invoices/reminders/": {
+      "post": {
+        "operationId": "fees_invoices_reminders_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceReminderRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceReminderRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceReminderRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoiceReminderResult"
                 }
               }
             },
@@ -45474,6 +46348,64 @@
               }
             }
           }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentInvoiceDetail"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "fees"
+        ]
+      }
+    },
+    "/api/v1/fees/invoices/{id}/guide/": {
+      "post": {
+        "operationId": "fees_invoices_guide_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceGuideWriteRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceGuideWriteRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceGuideWriteRequest"
+              }
+            }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -68059,10 +68991,20 @@
     "/api/v1/student/fees/invoices/": {
       "get": {
         "description": "학생 본인 또는 학부모(자녀)의 청구서 목록.",
-        "operationId": "student_fees_invoices_retrieve",
+        "operationId": "student_fees_invoices_list",
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FamilyInvoiceList"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -68081,7 +69023,7 @@
     "/api/v1/student/fees/invoices/{id}/": {
       "get": {
         "description": "학생 본인 또는 학부모(자녀)의 청구서 상세.",
-        "operationId": "student_fees_invoices_retrieve_2",
+        "operationId": "student_fees_invoices_retrieve",
         "parameters": [
           {
             "in": "path",
@@ -68094,7 +69036,14 @@
         ],
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FamilyInvoiceDetail"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -68113,10 +69062,20 @@
     "/api/v1/student/fees/payments/": {
       "get": {
         "description": "학생 본인 또는 학부모(자녀)의 납부 내역.",
-        "operationId": "student_fees_payments_retrieve",
+        "operationId": "student_fees_payments_list",
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FamilyPayment"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

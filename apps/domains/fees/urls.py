@@ -12,6 +12,7 @@ router.register(r"invoices", views.StudentInvoiceViewSet, basename="student-invo
 router.register(r"payments", views.FeePaymentViewSet, basename="fee-payment")
 
 urlpatterns = [
+    path("deposit-account/", views.FeeDepositAccountView.as_view(), name="fee-deposit-account"),
     # Dashboard
     path("dashboard/", views.FeeDashboardView.as_view(), name="fee-dashboard"),
     path("dashboard/overdue/", views.FeeOverdueView.as_view(), name="fee-overdue"),
