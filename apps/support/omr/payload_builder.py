@@ -64,6 +64,15 @@ def build_omr_payload(submission: Submission) -> dict[str, Any]:
     exam, sheet = resolve_omr_exam_and_sheet_for_submission(submission, sheet_id)
     sheet_id = int(sheet.id)
     contract = build_omr_sheet_contract(sheet=sheet, exam=exam)
+    # Recompute the expected markers from the current exam on every retry.
+    payload.pop("verified_packet_pages", None)
+    if "packet_front" in payload:
+        from apps.support.omr.packet import validate_front
+
+        payload["verified_packet_pages"] = validate_front(
+            payload.pop("packet_front"), tenant_id=submission.tenant_id, exam_id=exam.pk,
+            fingerprint=contract.fingerprint(),
+        )
     objective_numbers = set(contract.objective_question_numbers)
     auto_detect_numbers = objective_numbers
     contract_snapshot = contract.to_dict(include_template_meta=False)

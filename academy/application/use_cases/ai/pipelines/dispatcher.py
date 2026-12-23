@@ -39,7 +39,7 @@ def _is_pdf_path(path: str) -> bool:
     return str(path).lower().endswith(".pdf")
 
 
-def _load_omr_image_bgr(local_path: str) -> tuple[Any, Dict[str, Any]]:
+def _load_omr_image_bgr(local_path: str, *, packet=None) -> tuple[Any, Dict[str, Any]]:
     """Load an OMR upload as BGR. Single-page PDFs are rendered at 300 DPI."""
     if _is_pdf_path(local_path):
         from academy.adapters.tools.pymupdf_renderer import PdfDocument
@@ -48,7 +48,10 @@ def _load_omr_image_bgr(local_path: str) -> tuple[Any, Dict[str, Any]]:
 
         with PdfDocument(local_path) as doc:
             page_count = doc.page_count()
-            if page_count != 1:
+            if packet is not None:
+                from academy.adapters.ai.omr.packet import verify_packet
+                verify_packet(doc, packet)
+            elif page_count != 1:
                 raise ValueError("OMR PDF must contain exactly one page")
             pil_img = doc.render_page(0, dpi=300)
         arr = np.array(pil_img.convert("RGB"))
@@ -58,6 +61,8 @@ def _load_omr_image_bgr(local_path: str) -> tuple[Any, Dict[str, Any]]:
             "render_dpi": 300,
         }
 
+    if packet is not None:
+        raise ValueError("답안지 묶음은 PDF여야 합니다.")
     return imread_exif_aware(local_path), {"input_format": "image"}
 
 
@@ -457,7 +462,11 @@ def handle_ai_job(job: AIJob) -> AIResult:
             # 2) 이미지 로드 및 리사이징 — EXIF orientation 자동 보정 (휴대폰 사진 대응)
             _record_progress(job.id, "loading", 35, step_index=3, step_total=7, step_name_display="이미지로드", step_percent=0, tenant_id=tenant_id)
             try:
-                img_bgr, input_meta = _load_omr_image_bgr(local_path)
+                packet = payload.get("verified_packet_pages")
+                if packet is None:
+                    img_bgr, input_meta = _load_omr_image_bgr(local_path)
+                else:
+                    img_bgr, input_meta = _load_omr_image_bgr(local_path, packet=packet)
             except Exception as e:
                 return AIResult.failed(job.id, f"cannot read OMR input: {e}")
             if img_bgr is None:
@@ -486,6 +495,11 @@ def handle_ai_job(job: AIJob) -> AIResult:
             aligned = align_result.image
             if mode == "photo" and not align_result.success:
                 return AIResult.failed(job.id, f"alignment_failed_for_photo_mode (method={align_result.method})")
+            if packet is None:
+                from academy.adapters.ai.omr.packet import is_unassembled
+
+                if is_unassembled(aligned):
+                    return AIResult.failed(job.id, "여러 쪽 답안지입니다. 묶음 스캔에서 전체 쪽을 함께 등록해 주세요.")
             aligned_preview = _upload_omr_aligned_preview(
                 image_bgr=aligned,
                 job=job,
