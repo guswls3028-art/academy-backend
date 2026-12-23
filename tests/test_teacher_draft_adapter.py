@@ -55,6 +55,66 @@ class TeacherDraftTests(unittest.TestCase):
         self.assertEqual(result, {"task": "grading", "score": 0, "confidence": "medium",
                                   "text": _SCORE["text"], "transcript": "I goed home."})
 
+    def test_separate_anonymous_photos_use_the_same_partial_credit_criteria(self):
+        criteria = [{"criterion": "의미", "maximum": 1.5}, {"criterion": "시제", "maximum": 0.5}]
+        context = {**_GRADING, "criteria": criteria}
+        raw = [
+            {"index": 1, "earned": 1.5, "reason": "집에 간다는 의미가 맞습니다."},
+            {"index": 2, "earned": 0, "reason": "불규칙 과거형을 쓰지 않았습니다."},
+        ]
+        other = [raw[0], {"index": 2, "earned": 0.5, "reason": "불규칙 과거형을 썼습니다."}]
+        with patch.object(adapter, "_request", side_effect=[json.dumps(row) for row in (
+            _READING, {**_SCORE, "score": 1.5, "breakdown": raw},
+            {**_READING, "transcript": "I went home."}, {**_SCORE, "score": 2, "breakdown": other},
+        )]) as model:
+            first = adapter.generate_teacher_draft("grading", context, image=b"first", mime="image/png")
+            second = adapter.generate_teacher_draft("grading", context, image=b"second", mime="image/png")
+        self.assertEqual((first["score"], second["score"]), (1.5, 2))
+        self.assertEqual(first["breakdown"][1], {
+            **criteria[1], "deduction": 0.5, "earned": 0.0, "reason": raw[1]["reason"],
+        })
+        self.assertEqual(second["breakdown"][1]["deduction"], 0)
+        self.assertEqual([call.args[2] for call in model.call_args_list], [b"first", None, b"second", None])
+        self.assertNotIn("goed", model.call_args_list[-1].args[1])
+        self.assertEqual(json.loads(model.call_args_list[0].args[1]), {})
+
+    def test_partial_credit_requires_all_reasons_and_exact_bounded_totals(self):
+        context = {**_GRADING, "criteria": [
+            {"criterion": "의미", "maximum": 1.5}, {"criterion": "시제", "maximum": 0.5},
+        ]}
+        first = {"index": 1, "earned": 1, "reason": "주어가 생략되었습니다."}
+        second = {"index": 2, "earned": 0.5, "reason": "시제가 맞습니다."}
+        for rows in (None, [], [first], [first, first], [second, first], [first, {**second, "reason": ""}],
+                     [{**first, "earned": 0.9}, second], [{**first, "earned": True}, second],
+                     [{**first, "earned": 0.5}, {**second, "earned": 1}],
+                     [{**first, "earned": 1.001}, {**second, "earned": 0.499}],
+                     [{**first, "confidence": "low"}, second], [{**first, "reason": "판독 불가"}, second]):
+            with self.subTest(rows=rows):
+                result = draft("grading", context, _READING, {**_SCORE, "score": 1.5, "breakdown": rows}, **_PHOTO)
+                self.assertEqual(result["transcript"], _READING["transcript"])
+                self.assertIsNone(result["score"])
+                self.assertNotIn("breakdown", result)
+        with patch.object(adapter, "_request") as send, self.assertRaises(ValueError):
+            adapter.generate_teacher_draft("grading", {**context, "max_score": 1}, **_PHOTO)
+        send.assert_not_called()
+
+    def test_contact_in_unexpected_transcript_stops_before_grading_and_private_output_is_suppressed(self):
+        with patch.object(adapter, "_request", return_value=json.dumps({
+            **_READING, "transcript": "연락처010.0000.0000입니다",
+        })) as model:
+            result = adapter.generate_teacher_draft("grading", _GRADING, **_PHOTO)
+        self.assertEqual(model.call_count, 1)
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["transcript"], "")
+        for task, field in (("reply", "question"), ("feedback", "assessment")):
+            context = {field: "2번은 왜 과거형인가요?", "reviewed_explanation": "yesterday를 확인하세요."}
+            with self.assertRaises(ValueError):
+                draft(task, context, {"text": "010-0000-0000"})
+            with patch.object(adapter, "_request", return_value=json.dumps({"text": "yesterday가 단서입니다."})) as model:
+                result = adapter.generate_teacher_draft(task, context)
+            self.assertEqual(json.loads(model.call_args.args[1]), context)
+            self.assertEqual(result["text"], "yesterday가 단서입니다.")
+
     def test_abstains_before_scoring_ambiguous_or_unreadable_answers(self):
         for change in ({"transcript": ""}, {"transcript": "I [판독 불가] home."}, {"unsafe": True},
                        {"confidence": "low"}, {"confidence": None}, {"readable": False}):
