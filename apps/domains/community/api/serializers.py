@@ -12,7 +12,7 @@ class ScopeNodeMinimalSerializer(serializers.ModelSerializer):
         model = ScopeNode
         fields = ["id", "level", "lecture", "session", "lecture_title", "session_title"]
 
-    def get_session_title(self, obj):
+    def get_session_title(self, obj) -> str | None:
         if not getattr(obj, "session_id", None):
             return None
         session = getattr(obj, "session", None)
@@ -187,7 +187,7 @@ class PostReplySerializer(serializers.ModelSerializer):
 class PostEntitySerializer(serializers.ModelSerializer):
     content = serializers.CharField(allow_blank=True, required=False, default="")
 
-    mappings = PostMappingSerializer(many=True, read_only=True)
+    mappings = serializers.SerializerMethodField()
     attachments = PostAttachmentSerializer(many=True, read_only=True)
     post_type_label = serializers.SerializerMethodField(read_only=True)
     replies_count = serializers.SerializerMethodField(read_only=True)
@@ -196,7 +196,20 @@ class PostEntitySerializer(serializers.ModelSerializer):
     like_count = serializers.SerializerMethodField(read_only=True)
     is_liked = serializers.SerializerMethodField(read_only=True)
 
-    def get_like_count(self, obj):
+    @extend_schema_field(PostMappingSerializer(many=True))
+    def get_mappings(self, obj):
+        mappings = obj.mappings.all()
+        if obj.post_type == "qna":
+            # A malformed legacy link must not disclose a different tenant's
+            # lecture title on the mobile list, detail or author history.
+            mappings = [
+                link for link in mappings
+                if link.node.tenant_id == obj.tenant_id and link.node.lecture.tenant_id == obj.tenant_id
+                and (not link.node.session_id or link.node.session.lecture_id == link.node.lecture_id)
+            ]
+        return PostMappingSerializer(mappings, many=True, context=self.context).data
+
+    def get_like_count(self, obj) -> int:
         n = getattr(obj, "like_count_anno", None)
         if n is not None:
             return n
@@ -205,7 +218,7 @@ class PostEntitySerializer(serializers.ModelSerializer):
         except Exception:
             return 0
 
-    def get_is_liked(self, obj):
+    def get_is_liked(self, obj) -> bool:
         annotated = getattr(obj, "is_liked_anno", None)
         if annotated is not None:
             return bool(annotated)
@@ -221,10 +234,10 @@ class PostEntitySerializer(serializers.ModelSerializer):
         except Exception:
             return False
 
-    def get_post_type_label(self, obj):
+    def get_post_type_label(self, obj) -> str | None:
         return obj.get_post_type_display() if getattr(obj, "post_type", None) else None
 
-    def get_replies_count(self, obj):
+    def get_replies_count(self, obj) -> int:
         return getattr(obj, "replies_count", 0) if hasattr(obj, "replies_count") else 0
 
     def _is_created_by_deleted(self, obj):
@@ -242,10 +255,10 @@ class PostEntitySerializer(serializers.ModelSerializer):
         # staff/관리자 글: 삭제 개념 없음
         return False
 
-    def get_created_by_deleted(self, obj):
+    def get_created_by_deleted(self, obj) -> bool:
         return self._is_created_by_deleted(obj)
 
-    def get_created_by_display(self, obj):
+    def get_created_by_display(self, obj) -> str | None:
         if self._is_created_by_deleted(obj):
             return "삭제된 학생"
         # 1) author_display_name (관리자/학생 모두 저장)

@@ -19,6 +19,7 @@ from .user_block import CommunityUserBlock
 from .notification import CommunityNotification
 from .review_chat import ReviewChatMessage, ReviewChatRead, ReviewChatRoom
 from .counsel_slot import CounselBooking, CounselSlot
+from .qna_assignment import QnaLectureOwner, QnaPostEnrollment
 
 __all__ = [
     "ScopeNode",
@@ -38,6 +39,8 @@ __all__ = [
     "ReviewChatRead",
     "CounselBooking",
     "CounselSlot",
+    "QnaLectureOwner",
+    "QnaPostEnrollment",
     "POST_TYPE_CHOICES",
     "SUPPORT_KIND_CHOICES",
     "platform_support_q",

@@ -156,6 +156,8 @@ def get_admin_post_list(
     page: int = 1,
     page_size: int = 20,
     qna_filter: Optional[str] = None,
+    routing=None,
+    assignment: str = "all",
 ) -> tuple[QuerySet, int, dict[str, int] | None]:
     """Return one staff page, its matching total and optional pre-search Q&A counts."""
     qs = _exclude_platform_support(PostEntity.objects.filter(tenant=tenant)).filter(
@@ -166,8 +168,13 @@ def get_admin_post_list(
     )
     if post_type:
         qs = qs.filter(post_type=post_type)
+    if routing:
+        qs = routing.scoped(qs, assignment)
     if lecture_id is not None:
-        qs = qs.filter(Exists(mappings.filter(post_id=OuterRef("pk"), node__lecture_id=lecture_id)))
+        lecture_match = Exists(mappings.filter(post_id=OuterRef("pk"), node__lecture_id=lecture_id))
+        if routing:
+            lecture_match |= Q(qna_eligible=True, qna_course_id=lecture_id)
+        qs = qs.filter(lecture_match)
     replies = PostReply.objects.filter(tenant=tenant, post_id=OuterRef("pk"))
     qna_counts = None
     if qna_filter is not None:
@@ -191,6 +198,8 @@ def get_admin_post_list(
                 post_id=OuterRef("pk"),
             )
             matches |= Q(created_by__name__icontains=q) | Exists(matching_lectures)
+            if routing:
+                matches |= Q(qna_eligible=True, qna_context__enrollment__lecture__title__icontains=q)
         qs = qs.filter(matches)
     total = qna_counts[qna_filter] if qna_counts is not None and not q else qs.count()
     offset = (page - 1) * page_size
