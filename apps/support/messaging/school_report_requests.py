@@ -4,8 +4,11 @@ import re
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DomainError
+from django.core.validators import DomainNameValidator
 from rest_framework.exceptions import ValidationError
 
+from apps.domains.messaging import school_report_card
 from apps.domains.messaging.alimtalk_content_builders import TEMPLATE_TYPE_TO_SOLAPI_ID
 from apps.domains.messaging.models import AutoSendConfig
 from apps.domains.messaging.permissions import can_send_messages
@@ -29,7 +32,14 @@ ALLOWED_VARIABLES = TERM_VARIABLES | {"학원명", "학생이름", "학생이름
 
 
 def _primary_host(tenant):
-    return tenant.domains.filter(is_primary=True, is_active=True).values_list("host", flat=True).first()
+    host = tenant.domains.filter(is_primary=True, is_active=True).values_list("host", flat=True).first()
+    if not host:
+        return None
+    try:
+        DomainNameValidator()(host)
+    except DomainError:
+        return None
+    return host
 
 
 def _term_url(host, term):
@@ -57,7 +67,8 @@ def school_report_alimtalk_template(tenant):
     variables = set(re.findall(r"#\{([^}]+)\}", body))
     if (
         not sid or sid in TEMPLATE_TYPE_TO_SOLAPI_ID.values() or not body
-        or not variables <= ALLOWED_VARIABLES or "사이트링크" not in variables
+        or not variables <= ALLOWED_VARIABLES
+        or ("사이트링크" not in variables and not school_report_card.matches_template(template))
         or not ("시험명" in variables or {"학년도", "학기", "시험회차"} <= variables)
         or AutoSendConfig.objects.filter(tenant_id=owner_id, template__solapi_template_id=sid)
         .exclude(trigger=SCHOOL_REPORT_REQUEST_TRIGGER).exists()
@@ -100,6 +111,17 @@ def parse_term(values):
     return SchoolReportTerm(year, semester, exam_round)
 
 
+def _term_context(term, host):
+    round_name = "중간고사" if term.exam_round == "first" else "기말고사"
+    return {
+        "학년도": term.academic_year,
+        "학기": term.semester,
+        "시험회차": round_name,
+        "시험명": f"{term.academic_year}학년도 {term.semester}학기 {round_name}",
+        "사이트링크": _term_url(host, term),
+    }
+
+
 def school_report_preview_context(tenant, source):
     term = parse_term(source)
     student_ids = source.get("student_ids")
@@ -115,14 +137,7 @@ def school_report_preview_context(tenant, source):
     primary_host = _primary_host(tenant)
     if not primary_host:
         raise ValueError("학생 앱 주소를 확인할 수 없습니다.")
-    round_name = "중간고사" if term.exam_round == "first" else "기말고사"
-    return term, student_ids, {
-        "학년도": term.academic_year,
-        "학기": term.semester,
-        "시험회차": round_name,
-        "시험명": f"{term.academic_year}학년도 {term.semester}학기 {round_name}",
-        "사이트링크": _term_url(primary_host, term),
-    }
+    return term, student_ids, _term_context(term, primary_host)
 
 
 def school_report_confirmation_valid(tenant, payload):
@@ -145,9 +160,18 @@ def school_report_confirmation_valid(tenant, payload):
         host = _primary_host(tenant)
         if not host:
             return False
+        context = _term_context(term, host)
+        url = context["사이트링크"]
         for recipient in payload["recipients"]:
-            variables = {item["key"]: item["value"] for item in recipient["alimtalk_replacements"]}
-            if variables.get("사이트링크") != _term_url(host, term):
+            replacements = recipient["alimtalk_replacements"]
+            variables = {item["key"]: item["value"] for item in replacements}
+            if school_report_card.matches_template(template):
+                expected, body, _ = school_report_card.render(
+                    tenant.name.strip(), recipient["student_name"], context["시험명"], url,
+                )
+                if len(replacements) != len(expected) or variables != expected or recipient["message_body"] != body:
+                    return False
+            elif variables.get("사이트링크") != url:
                 return False
         selected = {
             row["student_id"]: (row["phone_raw"], row["student_name"])

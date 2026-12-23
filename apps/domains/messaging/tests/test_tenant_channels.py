@@ -153,6 +153,44 @@ class SolapiTemplateCloneTests(SimpleTestCase):
         with self.assertRaises(CommandError):
             _current_category_code({**report, "variables": report["variables"][:-1]})
 
+    def test_report_button_matches_both_destinations_and_title(self):
+        from apps.domains.messaging import school_report_card as card
+
+        source = {
+            **card.PROVIDER_FIELDS, "categoryCode": "004001",
+            "variables": [{"name": "#{" + name + "}"} for name in card.VARIABLES],
+        }
+        self.assertEqual(_current_category_code(source), "004001")
+        self.assertTrue(card.matches_provider(source))
+        for field in ("linkMo", "linkPc", "buttonName"):
+            changed = {**source, "buttons": [{**source["buttons"][0], field: "changed"}]}
+            with self.subTest(field=field), self.assertRaises(CommandError):
+                _current_category_code(changed)
+        with self.assertRaises(CommandError):
+            _current_category_code({**source, "emphasizeTitle": "다른 시험"})
+        with self.assertRaises(CommandError):
+            _current_category_code({**source, "variables": source["variables"][:-1]})
+
+    def test_report_button_substitution_matches_solapi_wire_variables(self):
+        from apps.domains.messaging import school_report_card as card
+        from apps.worker.messaging_worker.sqs_main import _build_variables_dict
+
+        for school, host, student, term in [
+            ("가나다학원", "a.example.test", "가학생", "2026학년도 1학기 중간고사"),
+            ("다른 학원", "b.example.test", "나학생", "2027학년도 2학기 기말고사"),
+        ]:
+            url = f"https://{host}/student/submit/school-report?academic_year={term[:4]}"
+            values, body, preview = card.render(school, student, term, url)
+            wire = _build_variables_dict([{"key": k, "value": v} for k, v in values.items()])
+            self.assertEqual(wire["#{시험명}"], term)
+            self.assertEqual(wire["#{학생이름}"], student)
+            self.assertEqual(wire["#{학원명}"], school)
+            for platform in ("linkMo", "linkPc"):
+                target = card.PROVIDER_FIELDS["buttons"][0][platform]
+                self.assertEqual(target.replace("#{성적표제출주소}", wire["#{성적표제출주소}"]), url)
+            self.assertIn(url, preview)
+            self.assertNotIn(url, body)
+
 
 class TenantChannelRoutingTests(TestCase):
     def setUp(self):

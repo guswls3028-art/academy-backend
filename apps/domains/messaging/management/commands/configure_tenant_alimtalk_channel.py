@@ -12,6 +12,7 @@ from apps.domains.messaging.models import (
     AlimtalkChannelBinding,
     AlimtalkTemplateBinding,
 )
+from apps.domains.messaging import school_report_card
 from apps.domains.messaging.solapi_template_client import (
     clone_kakao_template,
     list_kakao_templates,
@@ -49,6 +50,8 @@ def _current_category_code(template: dict) -> str:
     """Map approved legacy templates to the current Kakao category taxonomy."""
 
     variables = _provider_variable_names(template)
+    if variables == school_report_card.VARIABLES and school_report_card.matches_provider(template):
+        return "004001"
     if "인증번호" in variables or "임시비밀번호" in variables:
         return "001002"
     if "학생아이디" in variables and "학생비밀번호" in variables:
