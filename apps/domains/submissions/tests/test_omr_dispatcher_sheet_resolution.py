@@ -304,6 +304,31 @@ class OMRDispatcherSheetResolutionTests(TestCase):
         self.assertTrue(result.manual_required)
         self.assertIn("ANSWER_SCORE_AMBIGUOUS", result.manual_review_reasons)
 
+    def test_crossed_answer_is_reviewed_even_when_all_marks_match_or_miss_the_key(self):
+        questions = self._reset_sheet_shape(total_questions=2, choice_count=2)
+        AnswerKey.objects.create(exam=self.template_exam, answers={
+            str(questions[0].id): "1,2", str(questions[1].id): "3",
+        })
+        for number in (1, 2):
+            submission = self._submission()
+            result = persist_answers(
+                submission=submission,
+                answers_payload=[{
+                    "question_id": q, "detected": ["1", "2"] if q == number else ["3"],
+                    "status": "ambiguous" if q == number else "ok",
+                    "marking": "multi" if q == number else "single",
+                    "raw": {"stroke_marks": {"1": "cross", "2": "check", "5": "invalid"}} if q == number else {},
+                } for q in (1, 2)],
+                worker_result_meta={"version": "v15", "aligned": True},
+                exam_structure=load_submission_exam_structure(submission),
+            )
+            self.assertTrue(result.manual_required)
+            self.assertIn("ANSWER_SCORE_AMBIGUOUS", result.manual_review_reasons)
+            answer = SubmissionAnswer.objects.get(submission=submission, exam_question_id=questions[number - 1].pk)
+            self.assertEqual(answer.answer, "1,2")
+            self.assertEqual(answer.meta["omr"]["stroke_marks"], {"1": "cross", "2": "check"})
+            self.assertNotIn("expected_multi_answer", answer.meta["omr"])
+
     def test_expected_multi_answer_remains_auto_gradable(self):
         questions = self._reset_sheet_shape(total_questions=1, choice_count=1)
         AnswerKey.objects.create(

@@ -59,6 +59,55 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
     host = "127.0.0.1"
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_collect_then_remove_owned_exam_and_homework_reports(self):
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.wrong_note_development_scenario import api, login, verify_wrong_note_reports
+        from apps.domains.enrollment.models import Enrollment
+        from apps.domains.exams.models import AnswerKey, Exam, ExamEnrollment, ExamQuestion, Sheet
+        from apps.domains.homework.models import HomeworkAssignment
+        from apps.domains.homework_results.models import Homework
+        from apps.domains.results.models import WrongNoteCollection, WrongNoteReport
+
+        password = "qa-test-student-password"
+        tenant = setup("qa-ymath-realuse-wn-1-1-123456789abc", "a" * 64, password)
+        enrollment = Enrollment.objects.filter(tenant=tenant).select_related("lecture", "student__user").order_by("pk").first()
+        first, second = enrollment.lecture.sessions.order_by("regular_order")
+
+        def material(title):
+            exam = Exam.objects.create(tenant=tenant, title=title, segmentation_status="ready")
+            sheet = Sheet.objects.create(exam=exam, total_questions=1)
+            q = ExamQuestion.objects.create(
+                sheet=sheet, number=1, image_key=f"tenants/{tenant.pk}/exams/{exam.pk}/1.png",
+            )
+            AnswerKey.objects.create(exam=exam, answers={str(q.pk): "1"})
+            return exam
+
+        exam = material("Exam")
+        exam.sessions.add(first)
+        ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
+        homework = Homework.objects.create(tenant=tenant, session=second, title="Exercise", source_exam=material("Book"))
+        HomeworkAssignment.objects.create(tenant=tenant, homework=homework, enrollment=enrollment, session=second)
+        request = requests.Session.request
+
+        def loopback(http, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            return request(http, method, url.replace("http://127.0.0.1:8000", self.live_server_url), **kwargs)
+
+        with patch.object(requests.Session, "request", loopback), requests.Session() as staff:
+            login(staff, tenant, "ymath-qa-teacher", password)
+            scope = {"lecture_id": enrollment.lecture_id, "from_session_order": 1, "to_session_order": 2}
+            rows = api(staff, "GET", "results/wrong-notes/range/", params=scope)["sources"]
+            materials = {(row["type"], row["id"]): row for row in rows}
+            selection = {"sources": [{"type": kind, "id": pk, "numbers": [1]} for kind, pk in materials]}
+            verify_wrong_note_reports(staff, tenant, password, scope, materials, enrollment, selection)
+            self.assertEqual(len(selection["sources"]), 2)
+            self.assertTrue(all(s["report_version"] for s in selection["sources"]))
+        self.assertEqual(WrongNoteReport.objects.filter(enrollment=enrollment).count(), 2)
+        call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=StringIO())
+        self.assertFalse(WrongNoteCollection.objects.filter(lecture_id=enrollment.lecture_id).exists())
+        self.assertFalse(WrongNoteReport.objects.filter(enrollment_id=enrollment.pk).exists())
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_approved_exam_reads_once_as_student_and_login_is_cleaned(self):
         from apps.core.management.commands.verify_development_wrong_notes import setup
         from apps.core.services.wrong_note_development_scenario import (

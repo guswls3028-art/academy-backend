@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .push.reminder_views import SchoolReportReminderView, StudentReminderView
+from .push.reminder_views import SchoolReportReminderView, StudentReminderSelectionView, StudentReminderView
 from .push.views import (
     PushNotificationConfigView,
     PushSubscribeView,
@@ -24,6 +24,8 @@ urlpatterns = [
     # Push
     path("push/homework/<int:target_id>/", StudentReminderView.as_view(kind="homework")),
     path("push/exam/<int:target_id>/", StudentReminderView.as_view(kind="exam")),
+    path("push/exam/<int:target_id>/selection/", StudentReminderSelectionView.as_view(kind="exam")),
+    path("push/homework/<int:target_id>/selection/", StudentReminderSelectionView.as_view(kind="homework")),
     path("push/survey/<int:target_id>/", StudentReminderView.as_view(kind="survey")),
     path("push/school-report/", SchoolReportReminderView.as_view()),
     path("push/subscribe/", PushSubscribeView.as_view(), name="teacher-push-subscribe"),

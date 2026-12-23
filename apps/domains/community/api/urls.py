@@ -1,5 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .views.counsel_slots import CounselSlotViewSet
+from .views.qna_assignments import QnaAssignmentDirectoryView, QnaStudentLecturesView
 from .views.review_chat import (
     ReviewChatRoomsView, ReviewChatContactsView, ReviewChatDirectView, ReviewChatMessagesView, ReviewChatReadView,
 )
@@ -15,6 +17,7 @@ from .views import (
 )
 
 router = DefaultRouter()
+router.register("counsel-slots", CounselSlotViewSet, basename="community-counsel-slots")
 router.register("posts", PostViewSet, basename="community-post")
 router.register("scope-nodes", ScopeNodeViewSet, basename="community-scope-node")
 router.register("post-templates", PostTemplateViewSet, basename="community-post-template")
@@ -24,6 +27,8 @@ admin_router.register("posts", AdminPostViewSet, basename="community-admin-post"
 admin_router.register("reports", AdminReportsViewSet, basename="community-admin-report")
 
 urlpatterns = [
+    path("qna-lectures/", QnaStudentLecturesView.as_view(), name="community-qna-lectures"),
+    path("admin/qna-assignments/", QnaAssignmentDirectoryView.as_view(), name="community-qna-assignments"),
     path("review-chat/rooms/", ReviewChatRoomsView.as_view(), name="review-chat-rooms"),
     path("review-chat/contacts/", ReviewChatContactsView.as_view(), name="review-chat-contacts"),
     path("review-chat/direct/", ReviewChatDirectView.as_view(), name="review-chat-direct"),

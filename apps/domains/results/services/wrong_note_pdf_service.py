@@ -163,12 +163,20 @@ def _load_item_image(
             if width < 1 or height < 1 or width * height > MAX_QUESTION_IMAGE_PIXELS:
                 raise ValueError("question image exceeds pixel limit")
             image = ImageOps.exif_transpose(source).convert("RGB")
+        passage = item.get("_passage") if key_field == "_question_image_key" else None
+        if passage:
+            image, reference, anchor = passage.prepare(image, data, item["_passage_entry"])
         _remaining_seconds(deadline_monotonic)
         if (
             image.width > max_dimensions[0]
             or image.height > max_dimensions[1]
         ):
             image.thumbnail(max_dimensions, Image.Resampling.LANCZOS)
+        if passage:
+            if anchor:
+                passage.references[anchor[0]] = anchor[1]
+            if reference:
+                item["_passage_reference"] = reference
         return image
     except WrongNotePDFDeadlineError:
         raise
@@ -541,6 +549,15 @@ def build_wrong_note_pdf(
                 deadline_monotonic=deadline_monotonic,
             )
             image_top = page_h - 46 * mm
+            if image is not None and item.get("_passage_reference"):
+                first, _ = item["_passage_reference"]
+                label = _display_question_label(rows[first - 1], first)
+                # The cover is sheet 1, followed by two problems on each page.
+                page = 2 + (first - 1) // 2
+                pdf.setFont(bold_font, 8.5)
+                pdf.setFillColor(HexColor(_INK))
+                pdf.drawString(column_x, image_top - 2 * mm, f"공통 지문은 {page}쪽 {label} 참조")
+                image_top -= 7 * mm
             work_y = 24 * mm
             reserved_work_h = options.get("writing_space_mm", 48) * mm
             image_floor = work_y + reserved_work_h + 7 * mm
@@ -775,11 +792,16 @@ def build_wrong_note_hwpx(
     for index, item in enumerate(rows, start=1):
         image = _load_question_image(item, deadline_monotonic=deadline_monotonic)
         try:
+            reference = ""
+            if image is not None and item.get("_passage_reference"):
+                first, _ = item["_passage_reference"]
+                label = _display_question_label(rows[first - 1], first)
+                reference = f"공통 지문은 {first}번째 문제({label}) 참조 · "
             problem_pages.append(
                 {
                     "heading": _display_question_label(item, index),
                     "subheading": (
-                        f"{_session_label(item)} · "
+                        f"{reference}{_session_label(item)} · "
                         f"{str(item.get('exam_title') or '시험')}"
                     ),
                     "visual": _hwpx_visual(image) if image is not None else None,
@@ -912,7 +934,14 @@ def generate_and_store_wrong_note_pdf(
             "채점 또는 문항이 변경되었습니다. 최신 오답으로 다시 만들어 주세요."
         )
 
-    if options and (options.get("template_id") or options.get("layout") == "journal"):
+    custom_form = options and (options.get("template_id") or options.get("layout") == "journal")
+    if not custom_form and len(items) > 1:
+        from apps.support.results.wrong_note_passages import attach_passages
+
+        # Each generation is independent, including combined workbook members.
+        items = [dict(item) for item in _sorted_items(items)]
+        attach_passages(items, tenant_id=tenant.id)
+    if custom_form:
         from apps.domains.results.services.wrong_note_forms import render_form
 
         try:

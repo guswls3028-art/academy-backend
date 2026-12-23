@@ -2,6 +2,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.db.models import Count, F, Q
 from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -9,6 +10,7 @@ from rest_framework.views import APIView
 
 from apps.api.common.query_params import parse_query_int
 from apps.domains.community.api.serializers import PostEntitySerializer
+from apps.domains.community.api.views.qna_assignments import QNA_PARAMS, StaffCommunityPageSerializer
 from apps.domains.community.models import (
     CommunityReport,
     CommunityUserBlock,
@@ -25,6 +27,7 @@ from apps.domains.community.selectors import (
 )
 from apps.core.models import TenantMembership
 from apps.core.permissions import TenantResolvedAndStaff
+from apps.domains.community.services.qna_assignments import QnaRouting
 from apps.support.community.post_dependencies import top_active_students_by_community_activity
 
 User = get_user_model()
@@ -35,6 +38,11 @@ class AdminPostViewSet(viewsets.GenericViewSet):
     permission_classes = [TenantResolvedAndStaff]
     serializer_class = PostEntitySerializer
 
+    @extend_schema(
+        parameters=[*QNA_PARAMS, OpenApiParameter("lecture_id", int),
+                    OpenApiParameter("qna_filter", str, enum=["all", "pending", "resolved"])],
+        responses=StaffCommunityPageSerializer,
+    )
     def list(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
         if not tenant:
@@ -57,6 +65,11 @@ class AdminPostViewSet(viewsets.GenericViewSet):
             100,
         )
         qna_filter = request.query_params.get("qna_filter")
+        assignment = request.query_params.get("qna_assignment")
+        if assignment is not None and (
+            post_type != "qna" or assignment not in ("all", "mine", "unassigned")
+        ):
+            return Response({"qna_assignment": "질문의 담당 필터를 확인해 주세요."}, status=400)
         if qna_filter is not None and (
             post_type != "qna" or qna_filter not in ("all", "pending", "resolved")
         ):
@@ -64,6 +77,7 @@ class AdminPostViewSet(viewsets.GenericViewSet):
                 {"qna_filter": "질문 목록에서 전체, 답변 대기 또는 답변 완료를 선택해 주세요."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        routing = QnaRouting(tenant, request.user.pk) if post_type == "qna" else None
         qs, total, qna_counts = get_admin_post_list(
             tenant,
             post_type=post_type,
@@ -73,9 +87,13 @@ class AdminPostViewSet(viewsets.GenericViewSet):
             page_size=page_size,
             viewer_id=request.user.pk,
             qna_filter=qna_filter,
+            routing=routing, assignment=assignment or "all",
         )
         serializer = self.get_serializer(qs, many=True)
         data = {"results": serializer.data, "count": total}
+        if routing:
+            for row, post in zip(data["results"], qs):
+                row["qna_assignment"] = routing.assignment(post)
         if qna_counts is not None:
             data["qna_counts"] = qna_counts
         return Response(data)

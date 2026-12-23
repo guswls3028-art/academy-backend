@@ -56,6 +56,32 @@ class OMRDocument:
     logo_variant: Optional[str] = None  # 코드로 그리는 인쇄용 브랜드 로고
     brand_color: Optional[str] = None  # 테넌트 프라이머리 컬러 (e.g. "#3B82F6")
 
+    choice_symbols: str = "digits"
+    identifier_label: str = "auto"
+    print_note: str = ""
+    label_offset: int = 0
+
+    @property
+    def bubble_labels(self) -> tuple[str, ...]:
+        symbols = {"latin": "ABCDE", "korean": "가나다라마", "ox": "OX"}.get(self.choice_symbols, "12345")
+        return tuple(symbols) + ("",) * (self.n_choices - len(symbols))
+
+    @property
+    def identifier_text(self) -> tuple[str, str, str]:
+        if self.identifier_label == "code":
+            return ("학생 식별번호 (OMR 코드 8자리)", "학원에 등록한 OMR 코드 8자리를 적어주세요.",
+                    "코드를 모르면 선생님께 확인해 주세요.")
+        if self.identifier_label in {"student", "parent"}:
+            who = "학생" if self.identifier_label == "student" else "보호자"
+            return (f"{who} 전화번호 뒤 8자리", f"등록한 {who} 번호 뒤 8자리를 적어주세요.",
+                    "번호가 없거나 바뀌었다면 선생님께 확인해 주세요.")
+        return ("학생 식별번호 (전화번호 뒤 8자리)", "전화번호는 본인 휴대폰 번호 뒤 8자리를 적어주세요.",
+                "휴대폰이 없으면 부모님 번호 뒤 8자리를 적어주세요.")
+
+    @property
+    def display_choice_question_numbers(self) -> tuple[int, ...]:
+        return tuple(n + self.label_offset for n in self.resolved_choice_question_numbers)
+
     def with_logo_bytes(
         self, logo_bytes: Optional[bytes], logo_mime: Optional[str] = None
     ) -> OMRDocument:
@@ -98,7 +124,7 @@ class OMRDocument:
         """Print labels only; resolved numbers remain the scanning/grading contract."""
         if self.essay_numbering == "separate":
             return tuple(range(1, self.essay_count + 1))
-        return self.resolved_essay_question_numbers
+        return tuple(n + self.label_offset for n in self.resolved_essay_question_numbers)
 
     @property
     def can_include_optional_essay_area(self) -> bool:

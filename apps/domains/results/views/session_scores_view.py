@@ -82,6 +82,7 @@ from apps.support.results.assessment_correction_dependencies import (
 from apps.support.submissions.homework_acceptance import homework_accepted_keys
 from apps.support.homework.review_lock import lock_homework_review_target
 from apps.support.homework.clinic_assignments import outstanding_homework_assignments
+from apps.support.homework_results.grade_scale import homework_grade_label, homework_grade_scale
 from apps.support.results.session_scores_dependencies import (
     AssessmentCorrection,
     ClinicLink,
@@ -462,6 +463,7 @@ class SessionScoresView(APIView):
                     "title": str(hw.title),
                     "unit": None,  # 서버 단일 진실
                     "grading_mode": str(hw.grading_mode),
+                    "grade_scale": homework_grade_scale(hw),
                     "max_score": hw.default_max_score,
                     "display_order": int(getattr(hw, "display_order", 0) or 0),
                 }
@@ -1103,6 +1105,7 @@ class SessionScoresView(APIView):
                     {
                         "homework_id": int(hw.id),
                         "title": str(hw.title),
+                        "grade_label": homework_grade_label(hw, hs),
                         "block": block,
                         "attempt_count": hw_attempt_count_map.get((int(hw.id), eid), 0),
                         "clinic_link_id": hw_clinic_link_map.get((int(hw.id), eid)),

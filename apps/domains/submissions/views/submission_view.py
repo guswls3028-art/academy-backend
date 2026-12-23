@@ -36,9 +36,11 @@ from apps.domains.submissions.services.dispatcher import (
 from apps.domains.submissions.services.omr_submission_guards import (
     OMR_CONFLICT_STATUSES,
     allow_duplicate_requested,
+    different_online_enrollment,
     duplicate_conflict_payload,
     ensure_exam_enrollment_candidate,
     find_conflicting_exam_submission,
+    other_online_enrollment_payload,
     omr_admissions_in_other_sessions,
     omr_replacement_crosses_sessions,
     omr_submission_is_archived,
@@ -144,6 +146,16 @@ def _has_unedited_omr_mark(submission: Submission) -> bool:
         if detected == answer:
             return True
     return False
+
+
+def _other_online_enrollment(submission):
+    if submission.target_type != Submission.TargetType.EXAM or not submission.target_id:
+        return False
+    conflict = find_conflicting_exam_submission(
+        tenant=submission.tenant, exam_id=submission.target_id, enrollment_id=submission.enrollment_id,
+        exclude_submission_id=submission.pk,
+    )
+    return different_online_enrollment(conflict, submission.enrollment_id)
 
 
 def _replacement_review_conflict(submission: Submission, request):
@@ -488,6 +500,8 @@ class SubmissionViewSet(ModelViewSet):
             exam_id=exam_id,
             enrollment_id=enrollment_id_int,
         )
+        if different_online_enrollment(conflict, enrollment_id_int):
+            return Response(other_online_enrollment_payload(), status=409)
         if conflict and not allow_duplicate_requested(request):
             return Response(duplicate_conflict_payload(conflict), status=409)
 
@@ -842,6 +856,13 @@ class SubmissionViewSet(ModelViewSet):
                 return Response({"detail": "해당 시험에 연결된 차시가 아닙니다."}, status=400)
             if _scan_is_from_another_review_session(submission, session_id):
                 return _review_session_conflict()
+        if (
+            submission.source == Submission.Source.OMR_SCAN
+            and submission.enrollment_id
+            and not (isinstance(identifier, dict) and identifier.get("enrollment_id") is not None)
+            and _other_online_enrollment(submission)
+        ):
+            return Response(other_online_enrollment_payload(), status=409)
         confirming_answers = "answer_review_version" in request.data
         # Explicit teacher decision from the absence prompt; identification
         # alone never cancels an absence.
@@ -906,35 +927,18 @@ class SubmissionViewSet(ModelViewSet):
                 )
             ):
                 return _review_session_conflict()
+            dup = find_conflicting_exam_submission(
+                tenant=tenant, exam_id=exam_id, enrollment_id=candidate_eid,
+                exclude_submission_id=submission.id,
+            )
+            if different_online_enrollment(dup, candidate_eid):
+                return Response(other_online_enrollment_payload(), status=409)
             if allow_duplicate:
                 conflict = _replacement_review_conflict(submission, request)
                 if conflict is not None:
                     return conflict
-            if exam_id and not allow_duplicate:
-                dup_qs = (
-                    Submission.objects
-                    .filter(
-                        tenant=tenant,
-                        target_type=Submission.TargetType.EXAM,
-                        target_id=exam_id,
-                        enrollment_id=candidate_eid,
-                        status__in=OMR_CONFLICT_STATUSES,
-                    )
-                    .exclude(id=submission.id)
-                    .order_by("-id")
-                )
-                dup = dup_qs.first()
-                if dup:
-                    return Response(
-                        {
-                            "detail": "이미 이 학생에 매칭된 답안지가 있습니다. 덮어쓰려면 확인이 필요합니다.",
-                            "code": "DUPLICATE_ENROLLMENT",
-                            "conflict_submission_id": int(dup.id),
-                            "conflict_file_key": dup.file_key or "",
-                            "conflict_status": dup.status,
-                        },
-                        status=409,
-                    )
+            elif dup:
+                return Response(duplicate_conflict_payload(dup), status=409)
 
             resolved_enrollment_id = candidate_eid
 
@@ -1359,6 +1363,8 @@ class SubmissionViewSet(ModelViewSet):
                 ):
                     return _review_session_conflict()
 
+            if _other_online_enrollment(submission):
+                return Response(other_online_enrollment_payload(), status=409)
             conflict = _replacement_review_conflict(submission, request)
             if conflict is not None:
                 return conflict

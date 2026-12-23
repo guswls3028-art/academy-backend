@@ -8,7 +8,8 @@ from django.db import models
 from apps.api.common.models import TimestampModel
 
 from .push.models import (
-    StudentReminder, StudentReminderDelivery, PushNotificationConfig, PushSubscription, StudentPushDevice,
+    StudentReminder, StudentReminderDelivery, StudentReminderSelection, PushNotificationConfig, PushSubscription,
+    StudentPushDevice,
 )
 
 
@@ -54,6 +55,7 @@ class TeacherOpsExecution(TimestampModel):
 __all__ = [
     "StudentReminder",
     "StudentReminderDelivery",
+    "StudentReminderSelection",
     "StudentPushDevice",
     "PushNotificationConfig",
     "PushSubscription",

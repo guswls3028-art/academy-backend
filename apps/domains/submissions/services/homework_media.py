@@ -26,6 +26,8 @@ from apps.infrastructure.storage.r2 import upload_fileobj_to_r2
 
 logger = logging.getLogger(__name__)
 
+MAX_HOMEWORK_PDF_BYTES = 20 * 1024 * 1024
+MAX_HOMEWORK_PDF_PAGES = 100
 MAX_HOMEWORK_MEDIA_FILES = 20
 MAX_HOMEWORK_MEDIA_FILE_SIZE = 100 * 1024 * 1024
 MAX_HOMEWORK_MEDIA_TOTAL_SIZE = 500 * 1024 * 1024
@@ -131,16 +133,44 @@ _MEDIA_BY_DECLARED_MIME = {
 }
 
 
+def _validate_pdf(upload_file, size):
+    from apps.infrastructure.storage.document_validation import validate_pdf_document
+
+    if size > MAX_HOMEWORK_PDF_BYTES:
+        raise ValidationError({"code": "HOMEWORK_PDF_SIZE", "detail": "PDF는 파일 하나당 20MB까지 올릴 수 있습니다."})
+    try:
+        upload_file.seek(0)
+        content = upload_file.read(MAX_HOMEWORK_PDF_BYTES + 1)
+        if len(content) != size or not content.startswith(b"%PDF-") or b"%%EOF" not in content[-1024:]:
+            raise ValueError("incomplete document")
+        validate_pdf_document(content, max_pages=MAX_HOMEWORK_PDF_PAGES)
+    except ValueError as exc:
+        raise ValidationError({
+            "code": "HOMEWORK_PDF_INVALID",
+            "detail": "PDF를 열 수 없습니다. 암호가 없는 100쪽 이하의 원본 PDF를 선택해 주세요.",
+        }) from exc
+    finally:
+        upload_file.seek(0)
+
+
 def validate_homework_media_file(upload_file) -> ValidatedHomeworkMedia:
     name = str(getattr(upload_file, "name", "") or "")
     extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     declared_mime = str(getattr(upload_file, "content_type", "") or "").split(";", 1)[0].lower()
-    media = _MEDIA_BY_EXTENSION.get(extension) or _MEDIA_BY_DECLARED_MIME.get(declared_mime)
+    # The existing preview contract groups still documents (including legacy PDFs)
+    # under image. The canonical MIME, not the group, determines the viewer.
+    is_pdf = extension == "pdf" or declared_mime == "application/pdf"
+    if is_pdf:
+        if extension != "pdf" or declared_mime not in {"", "application/pdf", "application/octet-stream"}:
+            raise ValidationError({"code": "HOMEWORK_MEDIA_TYPE", "detail": "파일 이름과 형식을 확인해 주세요."})
+        media = ("image", "application/pdf", "pdf")
+    else:
+        media = _MEDIA_BY_EXTENSION.get(extension) or _MEDIA_BY_DECLARED_MIME.get(declared_mime)
     if media is None:
         raise ValidationError(
             {
                 "code": "HOMEWORK_MEDIA_TYPE",
-                "detail": "JPG, PNG, GIF, WebP, HEIC/HEIF, AVIF, MP4, MOV, M4V, WebM 파일만 올릴 수 있습니다.",
+                "detail": "JPG, PNG, GIF, WebP, HEIC/HEIF, AVIF, MP4, MOV, M4V, WebM, PDF 파일만 올릴 수 있습니다.",
             }
         )
     size = int(getattr(upload_file, "size", 0) or 0)
@@ -153,6 +183,16 @@ def validate_homework_media_file(upload_file) -> ValidatedHomeworkMedia:
                 "detail": "파일 하나는 100MB까지 올릴 수 있습니다.",
             }
         )
+
+    if is_pdf:
+        _validate_pdf(upload_file, size)
+    else:
+        # A PDF renamed to a photo must never enter weekly OMR via a photo id.
+        upload_file.seek(0)
+        prefix = upload_file.read(5)
+        upload_file.seek(0)
+        if prefix == b"%PDF-":
+            raise ValidationError({"code": "HOMEWORK_MEDIA_TYPE", "detail": "PDF 원본을 .pdf 파일로 선택해 주세요."})
 
     media_kind, canonical_mime, storage_extension = media
 
@@ -649,6 +689,8 @@ def homework_media_set_fingerprint(
 def homework_media_limits_payload() -> dict:
     return {
         "max_files": MAX_HOMEWORK_MEDIA_FILES,
+        "max_pdf_size_bytes": MAX_HOMEWORK_PDF_BYTES,
+        "max_pdf_pages": MAX_HOMEWORK_PDF_PAGES,
         "max_file_size_bytes": MAX_HOMEWORK_MEDIA_FILE_SIZE,
         "max_total_size_bytes": MAX_HOMEWORK_MEDIA_TOTAL_SIZE,
     }

@@ -58,6 +58,16 @@ from apps.domains.results.views.school_report_views import (
     SchoolReportRosterView,
 )
 
+from apps.domains.results.views.choice_analysis import ExamChoiceAnalysisView
+from apps.domains.results.views.question_types import (
+    ExamQuestionTypesView,
+    QuestionTypeDetailView,
+    QuestionTypeImportView,
+    QuestionTypePreviewView,
+    QuestionTypeReportView,
+    QuestionTypesView,
+    QuestionTypeTemplateView,
+)
 from apps.domains.results.views.question_stats_views import (
     AdminExamQuestionStatsView,
     ExamQuestionWrongDistributionView,
@@ -65,6 +75,7 @@ from apps.domains.results.views.question_stats_views import (
 )
 
 from apps.domains.results.views.wrong_note_view import WrongNoteView
+from apps.domains.results.views.wrong_note_reports import MyWrongNoteReportsView, WrongNoteCollectionView
 from apps.domains.results.views.wrong_note_templates import (
     WrongNoteForms, WrongNoteFormDetail, WrongNoteFormSample, WrongNotePreview,
 )
@@ -173,6 +184,14 @@ urlpatterns = [
         name="admin-exam-attempts",
     ),
     path("admin/exams/<int:exam_id>/questions/", AdminExamQuestionStatsView.as_view(), name="admin-exam-question-stats"),
+    path("admin/exams/<int:exam_id>/choice-analysis/", ExamChoiceAnalysisView.as_view()),
+    path("admin/question-types/", QuestionTypesView.as_view()),
+    path("admin/question-types/<int:type_id>/", QuestionTypeDetailView.as_view()),
+    path("admin/question-types/template/", QuestionTypeTemplateView.as_view()),
+    path("admin/question-types/preview/", QuestionTypePreviewView.as_view()),
+    path("admin/question-types/import/", QuestionTypeImportView.as_view()),
+    path("admin/exams/<int:exam_id>/question-types/", ExamQuestionTypesView.as_view()),
+    path("admin/exams/<int:exam_id>/question-types/report/", QuestionTypeReportView.as_view()),
     path(
         "admin/exams/<int:exam_id>/questions/<int:question_id>/wrong-distribution/",
         ExamQuestionWrongDistributionView.as_view(),
@@ -231,6 +250,8 @@ urlpatterns = [
     path("wrong-notes/forms/preview/", WrongNotePreview.as_view(), name="wrong-note-form-preview"),
     path("wrong-notes/forms/<int:pk>/", WrongNoteFormDetail.as_view(), name="wrong-note-form"),
     path("wrong-notes/range/", WrongNoteRangeView.as_view(), name="wrong-note-range"),
+    path("wrong-notes/collection/", WrongNoteCollectionView.as_view(), name="wrong-note-collection"),
+    path("wrong-notes/my-reports/", MyWrongNoteReportsView.as_view(), name="my-wrong-note-reports"),
     path("wrong-notes/batches/", WrongNoteBatchCreateView.as_view(), name="wrong-note-batch-create"),
     path("wrong-notes/batches/<int:batch_id>/", WrongNoteBatchDetailView.as_view(), name="wrong-note-batch"),
     path("wrong-notes/batches/<int:batch_id>/retry/", WrongNoteBatchRetryView.as_view(), name="wrong-note-batch-retry"),

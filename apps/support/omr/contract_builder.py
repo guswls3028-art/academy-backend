@@ -240,6 +240,40 @@ def _infer_choice_count_from_answer_key(*, sheet, template_exam, questions: list
     return None
 
 
+def permits_binary_sheet(*, exam, tenant, choices, essays) -> bool:
+    """Reduced symbols must still express every saved answer."""
+    from apps.domains.exams.models import AnswerKey
+    from apps.domains.results.services.answer_matching import correct_answer_sets
+    from apps.support.omr.document_dependencies import resolve_template_exam_for_tenant
+
+    try:
+        template = resolve_template_exam_for_tenant(exam, tenant)
+    except ValueError:
+        return False
+    sheet = getattr(template, "sheet", None)
+    if not sheet or not choices:
+        return False
+    contract = build_omr_sheet_contract(sheet=sheet, exam=exam)
+    if (
+        tuple(contract.objective_question_numbers) != choices
+        or tuple(contract.essay_question_numbers) != essays
+    ):
+        return False
+    answers = AnswerKey.objects.filter(exam=template).values_list("answers", flat=True).first()
+    if not isinstance(answers, dict):
+        return False
+    for question in contract.questions:
+        if question.kind != "choice":
+            continue
+        key = str(question.exam_question_id)
+        if not question.exam_question_id or key not in answers:
+            return False
+        allowed = correct_answer_sets(answers[key])
+        if not allowed or any(group not in ({"1"}, {"2"}) for group in allowed):
+            return False
+    return True
+
+
 def _is_choice_answer(value: Any) -> bool:
     from apps.domains.results.services.answer_matching import correct_answer_sets
 

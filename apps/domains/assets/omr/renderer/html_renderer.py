@@ -30,10 +30,7 @@ class OMRHtmlRenderer:
     def _build_context(self, doc: OMRDocument) -> dict[str, Any]:
         mc_columns = self._build_mc_columns(doc)
         render_essay_count = doc.render_essay_count
-        instructions = [
-            "전화번호는 본인 휴대폰 번호 뒤 8자리를 적어주세요. "
-            "휴대폰이 없는 학생은 부모님 번호 뒤 8자리를 적어주세요."
-        ]
+        instructions = [" ".join(doc.identifier_text[1:])]
         if doc.mc_count > 0:
             instructions.append(
                 "객관식은 컴퓨터용 사인펜으로 버블을 빈틈없이 칠해주세요."
@@ -96,7 +93,9 @@ class OMRHtmlRenderer:
             ],
             "instructions": instructions,
             "marking_instruction_number": len(instructions) + 1,
-            "choices_labels": [str(i + 1) for i in range(doc.n_choices)],
+            "choices_labels": doc.bubble_labels,
+            "identifier_title": doc.identifier_text[0],
+            "print_note": doc.print_note,
             "phone_digits": list(range(8)),
             "phone_values": list(range(10)),
             # v15 인식 마크 SSOT
@@ -112,7 +111,7 @@ class OMRHtmlRenderer:
             return []
 
         columns = []
-        question_numbers = doc.resolved_choice_question_numbers
+        question_numbers = doc.display_choice_question_numbers
         for column_range in build_mc_column_ranges(doc.mc_count):
             start = column_range["start"]
             end = column_range["end"]

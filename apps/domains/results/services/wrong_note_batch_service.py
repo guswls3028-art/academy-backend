@@ -69,6 +69,10 @@ def create_batch(*, scope, lecture_id, tenant, first, last, students,
     names = [scope.students[k].student.name for k in sorted(prepared)]
     key = hashlib.sha256(json.dumps([tenant_id, names, data], sort_keys=True).encode()).hexdigest()
     with transaction.atomic():
+        if any("report_version" in source for student in students for source in student["sources"]):
+            from apps.domains.results.services.wrong_note_reports import verify_imports
+
+            verify_imports(scope=scope, tenant=tenant, lecture_id=lecture_id, students=students)
         batch, created = WrongNoteBatch.objects.get_or_create(
             request_key=key, defaults={"lecture_id": lecture_id, "student_count": len(data)},
         )

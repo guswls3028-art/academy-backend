@@ -6,6 +6,7 @@ import uuid
 import re
 import time
 import zipfile
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -56,13 +57,18 @@ def synthetic_paper(count):
 
     choices = "①②③④⑤"
     for first in range(1, count + 1, 5):
-        line(46, 56, "검증용 평가 · 수리 영역", 15)
+        line(46, 34 if first == 6 else 56, "검증용 평가 · 수리 영역", 15)
+        if first == 6:
+            line(48, 74, "[6~8] 다음 자료를 읽고 물음에 답하시오.", 9)
+            line(48, 90, "모든 수는 양의 정수입니다.", 9)
         # Write the first page across rows so each pair of stems shares one
         # PDF text block. The remaining pages keep the ordinary column order.
         lines = []
         for slot, n in enumerate(range(first, min(first + 5, count + 1))):
             column, row = (0, slot) if slot < 3 else (1, slot - 3)
             x, y = 48 + column * 255, 110 + row * 220
+            if first == 6 and column:
+                x += 24
             # The short form exercises two alternate labels in the deployed worker.
             label = {1: "[1]", 4: "Q4."}.get(n, f"{n}.") if count == 5 else f"{n}."
             if n in (1, 4):
@@ -127,12 +133,14 @@ def poll(read, complete, failed, label, timeout=300):
     raise CommandError(f"{label} did not complete within {timeout}s")
 
 
-def verify_pdf(data, name, expected_numbers):
+def verify_pdf(data, name, expected_numbers, *, shared_reference=None):
     problem_numbers, answer_pairs = [], []
+    references = []
     with fitz.open(stream=data, filetype="pdf") as pdf:
         require(pdf.metadata.get("title") == f"{name} 오답노트", "PDF student identity differs")
         for page in pdf:
             text = page.get_text()
+            references.extend(re.findall(r"공통 지문은 \d+쪽 \d+번 참조", text))
             numbers = [int(n) for n in re.findall(r"(?m)^\s*(\d+)번\s*$", text)]
             if not numbers:
                 continue
@@ -144,6 +152,7 @@ def verify_pdf(data, name, expected_numbers):
                 require(len(page.get_images()) >= len(numbers), "Selected problem image is missing")
                 problem_numbers.extend(numbers)
     require(sorted(problem_numbers) == sorted(expected_numbers), "PDF problem selection differs")
+    require(references == ([shared_reference] if shared_reference else []), "Wrong shared passage reference")
     require(sorted(answer_pairs) == sorted((n, expected_answer(n)) for n in expected_numbers),
             "PDF answer key differs")
 
@@ -306,6 +315,18 @@ def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
     result = Result.objects.get(target_type="exam", target_id=exam.pk, enrollment=enrollment)
     require(result.attempt.meta["initial_snapshot"]["total_score"] == exam.max_score,
             "Corrected first grade not retained")
+    publication = f"results/admin/exams/{exam.pk}/choice-analysis/?lecture_id={enrollment.lecture_id}"
+    state = api(http, "GET", publication)
+    require(not state["published"] and state["items"][0]["respondents"] == 1,
+            "Unexpected first-sitting choice counts or publication")
+    enabled = api(http, "PUT", publication, json={
+        "published": True, "grade_boundaries": [], "expected_version": state["version"],
+    })
+    require(api(http, "GET", publication)["published"], "Choice publication did not persist")
+    withdrawn = api(http, "PUT", publication, json={"published": False, "expected_version": enabled["version"]})
+    require(not withdrawn["published"] and withdrawn["items"] == state["items"],
+            "Choice withdrawal changed the distribution")
+    require(Result.objects.get(pk=result.pk).updated_at == result.updated_at, "Publication modified a grade")
 
 
 def verify_manual_grades(http, tenant, enrollment, lesson):
@@ -786,6 +807,69 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
     return {"weekly": True, "mock_exam": True, "private_chat": True}
 
 
+def verify_online_access(staff, student, exam_id, enrollment):
+    path = f"exams/{exam_id}/online-access/"
+    detail = f"student/exams/{exam_id}/"
+
+    def entry(roster):
+        return next(row for row in roster["items"] if row["student_id"] == enrollment.student_id)
+
+    row = entry(api(staff, "GET", path))
+    require(row["online_allowed"] and row["can_change"], "New exam should allow online answers")
+    payload = {"items": [{"enrollment_id": row["enrollment_id"], "online_allowed": False,
+                          "expected_version": row["version"]}]}
+    restricted = entry(api(staff, "PUT", path, json=payload))
+    api(staff, "PUT", path, 409, json=payload)
+    require(not api(student, "GET", detail)["online_allowed"], "In-person restriction missing")
+    api(student, "GET", detail + "questions/", 403)
+    payload["items"][0].update(online_allowed=True, expected_version=restricted["version"])
+    api(staff, "PUT", path, json=payload)
+    require(api(student, "GET", detail)["online_allowed"], "Online answers not restored")
+
+
+def verify_wrong_note_reports(staff, tenant, password, scope, materials, enrollment, selection):
+    """Use one student report and one manual row in the same real Tools print run."""
+    root = "results/wrong-notes/"
+    for source in selection["sources"]:
+        item = materials[source["type"], source["id"]]
+        require(item["collection_available"] and not item["collection_enabled"],
+                "New course must start with collection closed")
+        api(staff, "PUT", root + "collection/", json={
+            "lecture_id": scope["lecture_id"], "type": item["type"], "id": item["id"],
+            "enabled": True, "expected_version": item["collection_version"],
+        })
+    with requests.Session() as student:
+        login(student, tenant, user_display_username(enrollment.student.user), password)
+        exam_id = next(item["id"] for item in selection["sources"] if item["type"] == "exam")
+        verify_online_access(staff, student, exam_id, enrollment)
+        path = root + "my-reports/"
+        rows = api(student, "GET", path)
+        require(rows["can_edit"] and len(rows["results"]) == 2, "Student materials are incomplete")
+        for item in rows["results"]:
+            require(item["enrollment_id"] == enrollment.pk and item["numbers"] is None
+                    and "correct_answer" not in item, "Student saw an unexpected row")
+            source = next(s for s in selection["sources"] if (s["type"], s["id"]) == (item["type"], item["id"]))
+            body = {"enrollment_id": enrollment.pk, "type": item["type"], "id": item["id"],
+                    "numbers": source["numbers"], "expected_version": item["version"]}
+            saved = api(student, "PUT", path, json=body)
+            api(student, "PUT", path, 409, json={**body, "numbers": []})
+            require(saved["numbers"] == source["numbers"], "Student selection changed on save")
+        reloaded = api(student, "GET", path)["results"]
+        require(len(reloaded) == 2 and all(item["numbers"] for item in reloaded),
+                "Student submissions did not survive reload")
+    updated = api(staff, "GET", root + "range/", params=scope)
+    for source in selection["sources"]:
+        item = next(r for r in updated["sources"] if (r["type"], r["id"]) == (source["type"], source["id"]))
+        reports = item["reports"]
+        require(len(reports) == 1 and reports[0]["enrollment_id"] == enrollment.pk
+                and reports[0]["numbers"] == source["numbers"], "Staff report selection differs")
+        source["report_version"] = reports[0]["version"]
+        api(staff, "PUT", root + "collection/", json={
+            "lecture_id": scope["lecture_id"], "type": item["type"], "id": item["id"],
+            "enabled": False, "expected_version": item["collection_version"],
+        })
+
+
 def run(tenant, password):
     lecture = Lecture.objects.filter(tenant=tenant).order_by("pk").first()
     lessons = list(Session.objects.filter(lecture=lecture, session_type="REGULAR").order_by("regular_order"))
@@ -818,6 +902,10 @@ def run(tenant, password):
             {"type": "exam", "id": exam.pk, "numbers": [a]}, {"type": "homework", "id": homework.pk, "numbers": [b]},
         ]} for e, (a, b) in zip(enrollments, numbers)]
         payload = {**scope, "students": selection}
+        # Preserve the original two-page form assertions. The standard PDF also
+        # exercises nonconsecutive members of a real [6~8] passage and a singleton.
+        form_payload = deepcopy(payload)
+        selection[0]["sources"][0]["numbers"] = [6, 8, 25]
         def grading_state():
             return (
                 list(Result.objects.filter(enrollment__in=enrollments).order_by("pk").values()),
@@ -825,6 +913,7 @@ def run(tenant, password):
                 list(AnswerKey.objects.filter(exam_id__in=[exam.pk, homework.source_exam_id]).order_by("pk").values()),
             )
         before = grading_state()
+        verify_wrong_note_reports(http, tenant, password, scope, materials, enrollments[0], selection[0])
         batch = api(http, "POST", root + "batches/", 202, json=payload)
         duplicate = api(http, "POST", root + "batches/", 202, json=payload)
         require(duplicate["id"] == batch["id"], "Repeating an identical print request created another batch")
@@ -840,7 +929,11 @@ def run(tenant, password):
             require(sorted(archive.namelist()) == sorted(names), "ZIP members differ from the two enrolled students")
             for doc in docs:
                 ix = [e.pk for e in enrollments].index(doc.enrollment_id)
-                verify_pdf(archive.read(student_filename(doc)), doc.enrollment.student.name, numbers[ix])
+                verify_pdf(
+                    archive.read(student_filename(doc)), doc.enrollment.student.name,
+                    [6, 8, *numbers[ix]] if ix == 0 else numbers[ix],
+                    shared_reference="공통 지문은 2쪽 6번 참조" if ix == 0 else None,
+                )
         expected_jobs = {exam_job, hw_job, *(f"wrong-note-pdf-{d.pk}" for d in docs)}
         def done_jobs():
             return set(AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id__in=expected_jobs,
@@ -858,7 +951,7 @@ def run(tenant, password):
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
         require_learning_scenario(tenant, seal)
         before = grading_state()
-        custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, payload, seal)}
+        custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, form_payload, seal)}
         from apps.core.services.teacher_draft_development_scenario import verify_teacher_drafts
         custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal)
         require(grading_state() == before, "Form printing changed the approved keys or student grades")

@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter, defaultdict
+from hashlib import sha256
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from apps.shared.contracts.ai_job import AIJob
@@ -374,6 +375,7 @@ def run_pdf_question_pipeline(
                 "page_index": q["page_index"],
                 "text": q.get("text"),
                 **({"quality_flags": q["quality_flags"]} if q.get("quality_flags") else {}),
+                **({"shared_passage_v1": q["shared_passage_v1"]} if q.get("shared_passage_v1") else {}),
                 "original_number": _printed_number(q),
             }
             for q in questions
@@ -593,7 +595,7 @@ def _without_key_rows(page: Dict, text: str) -> Dict:
         **page,
         **{
             name: [page[name][i] for i in keep]
-            for name in ("boxes", "numbers", "quality_flags", "bbox_meta", "related_crops")
+            for name in ("boxes", "numbers", "quality_flags", "bbox_meta", "related_crops", "shared_passages")
             if len(page.get(name) or []) == len(numbers)
         },
     }
@@ -969,6 +971,7 @@ def _build_question_list(
             continue
         boxes = page["boxes"]
         segmented_numbers = list(page.get("numbers") or [])
+        passages = page.get("shared_passages") or []
         flags = page.get("quality_flags") or []
         text_blocks = text_blocks_by_page.get(page_idx, [])
 
@@ -997,6 +1000,7 @@ def _build_question_list(
                 "page_index": page_idx,
                 "text": matched_text,
                 "meta": {"original_number": number},
+                **({"_passage": passages[box_index]} if len(passages) == len(boxes) and passages[box_index] else {}),
                 **({"quality_flags": warnings} if warnings else {}),
             })
 
@@ -1126,6 +1130,35 @@ def _match_text_to_bbox(
     return None, best_text
 
 
+def _record_passage(q, *, pages_by_id, parts, origin, crop, png, tenant_id, exam_id, job_id):
+    """Bind a verified page rectangle to this exact stored crop. No local paths leave the worker."""
+    mark = q.get("_passage")
+    if not mark or not job_id:
+        return
+    page, start, end, left, top, right, bottom, native = mark
+    width, height = right - left, bottom - top
+    if width <= 0 or height <= 0 or not start <= _printed_number(q) <= end:
+        return
+    if native:
+        x, y = origin
+        if page != q["page_index"] or x != left or y > top or any(p["before"] for p in parts):
+            return
+        offset = top - y
+    else:
+        leading = [p for p in parts if p["before"]]
+        if (len(leading) != 1 or leading[0]["source"] != pages_by_id.get(page)
+                or tuple(leading[0]["bounds"]) != (left, top, right, bottom)):
+            return
+        offset = 0
+    if width > crop.shape[1] or offset + height >= crop.shape[0]:
+        return
+    group = f"{tenant_id}/{exam_id}/{job_id}/{page}/{start}-{end}/{left},{top},{right},{bottom}"
+    q["shared_passage_v1"] = {
+        "group": sha256(group.encode()).hexdigest(), "png": sha256(png).hexdigest(),
+        "offset": offset, "width": width, "height": height, "number": _printed_number(q),
+    }
+
+
 def _crop_and_upload_question_images(
     *,
     questions: List[Dict],
@@ -1169,6 +1202,7 @@ def _crop_and_upload_question_images(
         p["image_path"]: page_images[p["page_index"]]
         for p in pages if p["page_index"] in page_images
     }
+    pages_by_id = {page["page_index"]: page.get("image_path") for page in pages}
     related = {
         (p["page_index"], tuple(box)): parts for p in pages
         for box, parts in zip(p.get("boxes", []), p.get("related_crops", [])) if parts
@@ -1208,19 +1242,23 @@ def _crop_and_upload_question_images(
             continue
 
         # 크롭 + PNG 인코딩
-        crop = compose_crop(
-            img[y:y2, x:x2], related.get((page_idx, tuple(bbox))), images_by_path.get,
-        )
+        parts = related.get((page_idx, tuple(bbox))) or []
+        crop = compose_crop(img[y:y2, x:x2], parts, images_by_path.get)
         if crop is None:
             continue
         success, buf = cv2.imencode(".png", crop)
         if not success:
             continue
 
+        png = buf.tobytes()
+        _record_passage(
+            q, pages_by_id=pages_by_id, parts=parts, origin=(x, y), crop=crop, png=png,
+            tenant_id=tenant_id, exam_id=exam_id, job_id=job_id,
+        )
         try:
             result_keys[q_num] = upload_exam_png(
                 upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
-                category="questions", filename=f"q{q_num:03d}.png", png=buf.tobytes(),
+                category="questions", filename=f"q{q_num:03d}.png", png=png,
             )
         except Exception as e:
             logger.warning(

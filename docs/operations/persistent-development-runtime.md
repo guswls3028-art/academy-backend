@@ -4,6 +4,27 @@
 게이트다. 운영과 같은 API 인스턴스 유형·AMI와 동일한 digest-pinned API/Tools/AI 이미지를
 사용하지만, 운영 ASG·ALB·DB 사용자·큐·R2 버킷에는 연결하지 않는다.
 
+## 화면 실사용 검사와 서버 교체 순서
+
+프론트엔드의 `backend-readiness`는 진행 중인 서버 배포를 기다린다. 서버 배포는 이 준비
+단계나 PR 검사를 기다리지 않는다. 프론트엔드의 준비가 성공한 시점부터
+`Same-artifact isolated development real-use`가 정리까지 마치는 동안에는 개발 호스트를
+교체하지 않는다. 기존 호스트를 종료하면 SSM 연결과 해당 실행의 정리 권한을 잃는다.
+
+서버의 자동 배포는 AWS 인증과 운영 잠금 획득 전에 `.github/scripts/wait_frontend_qa.py`로
+공식 프론트엔드 `quality-gate.yml`의 main push·수동 실행과 해당 시도의 job을 조회한다.
+실사용 검사 제한 120분에 인계 여유 5분을 더해 최대 125분 대기한다. 개발 환경 게시 직전에는
+다시 조회하고 현재 시도의 잠금 소유권을 검증한다. 이때 경합하면 잠금을 잡고 기다리지 않고
+게시 전에 중단한다. 조회 오류나 불완전한 목록도 통과시키지 않는다.
+
+양쪽 실행자는 같은 개발 호스트 사용 순서를 먼저 합의한다. 수동 교체 전에도
+`python -B .github/scripts/wait_frontend_qa.py --check-now`로 확인한다. GitHub 조회는
+원자적 잠금이 아니며 수동 SSM 작업을 감지하지 않는다. 중단되면 기존 실행의 정리와
+재조회에서 합성 학원·계정 잔여 0건을 확인하고, 후보 최신성을 다시 검증한 뒤 전체 서버
+배포를 재실행한다. 정리 증거가 없으면 원래 실행의 대상과 권한을 확인하는 복구를
+먼저 수행한다. 화면 쪽 재시도 검사는 frontend의 `docs/DEPLOYMENT-OPERATIONS.md`에서
+관리한다. 회귀 검사는 `tests/test_frontend_release_queue.py`에 있다.
+
 ## 자원 경계
 
 - EC2 이름은 `academy-v1-api-development`이며 외부 inbound가 없는 전용 보안그룹을 쓴다.

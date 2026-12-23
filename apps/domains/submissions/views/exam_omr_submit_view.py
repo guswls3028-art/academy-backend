@@ -23,9 +23,11 @@ from apps.domains.submissions.services.dispatcher import (
 from apps.support.submissions.dependencies import exam_belongs_to_tenant
 from apps.domains.submissions.services.omr_submission_guards import (
     allow_duplicate_requested,
+    different_online_enrollment,
     duplicate_conflict_payload,
     ensure_exam_enrollment_candidate,
     find_conflicting_exam_submission,
+    other_online_enrollment_payload,
 )
 from apps.domains.submissions.services.lifecycle import (
     ensure_ai_submission_key_attachable,
@@ -97,6 +99,8 @@ class ExamOMRSubmitView(APIView):
             exam_id=int(exam_id),
             enrollment_id=enrollment_id_int,
         )
+        if different_online_enrollment(conflict, enrollment_id_int):
+            return Response(other_online_enrollment_payload(), status=409)
         if conflict and not allow_duplicate_requested(request):
             return Response(duplicate_conflict_payload(conflict), status=409)
 

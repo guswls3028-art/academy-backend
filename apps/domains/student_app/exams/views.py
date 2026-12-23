@@ -13,12 +13,13 @@ logger = logging.getLogger(__name__)
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 
 from apps.api.common.query_params import parse_query_bool
 from rest_framework import status
 
 from apps.domains.student_app.permissions import IsStudentOrParent, get_request_student
+from apps.support.exams.online_access import IN_PERSON_MESSAGE, in_person_exam_ids
 from apps.support.student_app.exam_dependencies import (
     StudentExamSubmitError,
     submit_online_exam,
@@ -27,7 +28,10 @@ from apps.support.student_app.exam_dependencies import (
     student_exam_questions,
     submission_status_map_for_student_exams,
 )
-from .serializers import StudentExamSerializer, StudentExamSubmitReceiptSerializer, StudentExamSubmitRequestSerializer
+from .serializers import (
+    StudentExamQuestionSerializer, StudentExamSerializer, StudentExamSubmitReceiptSerializer,
+    StudentExamSubmitRequestSerializer,
+)
 
 
 def _exam_queryset_for_student(student, tenant, *, include_upcoming_days: int = 0):
@@ -62,6 +66,7 @@ def _serialize_exam(exam, *, submission_status_map=None):
         "open_at": exam.open_at,
         "close_at": exam.close_at,
         "allow_retake": bool(getattr(exam, "allow_retake", False)),
+        "online_allowed": sub_info.get("online_allowed", True),
         "max_attempts": int(getattr(exam, "max_attempts", 1) or 1),
         "pass_score": exam.pass_score,
         "session_id": session_id,
@@ -113,6 +118,7 @@ class StudentExamListView(APIView):
 class StudentExamDetailView(APIView):
     permission_classes = [IsAuthenticated, IsStudentOrParent]
 
+    @extend_schema(responses=StudentExamSerializer)
     def get(self, request, pk):
         tenant = getattr(request, "tenant", None)
         if not tenant:
@@ -145,6 +151,10 @@ class StudentExamQuestionsView(APIView):
     """학생용 시험 문항 목록 (번호/배점). 접근 권한 검사 후 템플릿 기준 문항 반환."""
     permission_classes = [IsAuthenticated, IsStudentOrParent]
 
+    @extend_schema(
+        parameters=[OpenApiParameter("photo_layout", str, enum=["1"], description="현재 A4 양식의 객관식 중심 좌표(mm) 포함")],
+        responses=StudentExamQuestionSerializer(many=True),
+    )
     def get(self, request, pk):
         tenant = getattr(request, "tenant", None)
         if not tenant:
@@ -165,6 +175,11 @@ class StudentExamQuestionsView(APIView):
                 {"detail": "시험을 찾을 수 없거나 응시 권한이 없습니다."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        if in_person_exam_ids(tenant=tenant, student=request_student, exam_ids=[exam.pk]):
+            return Response(
+                {"detail": IN_PERSON_MESSAGE, "code": "exam_in_person_only"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             questions = student_exam_questions(exam)
         except Exception:
@@ -172,6 +187,9 @@ class StudentExamQuestionsView(APIView):
                 {"detail": "시험 문항 정보를 불러올 수 없습니다."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if request.query_params.get("photo_layout") == "1":
+            from apps.support.student_app.photo_choices import add_photo_choices
+            add_photo_choices(questions)
         return Response(questions)
 
 

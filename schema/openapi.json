@@ -424,6 +424,9 @@
             "nullable": true,
             "type": "number"
           },
+          "first_submission_method": {
+            "$ref": "#/components/schemas/FirstSubmissionMethodEnum"
+          },
           "grading_pending_reason": {
             "nullable": true,
             "oneOf": [
@@ -1252,6 +1255,15 @@
         ],
         "type": "string"
       },
+      "BookingWindowStateEnum": {
+        "description": "* `before` - before\n* `open` - open\n* `closed` - closed",
+        "enum": [
+          "before",
+          "open",
+          "closed"
+        ],
+        "type": "string"
+      },
       "CategoryEccEnum": {
         "description": "* `free` - 자유\n* `tip` - 공부 팁\n* `story` - 수강 이야기\n* `question` - 질문\n* `other` - 기타",
         "enum": [
@@ -1271,13 +1283,84 @@
         ],
         "type": "string"
       },
+      "ChoiceDistribution": {
+        "properties": {
+          "blank": {
+            "type": "integer"
+          },
+          "marks": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 5,
+            "minItems": 5,
+            "type": "array"
+          },
+          "multiple": {
+            "type": "integer"
+          },
+          "other": {
+            "type": "integer"
+          },
+          "question_id": {
+            "type": "integer"
+          },
+          "question_number": {
+            "type": "integer"
+          },
+          "respondents": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blank",
+          "marks",
+          "multiple",
+          "other",
+          "question_id",
+          "question_number",
+          "respondents"
+        ],
+        "type": "object"
+      },
       "ClinicAvailabilityResponse": {
         "properties": {
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "booking_mode": {
             "$ref": "#/components/schemas/ClinicAvailabilityResponseBookingModeEnum"
           },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_window_state": {
+            "$ref": "#/components/schemas/BookingWindowStateEnum"
+          },
+          "eligible_enrollments": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicSeatEnrollment"
+            },
+            "type": "array"
+          },
           "interval_minutes": {
             "$ref": "#/components/schemas/IntervalMinutesEnum"
+          },
+          "lecture_availability": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureAvailability"
+            },
+            "type": "array"
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimit"
+            },
+            "type": "array"
           },
           "max_stay_minutes": {
             "minimum": 30,
@@ -1294,8 +1377,13 @@
           }
         },
         "required": [
+          "booking_closes_at",
           "booking_mode",
+          "booking_opens_at",
+          "booking_window_state",
           "interval_minutes",
+          "lecture_availability",
+          "lecture_limits",
           "max_stay_minutes",
           "slots",
           "window"
@@ -1319,6 +1407,13 @@
           "end_time": {
             "format": "time",
             "type": "string"
+          },
+          "lecture_remaining": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
           },
           "remaining_capacity": {
             "minimum": 0,
@@ -1369,6 +1464,52 @@
         ],
         "type": "object"
       },
+      "ClinicBookingChangeRequest": {
+        "properties": {
+          "booking_end_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_start_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "enrollment_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "memo": {
+            "type": "string"
+          },
+          "new_session_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "preferred_end_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "preferred_start_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "send_to": {
+            "$ref": "#/components/schemas/SendToEnum"
+          },
+          "student_request_memo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_session_id"
+        ],
+        "type": "object"
+      },
       "ClinicCapability": {
         "properties": {
           "read": {
@@ -1407,6 +1548,115 @@
             "writeOnly": true
           }
         },
+        "type": "object"
+      },
+      "ClinicLectureAvailability": {
+        "properties": {
+          "enrollment_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "remaining_capacity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "lecture_title",
+          "max_participants",
+          "remaining_capacity"
+        ],
+        "type": "object"
+      },
+      "ClinicLectureAvailabilityRequest": {
+        "properties": {
+          "enrollment_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_title": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "remaining_capacity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "lecture_title",
+          "max_participants",
+          "remaining_capacity"
+        ],
+        "type": "object"
+      },
+      "ClinicLectureLimit": {
+        "properties": {
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lecture_id",
+          "max_participants"
+        ],
+        "type": "object"
+      },
+      "ClinicLectureLimitRequest": {
+        "properties": {
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lecture_id",
+          "max_participants"
+        ],
         "type": "object"
       },
       "ClinicLink": {
@@ -1748,6 +1998,25 @@
         },
         "type": "object"
       },
+      "ClinicSeatEnrollment": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "student_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "student_id"
+        ],
+        "type": "object"
+      },
       "ClinicSession": {
         "properties": {
           "allow_multi_slot_booking": {
@@ -1764,6 +2033,11 @@
           },
           "booked_count": {
             "readOnly": true,
+            "type": "string"
+          },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
             "type": "string"
           },
           "booking_interval_minutes": {
@@ -1787,6 +2061,19 @@
               }
             ],
             "description": "세션 생성 시 고정된 예약 방식 스냅샷입니다.\n\n* `fixed_slot` - 고정 시간대\n* `time_range` - 시간 범위"
+          },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_window_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BookingWindowStateEnum"
+              }
+            ],
+            "readOnly": true
           },
           "created_at": {
             "format": "date-time",
@@ -1827,6 +2114,19 @@
           "is_full": {
             "readOnly": true,
             "type": "string"
+          },
+          "lecture_availability": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureAvailability"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimit"
+            },
+            "type": "array"
           },
           "location": {
             "maxLength": 255,
@@ -1932,6 +2232,7 @@
         "required": [
           "available_slots",
           "booked_count",
+          "booking_window_state",
           "created_at",
           "created_by",
           "date",
@@ -1940,6 +2241,7 @@
           "has_auto_targets",
           "id",
           "is_full",
+          "lecture_availability",
           "location",
           "max_participants",
           "participant_count",
@@ -1961,6 +2263,102 @@
           "time_range"
         ],
         "type": "string"
+      },
+      "ClinicSessionBulkCreateRequest": {
+        "description": "POST /clinic/sessions/bulk-create/ 전용 직렬화기\n- dates 배열 (최대 20일) + 공통 세션 필드",
+        "properties": {
+          "allow_multi_slot_booking": {
+            "type": "boolean"
+          },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_interval_minutes": {
+            "$ref": "#/components/schemas/IntervalMinutesEnum"
+          },
+          "booking_max_stay_minutes": {
+            "minimum": 30,
+            "type": "integer"
+          },
+          "booking_mode": {
+            "$ref": "#/components/schemas/ClinicAvailabilityResponseBookingModeEnum"
+          },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "dates": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "duration_minutes": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimitRequest"
+            },
+            "type": "array"
+          },
+          "location": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_participants": {
+            "default": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "notification_teacher_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "section_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "start_time": {
+            "format": "time",
+            "type": "string"
+          },
+          "target_grade": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "target_lecture_ids": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "target_school_type": {
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dates",
+          "duration_minutes",
+          "location",
+          "start_time"
+        ],
+        "type": "object"
       },
       "ClinicSessionParticipant": {
         "properties": {
@@ -2147,6 +2545,11 @@
             "nullable": true,
             "type": "string"
           },
+          "seat_lecture_id": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "integer"
+          },
           "self_cancel_reason": {
             "readOnly": true,
             "type": "string"
@@ -2249,6 +2652,7 @@
           "profile_photo_url",
           "recipient_contacts",
           "requested_after_cutoff",
+          "seat_lecture_id",
           "self_cancel_reason",
           "session_date",
           "session_duration_minutes",
@@ -2301,6 +2705,15 @@
             "nullable": true,
             "type": "string"
           },
+          "session_enrollments": {
+            "additionalProperties": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "session_ids": {
             "items": {
               "minimum": 1,
@@ -2345,88 +2758,6 @@
           "count",
           "participants"
         ],
-        "type": "object"
-      },
-      "ClinicSessionParticipantCreate": {
-        "description": "✅ 예약 등록(생성) 전용\n- 선생: student, enrollment_id 직접 지정 가능\n- 학생: student 생략 가능 (자동 설정), source=\"student_request\", status=\"pending\"\n- session 또는 (requested_date + requested_start_time) 중 하나 필수",
-        "properties": {
-          "booking_end_time": {
-            "description": "시간 범위 방식에서 확정된 실제 예약 종료 시각입니다.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "booking_start_time": {
-            "description": "시간 범위 방식에서 확정된 실제 예약 시작 시각입니다.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "clinic_reason": {
-            "nullable": true,
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ClinicReasonEnum"
-              },
-              {
-                "$ref": "#/components/schemas/BlankEnum"
-              },
-              {
-                "$ref": "#/components/schemas/NullEnum"
-              }
-            ]
-          },
-          "enrollment_id": {
-            "nullable": true,
-            "type": "integer"
-          },
-          "memo": {
-            "nullable": true,
-            "type": "string"
-          },
-          "participant_role": {
-            "$ref": "#/components/schemas/ParticipantRoleEnum"
-          },
-          "preferred_end_time": {
-            "description": "세션 안에서 요청한 희망 종료 시각. 실제 예약 종료 시각과 별개.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "preferred_start_time": {
-            "description": "세션 안에서 요청한 희망 시작 시각. 실제 예약 시작 시각과 별개.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "requested_date": {
-            "format": "date",
-            "nullable": true,
-            "type": "string"
-          },
-          "requested_start_time": {
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "session": {
-            "nullable": true,
-            "type": "integer"
-          },
-          "source": {
-            "$ref": "#/components/schemas/SourceD60Enum"
-          },
-          "status": {
-            "$ref": "#/components/schemas/Status40fEnum"
-          },
-          "student": {
-            "type": "integer"
-          },
-          "student_request_memo": {
-            "description": "학생·학부모가 남긴 요청사항. 작성 출처가 명확한 경우에만 저장.",
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "ClinicSessionParticipantCreateRequest": {
@@ -2683,6 +3014,11 @@
             "description": "학생이 세션 범위 안의 희망 시작·종료 시각을 요청할 수 있으면 True.",
             "type": "boolean"
           },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "booking_interval_minutes": {
             "description": "시간 범위 예약의 선택 간격 스냅샷입니다.",
             "format": "int64",
@@ -2705,6 +3041,11 @@
             ],
             "description": "세션 생성 시 고정된 예약 방식 스냅샷입니다.\n\n* `fixed_slot` - 고정 시간대\n* `time_range` - 시간 범위"
           },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "date": {
             "format": "date",
             "type": "string"
@@ -2714,6 +3055,17 @@
             "maximum": 9223372036854775807,
             "minimum": 0,
             "type": "integer"
+          },
+          "expected_updated_at": {
+            "format": "date-time",
+            "type": "string",
+            "writeOnly": true
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimitRequest"
+            },
+            "type": "array"
           },
           "location": {
             "maxLength": 255,
@@ -3083,6 +3435,74 @@
         ],
         "type": "string"
       },
+      "CollectedReport": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "numbers",
+          "version"
+        ],
+        "type": "object"
+      },
+      "CollectionState": {
+        "properties": {
+          "collection_enabled": {
+            "type": "boolean"
+          },
+          "collection_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection_enabled",
+          "collection_version"
+        ],
+        "type": "object"
+      },
+      "CollectionUpdateRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "expected_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TypeEnum"
+          }
+        },
+        "required": [
+          "enabled",
+          "expected_version",
+          "id",
+          "lecture_id",
+          "type"
+        ],
+        "type": "object"
+      },
       "CommentWriteRequest": {
         "properties": {
           "text": {
@@ -3137,6 +3557,372 @@
         ],
         "type": "object"
       },
+      "CommunityPostCreate": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/PostAttachment"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "author_role": {
+            "description": "작성자 역할 (staff/student)",
+            "maxLength": 20,
+            "type": "string"
+          },
+          "category_label": {
+            "description": "학생이 선택한 카테고리 (수강 중인 강의명 등)",
+            "maxLength": 100,
+            "nullable": true,
+            "type": "string"
+          },
+          "content": {
+            "default": "",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_by": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "integer"
+          },
+          "created_by_deleted": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "created_by_display": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
+          "id": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "is_liked": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "is_pinned": {
+            "description": "상단 고정 여부",
+            "type": "boolean"
+          },
+          "is_urgent": {
+            "description": "긴급 공지 여부",
+            "type": "boolean"
+          },
+          "like_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/PostMapping"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "meta": {
+            "description": "AI 매치업 결과 등 확장 데이터",
+            "readOnly": true
+          },
+          "post_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PostTypeEnum"
+              }
+            ],
+            "description": "게시글 유형 (notice, board, materials, qna, counsel)\n\n* `notice` - 공지사항\n* `board` - 게시판\n* `materials` - 자료실\n* `qna` - QnA\n* `counsel` - 상담 신청"
+          },
+          "post_type_label": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
+          "published_at": {
+            "description": "예약 게시 시각. null이면 즉시 게시.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "qna_lecture_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "replies_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Status3a9Enum"
+              }
+            ],
+            "description": "게시 상태 (draft=임시저장, published=게시됨, archived=보관됨)\n\n* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨"
+          },
+          "support_kind": {
+            "description": "개발자 비공개 지원 티켓 분류. null이면 일반 커뮤니티 글.\n\n* `bug` - 버그\n* `feedback` - 피드백",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SupportKindEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "tenant": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 255,
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachments",
+          "created_at",
+          "created_by",
+          "created_by_deleted",
+          "created_by_display",
+          "id",
+          "is_liked",
+          "like_count",
+          "mappings",
+          "meta",
+          "post_type_label",
+          "replies_count",
+          "support_kind",
+          "tenant",
+          "title"
+        ],
+        "type": "object"
+      },
+      "CommunityPostCreateRequest": {
+        "properties": {
+          "author_role": {
+            "description": "작성자 역할 (staff/student)",
+            "maxLength": 20,
+            "type": "string"
+          },
+          "category_label": {
+            "description": "학생이 선택한 카테고리 (수강 중인 강의명 등)",
+            "maxLength": 100,
+            "nullable": true,
+            "type": "string"
+          },
+          "content": {
+            "default": "",
+            "type": "string"
+          },
+          "is_pinned": {
+            "description": "상단 고정 여부",
+            "type": "boolean"
+          },
+          "is_urgent": {
+            "description": "긴급 공지 여부",
+            "type": "boolean"
+          },
+          "post_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PostTypeEnum"
+              }
+            ],
+            "description": "게시글 유형 (notice, board, materials, qna, counsel)\n\n* `notice` - 공지사항\n* `board` - 게시판\n* `materials` - 자료실\n* `qna` - QnA\n* `counsel` - 상담 신청"
+          },
+          "published_at": {
+            "description": "예약 게시 시각. null이면 즉시 게시.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "qna_lecture_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Status3a9Enum"
+              }
+            ],
+            "description": "게시 상태 (draft=임시저장, published=게시됨, archived=보관됨)\n\n* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨"
+          },
+          "title": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "CommunityPostRead": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/PostAttachment"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "author_role": {
+            "description": "작성자 역할 (staff/student)",
+            "maxLength": 20,
+            "type": "string"
+          },
+          "category_label": {
+            "description": "학생이 선택한 카테고리 (수강 중인 강의명 등)",
+            "maxLength": 100,
+            "nullable": true,
+            "type": "string"
+          },
+          "content": {
+            "default": "",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_by": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "integer"
+          },
+          "created_by_deleted": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "created_by_display": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
+          "id": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "is_liked": {
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "is_pinned": {
+            "description": "상단 고정 여부",
+            "type": "boolean"
+          },
+          "is_urgent": {
+            "description": "긴급 공지 여부",
+            "type": "boolean"
+          },
+          "like_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/PostMapping"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "meta": {
+            "description": "AI 매치업 결과 등 확장 데이터",
+            "readOnly": true
+          },
+          "post_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PostTypeEnum"
+              }
+            ],
+            "description": "게시글 유형 (notice, board, materials, qna, counsel)\n\n* `notice` - 공지사항\n* `board` - 게시판\n* `materials` - 자료실\n* `qna` - QnA\n* `counsel` - 상담 신청"
+          },
+          "post_type_label": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "string"
+          },
+          "published_at": {
+            "description": "예약 게시 시각. null이면 즉시 게시.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "qna_assignment": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/QnaPostRouting"
+              }
+            ],
+            "nullable": true
+          },
+          "replies_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Status3a9Enum"
+              }
+            ],
+            "description": "게시 상태 (draft=임시저장, published=게시됨, archived=보관됨)\n\n* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨"
+          },
+          "support_kind": {
+            "description": "개발자 비공개 지원 티켓 분류. null이면 일반 커뮤니티 글.\n\n* `bug` - 버그\n* `feedback` - 피드백",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SupportKindEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "readOnly": true
+          },
+          "tenant": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 255,
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachments",
+          "created_at",
+          "created_by",
+          "created_by_deleted",
+          "created_by_display",
+          "id",
+          "is_liked",
+          "like_count",
+          "mappings",
+          "meta",
+          "post_type_label",
+          "replies_count",
+          "support_kind",
+          "tenant",
+          "title"
+        ],
+        "type": "object"
+      },
       "ConfirmRequest": {
         "properties": {
           "token": {
@@ -3158,6 +3944,176 @@
           "NOT_REQUIRED"
         ],
         "type": "string"
+      },
+      "CounselBookingData": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "student_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "CounselCalendarData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CounselSlotData"
+            },
+            "type": "array"
+          },
+          "teachers": {
+            "items": {
+              "$ref": "#/components/schemas/CounselTeacherData"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "CounselSlotActionRequest": {
+        "properties": {
+          "expected_version": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_version"
+        ],
+        "type": "object"
+      },
+      "CounselSlotCreateRequest": {
+        "properties": {
+          "ends_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "location": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "teacher_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ends_at",
+          "starts_at",
+          "teacher_id"
+        ],
+        "type": "object"
+      },
+      "CounselSlotData": {
+        "properties": {
+          "booking": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CounselBookingData"
+              }
+            ],
+            "nullable": true
+          },
+          "ends_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "location": {
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "open, booked, closed",
+            "type": "string"
+          },
+          "teacher_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "teacher_name": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "booking",
+          "ends_at",
+          "id",
+          "location",
+          "starts_at",
+          "status",
+          "teacher_name",
+          "version"
+        ],
+        "type": "object"
+      },
+      "CounselSlotMoveRequest": {
+        "properties": {
+          "expected_version": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "target_slot_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "target_version": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_version",
+          "target_slot_id",
+          "target_version"
+        ],
+        "type": "object"
+      },
+      "CounselTeacherData": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
       },
       "CurrentlyWorkingStaff": {
         "properties": {
@@ -4037,6 +4993,71 @@
         ],
         "type": "string"
       },
+      "ExamChoiceAnalysis": {
+        "properties": {
+          "grade_boundaries": {
+            "items": {
+              "$ref": "#/components/schemas/ExamGradeBoundary"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChoiceDistribution"
+            },
+            "type": "array"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "max_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "needs_review": {
+            "type": "boolean"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "grade_boundaries",
+          "items",
+          "lecture_id",
+          "max_score",
+          "needs_review",
+          "published",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ExamChoiceAnalysisUpdateRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "grade_boundaries": {
+            "items": {
+              "$ref": "#/components/schemas/ExamGradeBoundaryRequest"
+            },
+            "type": "array"
+          },
+          "published": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_version",
+          "published"
+        ],
+        "type": "object"
+      },
       "ExamCreate": {
         "description": "생성 전용 serializer (Production Grade)\n\n정책:\n- template:\n    - subject 필수\n- regular:\n    - subject 입력 금지 (template 또는 강의 과목에서 자동 반영)",
         "properties": {
@@ -4219,6 +5240,43 @@
         ],
         "type": "object"
       },
+      "ExamGradeBoundary": {
+        "properties": {
+          "label": {
+            "pattern": "^(?:[\\uac00-\\ud7a3\\u3131-\\u314e\\u314f-\\u3163A-Za-z0-9 +\\u2212-]{1,12}|[\\u2605\\u2606\\u2b50]{1,10})$",
+            "type": "string"
+          },
+          "min_score": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "min_score"
+        ],
+        "type": "object"
+      },
+      "ExamGradeBoundaryRequest": {
+        "properties": {
+          "label": {
+            "minLength": 1,
+            "pattern": "^(?:[\\uac00-\\ud7a3\\u3131-\\u314e\\u314f-\\u3163A-Za-z0-9 +\\u2212-]{1,12}|[\\u2605\\u2606\\u2b50]{1,10})$",
+            "type": "string"
+          },
+          "min_score": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "min_score"
+        ],
+        "type": "object"
+      },
       "ExamGradingMode": {
         "description": "* `choice` - 선택형\n* `written` - 답변형\n* `mixed` - 혼합형",
         "enum": [
@@ -4227,6 +5285,108 @@
           "mixed"
         ],
         "type": "string"
+      },
+      "ExamOnlineAccessChangeRequest": {
+        "properties": {
+          "enrollment_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "online_allowed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "expected_version",
+          "online_allowed"
+        ],
+        "type": "object"
+      },
+      "ExamOnlineAccessItem": {
+        "properties": {
+          "can_change": {
+            "type": "boolean"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "grade": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "next_attempt": {
+            "type": "integer"
+          },
+          "online_allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "school": {
+            "nullable": true,
+            "type": "string"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_change",
+          "enrollment_id",
+          "grade",
+          "next_attempt",
+          "online_allowed",
+          "reason",
+          "school",
+          "student_id",
+          "student_name",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ExamOnlineAccessList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExamOnlineAccessItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ExamOnlineAccessUpdateRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExamOnlineAccessChangeRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
       },
       "ExamPassSourceEnum": {
         "description": "* `POLICY` - 정책 기준\n* `EXAM` - 시험 기준",
@@ -5133,6 +6293,15 @@
         ],
         "type": "string"
       },
+      "FirstSubmissionMethodEnum": {
+        "description": "* `online` - online\n* `paper` - paper\n* `unknown` - unknown",
+        "enum": [
+          "online",
+          "paper",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "FormInfo": {
         "properties": {
           "created_at": {
@@ -5401,6 +6570,14 @@
             "readOnly": true,
             "type": "integer"
           },
+          "grade_scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBand"
+            },
+            "nullable": true,
+            "readOnly": true,
+            "type": "array"
+          },
           "grading_mode": {
             "allOf": [
               {
@@ -5477,6 +6654,7 @@
           "effective_cutline_mode",
           "effective_cutline_value",
           "effective_round_unit_percent",
+          "grade_scale",
           "id",
           "source_exam_id",
           "source_filename",
@@ -5510,6 +6688,163 @@
         "required": [
           "teacher_accepted",
           "teacher_accepted_updated_at"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeBand": {
+        "properties": {
+          "label": {
+            "maxLength": 12,
+            "type": "string"
+          },
+          "min_percent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "min_percent"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeBandRequest": {
+        "properties": {
+          "label": {
+            "maxLength": 12,
+            "minLength": 1,
+            "type": "string"
+          },
+          "min_percent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "min_percent"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScale": {
+        "properties": {
+          "scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBand"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scale",
+          "version"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScaleApplyRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preview_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBandRequest"
+            },
+            "nullable": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "preview_version",
+          "scale"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScaleDraftRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBandRequest"
+            },
+            "nullable": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "scale"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScaleExample": {
+        "properties": {
+          "after": {
+            "nullable": true,
+            "type": "string"
+          },
+          "before": {
+            "nullable": true,
+            "type": "string"
+          },
+          "max_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "after",
+          "before",
+          "max_score",
+          "score"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScalePreview": {
+        "properties": {
+          "changed_count": {
+            "type": "integer"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeScaleExample"
+            },
+            "type": "array"
+          },
+          "graded_count": {
+            "type": "integer"
+          },
+          "preview_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "changed_count",
+          "examples",
+          "graded_count",
+          "preview_version"
         ],
         "type": "object"
       },
@@ -5879,6 +7214,10 @@
             "nullable": true,
             "type": "integer"
           },
+          "grade_label": {
+            "nullable": true,
+            "type": "string"
+          },
           "homework_id": {
             "type": "integer"
           },
@@ -5888,6 +7227,7 @@
         },
         "required": [
           "block",
+          "grade_label",
           "homework_id",
           "title"
         ],
@@ -8578,6 +9918,28 @@
           null
         ]
       },
+      "NumberedQuestionTypeLink": {
+        "properties": {
+          "question_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "question_number": {
+            "type": "integer"
+          },
+          "type_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "question_id",
+          "question_number",
+          "type_id"
+        ],
+        "type": "object"
+      },
       "OmrRotateRescanConflict": {
         "properties": {
           "code": {
@@ -9995,37 +11357,6 @@
         ],
         "type": "object"
       },
-      "PaginatedPostEntityList": {
-        "properties": {
-          "count": {
-            "example": 123,
-            "type": "integer"
-          },
-          "next": {
-            "example": "http://api.example.org/accounts/?page=4",
-            "format": "uri",
-            "nullable": true,
-            "type": "string"
-          },
-          "previous": {
-            "example": "http://api.example.org/accounts/?page=2",
-            "format": "uri",
-            "nullable": true,
-            "type": "string"
-          },
-          "results": {
-            "items": {
-              "$ref": "#/components/schemas/PostEntity"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "count",
-          "results"
-        ],
-        "type": "object"
-      },
       "PaginatedPostReplyList": {
         "properties": {
           "count": {
@@ -11376,6 +12707,11 @@
             "description": "학생이 세션 범위 안의 희망 시작·종료 시각을 요청할 수 있으면 True.",
             "type": "boolean"
           },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "booking_interval_minutes": {
             "description": "시간 범위 예약의 선택 간격 스냅샷입니다.",
             "format": "int64",
@@ -11398,6 +12734,11 @@
             ],
             "description": "세션 생성 시 고정된 예약 방식 스냅샷입니다.\n\n* `fixed_slot` - 고정 시간대\n* `time_range` - 시간 범위"
           },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "date": {
             "format": "date",
             "type": "string"
@@ -11407,6 +12748,17 @@
             "maximum": 9223372036854775807,
             "minimum": 0,
             "type": "integer"
+          },
+          "expected_updated_at": {
+            "format": "date-time",
+            "type": "string",
+            "writeOnly": true
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimitRequest"
+            },
+            "type": "array"
           },
           "location": {
             "maxLength": 255,
@@ -12372,7 +13724,7 @@
           "status": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/PostEntityStatusEnum"
+                "$ref": "#/components/schemas/Status3a9Enum"
               }
             ],
             "description": "게시 상태 (draft=임시저장, published=게시됨, archived=보관됨)\n\n* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨"
@@ -12593,6 +13945,30 @@
           "score": {
             "format": "double",
             "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "PatchedQuestionTypeEditRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "type": "object"
@@ -13951,6 +15327,23 @@
         ],
         "type": "object"
       },
+      "PhotoChoiceCenter": {
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
       "PlanEnum": {
         "description": "* `all` - 전체 기능",
         "enum": [
@@ -14219,9 +15612,10 @@
           },
           "created_by_deleted": {
             "readOnly": true,
-            "type": "string"
+            "type": "boolean"
           },
           "created_by_display": {
+            "nullable": true,
             "readOnly": true,
             "type": "string"
           },
@@ -14231,7 +15625,7 @@
           },
           "is_liked": {
             "readOnly": true,
-            "type": "string"
+            "type": "boolean"
           },
           "is_pinned": {
             "description": "상단 고정 여부",
@@ -14243,7 +15637,7 @@
           },
           "like_count": {
             "readOnly": true,
-            "type": "string"
+            "type": "integer"
           },
           "mappings": {
             "items": {
@@ -14265,6 +15659,7 @@
             "description": "게시글 유형 (notice, board, materials, qna, counsel)\n\n* `notice` - 공지사항\n* `board` - 게시판\n* `materials` - 자료실\n* `qna` - QnA\n* `counsel` - 상담 신청"
           },
           "post_type_label": {
+            "nullable": true,
             "readOnly": true,
             "type": "string"
           },
@@ -14276,12 +15671,12 @@
           },
           "replies_count": {
             "readOnly": true,
-            "type": "string"
+            "type": "integer"
           },
           "status": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/PostEntityStatusEnum"
+                "$ref": "#/components/schemas/Status3a9Enum"
               }
             ],
             "description": "게시 상태 (draft=임시저장, published=게시됨, archived=보관됨)\n\n* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨"
@@ -14369,7 +15764,7 @@
           "status": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/PostEntityStatusEnum"
+                "$ref": "#/components/schemas/Status3a9Enum"
               }
             ],
             "description": "게시 상태 (draft=임시저장, published=게시됨, archived=보관됨)\n\n* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨"
@@ -14384,15 +15779,6 @@
           "title"
         ],
         "type": "object"
-      },
-      "PostEntityStatusEnum": {
-        "description": "* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨",
-        "enum": [
-          "draft",
-          "published",
-          "archived"
-        ],
-        "type": "string"
       },
       "PostMapping": {
         "properties": {
@@ -14425,21 +15811,6 @@
           "id",
           "node",
           "node_detail",
-          "post"
-        ],
-        "type": "object"
-      },
-      "PostMappingRequest": {
-        "properties": {
-          "node": {
-            "type": "integer"
-          },
-          "post": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "node",
           "post"
         ],
         "type": "object"
@@ -16093,6 +17464,125 @@
         ],
         "type": "object"
       },
+      "QnaAssignedLecture": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "state": {
+            "description": "assigned, unassigned, inactive",
+            "type": "string"
+          },
+          "teacher_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "teacher_name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "teacher_id",
+          "teacher_name",
+          "title"
+        ],
+        "type": "object"
+      },
+      "QnaAssignmentChangeRequest": {
+        "properties": {
+          "lecture_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "teacher_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lecture_id",
+          "teacher_id"
+        ],
+        "type": "object"
+      },
+      "QnaAssignmentDirectory": {
+        "properties": {
+          "can_manage": {
+            "type": "boolean"
+          },
+          "lectures": {
+            "items": {
+              "$ref": "#/components/schemas/QnaAssignedLecture"
+            },
+            "type": "array"
+          },
+          "my_pending": {
+            "type": "integer"
+          },
+          "teachers": {
+            "items": {
+              "$ref": "#/components/schemas/QnaTeacher"
+            },
+            "type": "array"
+          },
+          "unassigned_pending": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_manage",
+          "lectures",
+          "my_pending",
+          "teachers",
+          "unassigned_pending",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QnaAssignmentUpdateRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QnaAssignmentChangeRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "items"
+        ],
+        "type": "object"
+      },
+      "QnaLecture": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
       "QnaPhotoReplyRequest": {
         "properties": {
           "content": {
@@ -16116,6 +17606,69 @@
         "required": [
           "files",
           "idempotency_key"
+        ],
+        "type": "object"
+      },
+      "QnaPostRouting": {
+        "properties": {
+          "is_mine": {
+            "type": "boolean"
+          },
+          "lecture_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "state": {
+            "description": "assigned, unassigned, inactive, no_lecture",
+            "type": "string"
+          },
+          "teacher_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "teacher_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "is_mine",
+          "lecture_id",
+          "lecture_title",
+          "state",
+          "teacher_id",
+          "teacher_name"
+        ],
+        "type": "object"
+      },
+      "QnaStudentLectures": {
+        "properties": {
+          "lectures": {
+            "items": {
+              "$ref": "#/components/schemas/QnaLecture"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lectures"
+        ],
+        "type": "object"
+      },
+      "QnaTeacher": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
         ],
         "type": "object"
       },
@@ -16593,8 +18146,341 @@
         ],
         "type": "object"
       },
+      "QuestionTypeAssignments": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/NumberedQuestionTypeLink"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "questions",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeAssignmentsInputRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypeLinkRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "questions"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeCatalog": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypeItem"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeCounts": {
+        "properties": {
+          "correct": {
+            "type": "integer"
+          },
+          "graded": {
+            "type": "integer"
+          },
+          "rate": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "wrong": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "correct",
+          "graded",
+          "rate",
+          "wrong"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeFileRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeImportRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeInputRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeItem": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "usage_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "unit",
+          "usage_count"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeLinkRequest": {
+        "properties": {
+          "question_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "question_id",
+          "type_id"
+        ],
+        "type": "object"
+      },
+      "QuestionTypePerformance": {
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/QuestionTypeCounts"
+          },
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "question_numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "student": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/QuestionTypeCounts"
+              }
+            ],
+            "nullable": true
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "type_id": {
+            "type": "integer"
+          },
+          "unit": {
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "name",
+          "question_numbers",
+          "student",
+          "type_id",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "QuestionTypePreview": {
+        "properties": {
+          "can_apply": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypeRow"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_apply",
+          "rows",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeReport": {
+        "properties": {
+          "enrollment_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypePerformance"
+            },
+            "type": "array"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "unclassified_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "items",
+          "lecture_id",
+          "unclassified_count"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeRow": {
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "row": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QuestionTypeRowStatusEnum"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "reason",
+          "row",
+          "status",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeRowStatusEnum": {
+        "description": "* `new` - new\n* `existing` - existing\n* `duplicate` - duplicate\n* `invalid` - invalid",
+        "enum": [
+          "new",
+          "existing",
+          "duplicate",
+          "invalid"
+        ],
+        "type": "string"
+      },
       "RangeSource": {
         "properties": {
+          "collection_available": {
+            "type": "boolean"
+          },
+          "collection_enabled": {
+            "type": "boolean"
+          },
+          "collection_enrollment_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "collection_version": {
+            "type": "string"
+          },
           "enrollment_ids": {
             "items": {
               "type": "integer"
@@ -16613,6 +18499,12 @@
           "ready": {
             "type": "boolean"
           },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/CollectedReport"
+            },
+            "type": "array"
+          },
           "session_order": {
             "type": "integer"
           },
@@ -16630,10 +18522,15 @@
           }
         },
         "required": [
+          "collection_available",
+          "collection_enabled",
+          "collection_enrollment_ids",
+          "collection_version",
           "enrollment_ids",
           "id",
           "question_numbers",
           "ready",
+          "reports",
           "session_order",
           "title",
           "type",
@@ -17183,6 +19080,65 @@
         },
         "required": [
           "auto_approve"
+        ],
+        "type": "object"
+      },
+      "ReminderCandidate": {
+        "properties": {
+          "grade": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "school": {
+            "nullable": true,
+            "type": "string"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "student_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "ReportUpdateRequest": {
+        "properties": {
+          "enrollment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expected_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "numbers": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TypeEnum"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "expected_version",
+          "id",
+          "numbers",
+          "type"
         ],
         "type": "object"
       },
@@ -18375,6 +20331,24 @@
         ],
         "type": "object"
       },
+      "SavedReport": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "numbers",
+          "version"
+        ],
+        "type": "object"
+      },
       "ScheduleInput": {
         "properties": {
           "date": {
@@ -19405,6 +21379,7 @@
             "type": "integer"
           },
           "session_title": {
+            "nullable": true,
             "readOnly": true,
             "type": "string"
           }
@@ -19415,26 +21390,6 @@
           "lecture_title",
           "level",
           "session_title"
-        ],
-        "type": "object"
-      },
-      "ScopeNodeMinimalRequest": {
-        "description": "매핑된 노드 태그용. session이 null(COURSE 노드)일 때 session_title 안전 처리.",
-        "properties": {
-          "lecture": {
-            "type": "integer"
-          },
-          "level": {
-            "$ref": "#/components/schemas/LevelEnum"
-          },
-          "session": {
-            "nullable": true,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "lecture",
-          "level"
         ],
         "type": "object"
       },
@@ -20746,6 +22701,13 @@
           "display_order": {
             "type": "integer"
           },
+          "grade_scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBand"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "grading_mode": {
             "type": "string"
           },
@@ -20766,6 +22728,7 @@
         },
         "required": [
           "display_order",
+          "grade_scale",
           "grading_mode",
           "homework_id",
           "max_score",
@@ -21373,6 +23336,11 @@
             "minItems": 1,
             "type": "array"
           },
+          "report_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
           "type": {
             "$ref": "#/components/schemas/TypeEnum"
           }
@@ -21683,6 +23651,46 @@
         ],
         "type": "object"
       },
+      "StaffCommunityPage": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "my_pending": {
+            "type": "integer"
+          },
+          "next": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "previous": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "qna_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/CommunityPostRead"
+            },
+            "type": "array"
+          },
+          "unassigned_pending": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "results"
+        ],
+        "type": "object"
+      },
       "StaffDetail": {
         "properties": {
           "account_role": {
@@ -21870,6 +23878,10 @@
           },
           "student_name": {
             "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
@@ -21889,7 +23901,8 @@
           "sheet_version",
           "source",
           "status",
-          "student_name"
+          "student_name",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -23312,6 +25325,15 @@
         ],
         "type": "string"
       },
+      "Status3a9Enum": {
+        "description": "* `draft` - 임시저장\n* `published` - 게시됨\n* `archived` - 보관됨",
+        "enum": [
+          "draft",
+          "published",
+          "archived"
+        ],
+        "type": "string"
+      },
       "Status40fEnum": {
         "description": "* `pending` - Pending\n* `booked` - Booked\n* `attended` - Attended\n* `no_show` - NoShow\n* `cancelled` - Cancelled\n* `rejected` - Rejected",
         "enum": [
@@ -24517,6 +26539,129 @@
         ],
         "type": "object"
       },
+      "StudentExam": {
+        "properties": {
+          "allow_retake": {
+            "type": "boolean"
+          },
+          "attempt_count": {
+            "default": 0,
+            "type": "integer"
+          },
+          "choice_question_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "close_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "essay_numbering": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "grading_mode": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "has_result": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "learning_todo_eligible": {
+            "default": true,
+            "type": "boolean"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "online_allowed": {
+            "type": "boolean"
+          },
+          "open_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "pass_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "student_results_published": {
+            "default": true,
+            "type": "boolean"
+          },
+          "submission_pending": {
+            "default": false,
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allow_retake",
+          "choice_question_count",
+          "close_at",
+          "essay_numbering",
+          "grading_mode",
+          "id",
+          "max_attempts",
+          "online_allowed",
+          "open_at",
+          "pass_score",
+          "title"
+        ],
+        "type": "object"
+      },
+      "StudentExamQuestion": {
+        "properties": {
+          "answer_format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "photo_choices": {
+            "items": {
+              "$ref": "#/components/schemas/PhotoChoiceCenter"
+            },
+            "type": "array"
+          },
+          "question_kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "answer_format",
+          "id",
+          "number",
+          "question_kind",
+          "score"
+        ],
+        "type": "object"
+      },
       "StudentExamResultOpenSchemaRequest": {
         "properties": {
           "exam_id": {
@@ -25425,10 +27570,54 @@
         ],
         "type": "object"
       },
+      "StudentReminderSelectionRequest": {
+        "properties": {
+          "expected_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "expected_state": {
+            "$ref": "#/components/schemas/ExpectedStateEnum"
+          },
+          "selected_student_ids": {
+            "items": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "nullable": true,
+            "type": "array"
+          },
+          "send_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_id",
+          "expected_state",
+          "selected_student_ids",
+          "send_at"
+        ],
+        "type": "object"
+      },
       "StudentReminderStatus": {
         "properties": {
           "accepted": {
             "type": "integer"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderCandidate"
+            },
+            "type": "array"
+          },
+          "exam_ready": {
+            "type": "boolean"
           },
           "failed": {
             "type": "integer"
@@ -25436,6 +27625,17 @@
           "id": {
             "nullable": true,
             "type": "integer"
+          },
+          "selected_count": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "selected_student_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
           },
           "send_at": {
             "format": "date-time",
@@ -25450,8 +27650,83 @@
           "accepted",
           "failed",
           "id",
+          "selected_count",
+          "selected_student_ids",
           "send_at",
           "state"
+        ],
+        "type": "object"
+      },
+      "StudentReportList": {
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/StudentReportRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "can_edit",
+          "results"
+        ],
+        "type": "object"
+      },
+      "StudentReportRow": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "question_numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "session_order": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TypeEnum"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "id",
+          "lecture_id",
+          "lecture_title",
+          "numbers",
+          "question_numbers",
+          "session_order",
+          "title",
+          "type",
+          "version"
         ],
         "type": "object"
       },
@@ -30434,7 +32709,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClinicSessionParticipantCreate"
+                  "$ref": "#/components/schemas/ClinicSessionParticipant"
                 }
               }
             },
@@ -30589,17 +32864,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             }
           },
@@ -31305,17 +33580,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
+                "$ref": "#/components/schemas/ClinicSessionBulkCreateRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
+                "$ref": "#/components/schemas/ClinicSessionBulkCreateRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
+                "$ref": "#/components/schemas/ClinicSessionBulkCreateRequest"
               }
             }
           },
@@ -31661,6 +33936,22 @@
             "required": true,
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "description": "교직원이 선택한 학생의 수강별 잔여석",
+            "in": "query",
+            "name": "student_id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "교직원용 수강 목록. 쉼표로 구분한 학생 ID 최대 100개",
+            "in": "query",
+            "name": "student_ids",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -32512,21 +34803,62 @@
         "operationId": "community_admin_posts_list",
         "parameters": [
           {
-            "description": "페이지네이션된 결과 집합 내의 페이지 번호.",
             "in": "query",
-            "name": "page",
-            "required": false,
+            "name": "lecture_id",
             "schema": {
               "type": "integer"
             }
           },
           {
-            "description": "페이지당 반환할 결과 수.",
             "in": "query",
-            "name": "page_size",
-            "required": false,
+            "name": "page",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "post_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "qna_assignment",
+            "schema": {
+              "enum": [
+                "all",
+                "mine",
+                "unassigned"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "qna_filter",
+            "schema": {
+              "enum": [
+                "all",
+                "pending",
+                "resolved"
+              ],
+              "type": "string"
             }
           }
         ],
@@ -32535,7 +34867,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PaginatedPostEntityList"
+                  "$ref": "#/components/schemas/StaffCommunityPage"
                 }
               }
             },
@@ -32585,6 +34917,80 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PostEntity"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/admin/qna-assignments/": {
+      "get": {
+        "operationId": "community_admin_qna_assignments_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QnaAssignmentDirectory"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "put": {
+        "operationId": "community_admin_qna_assignments_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QnaAssignmentUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/QnaAssignmentUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QnaAssignmentUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QnaAssignmentDirectory"
                 }
               }
             },
@@ -32841,6 +35247,334 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/counsel-slots/": {
+      "get": {
+        "operationId": "community_counsel_slots_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "date_from",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date_to",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CounselCalendarData"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "post": {
+        "operationId": "community_counsel_slots_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotCreateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotCreateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CounselSlotData"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/counsel-slots/{id}/book/": {
+      "post": {
+        "operationId": "community_counsel_slots_book_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CounselSlotData"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/counsel-slots/{id}/cancel/": {
+      "post": {
+        "operationId": "community_counsel_slots_cancel_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CounselSlotData"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/counsel-slots/{id}/close/": {
+      "post": {
+        "operationId": "community_counsel_slots_close_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CounselSlotData"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/counsel-slots/{id}/move/": {
+      "post": {
+        "operationId": "community_counsel_slots_move_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotMoveRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotMoveRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CounselSlotMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CounselSlotData"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -33414,25 +36148,54 @@
     },
     "/api/v1/community/posts/": {
       "get": {
-        "description": "Post CRUD. tenant from request. list: ?node_id= or admin list.",
+        "description": "교직원 질문 목록은 담당 필터와 선택 집계를 지원합니다. 학생 본인 목록은 기존 배열 응답을 유지합니다.",
         "operationId": "community_posts_list",
         "parameters": [
           {
-            "description": "페이지네이션된 결과 집합 내의 페이지 번호.",
             "in": "query",
             "name": "page",
-            "required": false,
             "schema": {
               "type": "integer"
             }
           },
           {
-            "description": "페이지당 반환할 결과 수.",
             "in": "query",
             "name": "page_size",
-            "required": false,
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "post_type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "qna_assignment",
+            "schema": {
+              "enum": [
+                "all",
+                "mine",
+                "unassigned"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "qna_assignments",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -33441,7 +36204,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PaginatedPostEntityList"
+                  "$ref": "#/components/schemas/StaffCommunityPage"
                 }
               }
             },
@@ -33467,17 +36230,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PostEntityRequest"
+                "$ref": "#/components/schemas/CommunityPostCreateRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/PostEntityRequest"
+                "$ref": "#/components/schemas/CommunityPostCreateRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/PostEntityRequest"
+                "$ref": "#/components/schemas/CommunityPostCreateRequest"
               }
             }
           },
@@ -33488,7 +36251,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PostEntity"
+                  "$ref": "#/components/schemas/CommunityPostCreate"
                 }
               }
             },
@@ -33704,7 +36467,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PostEntity"
+                  "$ref": "#/components/schemas/CommunityPostRead"
                 }
               }
             },
@@ -34676,6 +37439,34 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PostEntity"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/qna-lectures/": {
+      "get": {
+        "operationId": "community_qna_lectures_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QnaStudentLectures"
                 }
               }
             },
@@ -40335,6 +43126,100 @@
         ]
       }
     },
+    "/api/v1/exams/{exam_id}/online-access/": {
+      "get": {
+        "operationId": "exams_online_access_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamOnlineAccessList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "exams"
+        ]
+      },
+      "put": {
+        "operationId": "exams_online_access_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamOnlineAccessUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamOnlineAccessUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamOnlineAccessUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamOnlineAccessList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "exams"
+        ]
+      }
+    },
     "/api/v1/exams/{exam_id}/questions/": {
       "get": {
         "description": "시험 기준 문항 조회\n- regular가 자기 Sheet를 가지면 자기 문항을 반환\n- legacy regular가 아직 Sheet 없이 template_exam만 참조하면 템플릿 문항을 반환",
@@ -42545,6 +45430,156 @@
                     "$ref": "#/components/schemas/WeeklyOmrStudentDay"
                   },
                   "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      }
+    },
+    "/api/v1/homeworks/{homework_id}/grade-scale/": {
+      "get": {
+        "operationId": "homeworks_grade_scale_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkGradeScale"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      },
+      "post": {
+        "operationId": "homeworks_grade_scale_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleDraftRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleDraftRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkGradeScalePreview"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      },
+      "put": {
+        "operationId": "homeworks_grade_scale_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleApplyRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleApplyRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkGradeScale"
                 }
               }
             },
@@ -54454,7 +57489,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClinicSessionParticipantCreate"
+                  "$ref": "#/components/schemas/ClinicSessionParticipant"
                 }
               }
             },
@@ -54609,17 +57644,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             }
           },
@@ -55407,6 +58442,116 @@
         ]
       }
     },
+    "/api/v1/results/admin/exams/{exam_id}/choice-analysis/": {
+      "get": {
+        "operationId": "results_admin_exams_choice_analysis_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamChoiceAnalysis"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_exams_choice_analysis_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamChoiceAnalysisUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamChoiceAnalysisUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamChoiceAnalysisUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamChoiceAnalysis"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/": {
       "get": {
         "operationId": "results_admin_exams_enrollments_retrieve",
@@ -55888,6 +59033,153 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/question-types/": {
+      "get": {
+        "operationId": "results_admin_exams_question_types_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeAssignments"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_exams_question_types_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeAssignmentsInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeAssignmentsInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeAssignmentsInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeAssignments"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/question-types/report/": {
+      "get": {
+        "operationId": "results_admin_exams_question_types_report_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "enrollment_id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeReport"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -56424,6 +59716,286 @@
               }
             },
             "description": "현재 학원에서 교직원 권한이 필요합니다."
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/": {
+      "get": {
+        "operationId": "results_admin_question_types_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "post": {
+        "operationId": "results_admin_question_types_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/import/": {
+      "post": {
+        "operationId": "results_admin_question_types_import_create",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/preview/": {
+      "post": {
+        "operationId": "results_admin_question_types_preview_create",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypePreview"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/template/": {
+      "get": {
+        "operationId": "results_admin_question_types_template_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/{type_id}/": {
+      "delete": {
+        "operationId": "results_admin_question_types_destroy",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "type_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "patch": {
+        "operationId": "results_admin_question_types_partial_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedQuestionTypeEditRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedQuestionTypeEditRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedQuestionTypeEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -58751,6 +62323,54 @@
         ]
       }
     },
+    "/api/v1/results/wrong-notes/collection/": {
+      "put": {
+        "operationId": "results_wrong_notes_collection_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionState"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/wrong-notes/documents/": {
       "post": {
         "description": "오답노트 PDF/HWPX 생성 요청.\n\nAPI 요청에서는 job을 내구성 있게 기록하고 tools worker 큐에 발행한다.\n실제 문서 생성과 R2 저장은 ALB 요청 제한 밖에서 비동기로 처리한다.\n\n응답:\n{\n  \"job_id\": 1,\n  \"status\": \"PENDING\",\n  \"status_url\": \"https://.../results/wrong-notes/documents/1/\",\n  \"output_format\": \"pdf\"\n}",
@@ -59013,6 +62633,97 @@
         "responses": {
           "204": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/wrong-notes/my-reports/": {
+      "get": {
+        "operationId": "results_wrong_notes_my_reports_retrieve",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Student-Id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReportList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_wrong_notes_my_reports_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedReport"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -62423,7 +66134,14 @@
         ],
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentExam"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -62442,7 +66160,7 @@
     "/api/v1/student/exams/{id}/questions/": {
       "get": {
         "description": "학생용 시험 문항 목록 (번호/배점). 접근 권한 검사 후 템플릿 기준 문항 반환.",
-        "operationId": "student_exams_questions_retrieve",
+        "operationId": "student_exams_questions_list",
         "parameters": [
           {
             "in": "path",
@@ -62451,11 +66169,32 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "description": "현재 A4 양식의 객관식 중심 좌표(mm) 포함",
+            "in": "query",
+            "name": "photo_layout",
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StudentExamQuestion"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -69259,6 +72998,13 @@
         "operationId": "teacher_app_push_exam_retrieve",
         "parameters": [
           {
+            "in": "query",
+            "name": "preview",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "in": "path",
             "name": "target_id",
             "required": true,
@@ -69348,10 +73094,75 @@
         ]
       }
     },
+    "/api/v1/teacher-app/push/exam/{target_id}/selection/": {
+      "put": {
+        "operationId": "teacher_app_push_exam_selection_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderSelectionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderSelectionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderSelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
     "/api/v1/teacher-app/push/homework/{target_id}/": {
       "get": {
         "operationId": "teacher_app_push_homework_retrieve",
         "parameters": [
+          {
+            "in": "query",
+            "name": "preview",
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "in": "path",
             "name": "target_id",
@@ -69412,6 +73223,64 @@
             "multipart/form-data": {
               "schema": {
                 "$ref": "#/components/schemas/StudentReminderChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReminderStatus"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
+    "/api/v1/teacher-app/push/homework/{target_id}/selection/": {
+      "put": {
+        "operationId": "teacher_app_push_homework_selection_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderSelectionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderSelectionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentReminderSelectionRequest"
               }
             }
           },
@@ -69542,6 +73411,13 @@
               ],
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preview",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -69722,6 +73598,13 @@
       "get": {
         "operationId": "teacher_app_push_survey_retrieve",
         "parameters": [
+          {
+            "in": "query",
+            "name": "preview",
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "in": "path",
             "name": "target_id",

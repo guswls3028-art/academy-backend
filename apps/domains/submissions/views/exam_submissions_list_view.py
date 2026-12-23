@@ -207,6 +207,7 @@ class ExamSubmissionsListView(APIView):
                     "source": str(getattr(s, "source", "")),
                     "score": score_map.get(int(s.id)),
                     "created_at": s.created_at.isoformat(),
+                    "updated_at": s.updated_at.isoformat(),
                     "file_key": getattr(s, "file_key", None) or "",
                     "has_file": bool(getattr(s, "file_key", None)),
                     "manual_review_required": bool(

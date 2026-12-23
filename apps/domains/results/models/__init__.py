@@ -1,11 +1,14 @@
 # apps/domains/results/models/__init__.py
 
 from .homework_inspection import HomeworkInspection
+from .choice_analysis import ExamChoicePublication
+from .question_types import ExamQuestionTypeAssignment, QuestionTypeDefinition
 from .result import Result
 from .result_item import ResultItem
 from .result_fact import ResultFact
 from .exam_attempt import ExamAttempt
 from .wrong_note_pdf import WrongNoteBatch, WrongNotePDF
+from .wrong_note_collection import WrongNoteCollection, WrongNoteReport
 from .wrong_note_template import WrongNoteTemplate
 from .exam_result import ExamResult
 from .score_edit_draft import ScoreEditDraft
@@ -15,12 +18,17 @@ from .student_reported_score import StudentReportedScore
 
 __all__ = [
     "HomeworkInspection",
+    "ExamChoicePublication",
+    "ExamQuestionTypeAssignment",
+    "QuestionTypeDefinition",
     "Result",
     "ResultItem",
     "ResultFact",
     "ExamAttempt",
     "WrongNotePDF",
     "WrongNoteBatch",
+    "WrongNoteCollection",
+    "WrongNoteReport",
     "WrongNoteTemplate",
     "ExamResult",
     "ScoreEditDraft",

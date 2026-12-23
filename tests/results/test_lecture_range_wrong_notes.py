@@ -113,13 +113,13 @@ class LectureRangePrintTests(TestCase):
         apps.get_model("exams", "AnswerKey").objects.create(exam=exam, answers=key)
         return exam
 
-    def request(self, method, suffix, data=None, *, user=None, tenant=None):
+    def request(self, method, suffix, data=None, *, user=None, tenant=None, **headers):
         path = "/api/v1/results/wrong-notes/" + suffix
         handler = resolve(path)
         if method == "get":
-            req = self.factory.get(path, data or {})
+            req = self.factory.get(path, data or {}, **headers)
         else:
-            req = self.factory.post(path, data or {}, format="json")
+            req = getattr(self.factory, method)(path, data or {}, format="json", **headers)
         req.tenant = tenant or self.tenant
         force_authenticate(req, user=user or self.admin)
         with self.captureOnCommitCallbacks(execute=True):
@@ -134,6 +134,160 @@ class LectureRangePrintTests(TestCase):
             _handle_wrong_note_pdf_result(job_id=job.id, source_id=job.source_id,
                                          status=result.status, error=result.error, result_payload=result.result)
         return result.result["outcome"]
+
+    def prepare_reporting(self):
+        enrollment = self.students[0]
+        self.author = enrollment.student.user
+        TenantMembership.ensure_active(tenant=self.tenant, user=self.author, role="student")
+        apps.get_model("exams", "ExamEnrollment").objects.create(exam=self.exam, enrollment=enrollment)
+        apps.get_model("enrollment", "SessionEnrollment").objects.create(
+            tenant=self.tenant, enrollment=enrollment, session=self.sessions[2],
+        )
+
+    def set_collection(self, source, enabled=True, **kwargs):
+        return self.request("put", "collection/", {
+            "lecture_id": self.lecture.pk, "type": source["type"], "id": source["id"],
+            "expected_version": source["collection_version"], "enabled": enabled,
+        }, **kwargs)
+
+    def submit_report(self, row, numbers, **kwargs):
+        return self.request("put", "my-reports/", {
+            "enrollment_id": row["enrollment_id"], "type": row["type"], "id": row["id"],
+            "expected_version": row["version"], "numbers": numbers,
+        }, user=self.author, **kwargs)
+
+    def test_student_numbers_to_staff_import_after_closing_then_saved_pdf(self):
+        self.prepare_reporting()
+        def mine(**params):
+            return self.request("get", "my-reports/", params, user=self.author).data["results"]
+        def staff():
+            return self.request("get", "range/", self.range).data["sources"]
+        self.assertEqual(mine(), [])
+        for source in staff():
+            self.assertTrue(source["collection_available"])
+            self.assertFalse(source["collection_enabled"])
+            self.assertEqual(source["collection_enrollment_ids"], [self.students[0].pk])
+            enabled = self.set_collection(source)
+            self.assertEqual(enabled.status_code, 200, enabled.data)
+            self.assertEqual(self.set_collection(source).status_code, 409)
+        self.assertEqual(mine(session_id=self.sessions[0].pk), [])
+        self.assertEqual([r["type"] for r in mine(session_id=self.sessions[1].pk)], ["exam"])
+        rows = {r["type"]: r for r in mine()}
+        self.assertEqual(set(rows), {"exam", "homework"})
+        self.assertNotIn("EX-ONE", str(rows))
+        self.assertNotIn("image", str(rows))
+        self.assertIsNone(rows["exam"]["numbers"])
+        for numbers in ([0], [3], [1, 1], [True], ["1"]):
+            self.assertEqual(self.submit_report(rows["exam"], numbers).status_code, 400)
+        result = self.submit_report(rows["exam"], [])
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(self.submit_report(rows["exam"], [2]).status_code, 409)
+        self.assertEqual(staff()[0]["reports"][0]["numbers"], [])
+        self.assertEqual(staff()[1]["reports"], [])
+        self.assertEqual(self.submit_report(rows["homework"], [1]).status_code, 200)
+        exam = next(r for r in mine() if r["type"] == "exam")
+        self.assertEqual(exam["numbers"], [])
+        self.assertEqual(self.submit_report(exam, [2]).status_code, 200)
+        sources = staff()
+        imports = [{"type": s["type"], "id": s["id"], "numbers": s["reports"][0]["numbers"],
+                    "report_version": s["reports"][0]["version"]} for s in sources]
+        payload = {**self.range, "students": [{"enrollment_id": self.students[0].pk, "sources": imports}]}
+        initial = imports[0]["report_version"]
+        imports[0]["report_version"] = "0" * 64
+        self.assertEqual(self.request("post", "batches/", payload).status_code, 409)
+        self.assertFalse(self.queue)
+        imports[0]["report_version"] = initial
+        for source in sources:
+            self.assertEqual(self.set_collection(source, False).status_code, 200)
+        self.assertEqual(mine(), [])
+        self.assertEqual(self.submit_report(exam, [1]).status_code, 409)
+        self.assertEqual(staff()[0]["reports"], sources[0]["reports"])
+        response = self.request("post", "batches/", payload)
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(self.consume(), "DONE")
+        doc = WrongNotePDF.objects.get(batch_id=response.data["id"])
+        with fitz.open(stream=self.objects[doc.file_path], filetype="pdf") as pdf:
+            text = "".join(page.get_text() for page in pdf)
+        self.assertIn("EX-TWO", text)
+        self.assertIn("HW-ONE", text)
+        self.assertNotIn("EX-ONE", text)
+        self.assertNotIn("HW-TWO", text)
+        self.assertFalse(Result.objects.exists())
+        self.assertFalse(apps.get_model("homework_results", "HomeworkScore").objects.exists())
+        self.assertFalse(apps.get_model("submissions", "Submission").objects.exists())
+
+    def test_report_visibility_auth_assignment_and_changed_material(self):
+        self.prepare_reporting()
+        source = self.request("get", "range/", self.range).data["sources"][0]
+        self.assertEqual(self.set_collection(source, user=self.author).status_code, 403)
+        self.assertEqual(self.set_collection(source).status_code, 200)
+        row = self.request("get", "my-reports/", user=self.author).data["results"][0]
+        self.assertEqual(self.submit_report({**row, "enrollment_id": self.students[1].pk}, [1]).status_code, 404)
+        self.assertEqual(self.submit_report(row, [1]).status_code, 200)
+        parent_user = get_user_model().objects.create_user(username="range-parent", tenant=self.tenant)
+        TenantMembership.ensure_active(tenant=self.tenant, user=parent_user, role="parent")
+        parent = apps.get_model("parents", "Parent").objects.create(
+            tenant=self.tenant, user=parent_user, name="Parent", phone="01000000001",
+        )
+        self.students[0].student.parent = parent
+        self.students[0].student.save(update_fields=["parent"])
+        child = {"user": parent_user, "HTTP_X_STUDENT_ID": str(self.students[0].student_id)}
+        self.assertEqual(self.request("get", "my-reports/", user=parent_user).status_code, 403)
+        self.assertEqual(self.request("get", "my-reports/", user=parent_user,
+                                     HTTP_X_STUDENT_ID=str(self.students[1].student_id)).status_code, 403)
+        parent_read = self.request("get", "my-reports/", **child)
+        self.assertFalse(parent_read.data["can_edit"])
+        self.assertEqual(parent_read.data["results"][0]["numbers"], [1])
+        self.assertEqual(self.request("put", "my-reports/", {}, **child).status_code, 403)
+        foreign = Tenant.objects.create(code="qa-print-other", name="Other")
+        self.assertEqual(self.request("get", "my-reports/", tenant=foreign, user=self.author).status_code, 403)
+        attendance = apps.get_model("attendance", "Attendance").objects.create(
+            tenant=self.tenant, enrollment=self.students[0], session=self.sessions[1], status="SECESSION",
+        )
+        self.assertEqual(self.request("get", "my-reports/", user=self.author).data["results"], [
+            {**parent_read.data["results"][0], "session_order": 3},
+        ])
+        attendance.delete()
+        apps.get_model("exams", "ExamQuestion").objects.filter(sheet=self.exam.sheet, number=1).update(image_key="")
+        self.assertEqual(self.request("get", "my-reports/", user=self.author).data["results"], [])
+        source = self.request("get", "range/", self.range).data["sources"][0]
+        self.assertEqual(source["reports"], [])
+        self.assertFalse(source["collection_available"])
+        self.assertEqual(self.set_collection(source).status_code, 400)
+        self.assertEqual(self.submit_report(row, [2]).status_code, 409)
+
+    def test_reopen_invalidates_old_writes_and_assignment_removal_hides_saved_numbers(self):
+        self.prepare_reporting()
+        def staff():
+            return self.request("get", "range/", self.range).data["sources"][0]
+        def mine():
+            return self.request("get", "my-reports/", user=self.author).data["results"]
+        self.assertEqual(self.set_collection(staff()).status_code, 200)
+        self.assertEqual(self.submit_report(mine()[0], [1]).status_code, 200)
+        old = mine()[0]
+        imported = staff()["reports"][0]
+        self.assertEqual(self.set_collection(staff(), False).status_code, 200)
+        self.assertEqual(self.set_collection(staff()).status_code, 200)
+        self.assertEqual(mine()[0]["numbers"], [1])
+        self.assertEqual(self.submit_report(old, [2]).status_code, 409)
+        self.assertEqual(self.submit_report(mine()[0], [2]).status_code, 200)
+        payload = {**self.range, "students": [{"enrollment_id": self.students[0].pk, "sources": [{
+            "type": "exam", "id": self.exam.pk, "numbers": [1], "report_version": imported["version"],
+        }]}]}
+        self.assertEqual(self.request("post", "batches/", payload).status_code, 409)
+        self.assertFalse(self.queue)
+        apps.get_model("exams", "ExamEnrollment").objects.filter(exam=self.exam).delete()
+        self.assertEqual(mine(), [])
+        self.assertEqual(staff()["reports"], [])
+        self.assertFalse(staff()["collection_available"])
+        apps.get_model("exams", "ExamEnrollment").objects.create(exam=self.exam, enrollment=self.students[0])
+        self.assertEqual(mine()[0]["numbers"], [2])
+        self.exam.answer_key.save(update_fields=["updated_at"])
+        self.assertEqual(mine(), [])
+        self.assertFalse(staff()["collection_enabled"])
+        self.assertEqual(self.set_collection(staff()).status_code, 200)
+        self.assertIsNone(mine()[0]["numbers"])
+        self.assertEqual(staff()["reports"], [])
 
     def test_range_entry_to_saved_unique_student_pdfs_and_zip(self):
         response = self.request("get", "range/", self.range)

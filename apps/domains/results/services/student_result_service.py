@@ -17,6 +17,7 @@ from apps.domains.results.utils.clinic import is_clinic_required
 from apps.domains.results.utils.ranking import compute_exam_rankings
 from apps.domains.results.utils.result_queries import exam_history_results
 from apps.domains.results.services.student_rank_visibility import student_rank_visibility_payload
+from apps.domains.results.services.choice_analysis import student_choice_analysis
 from apps.domains.results.utils.initial_exam_score import (
     load_initial_exam_scores,
     project_initial_exam_score,
@@ -125,6 +126,7 @@ def get_my_exam_result_data(request, exam_id: int, tenant=None) -> dict:
     ):
         hidden = {
             "exam_id": exam_id,
+            "choice_analysis": {"grade_boundaries": [], "items": []},
             "student_results_published": False,
             "allow_retake": allow_retake,
             "max_attempts": max_attempts,
@@ -311,6 +313,9 @@ def get_my_exam_result_data(request, exam_id: int, tenant=None) -> dict:
         lecture_ids={int(enrollment.lecture_id)},
     )
     rank_info = {} if is_not_submitted or is_provisional else rank_map.get(enrollment_id, {})
+    data["choice_analysis"] = student_choice_analysis(
+        tenant=tenant, exam=exam, enrollment=enrollment, answers_visible=show_answers, rank_info=rank_info,
+    )
     data.update(student_rank_visibility_payload(
         rank_info,
         include_score_benchmarks=True,

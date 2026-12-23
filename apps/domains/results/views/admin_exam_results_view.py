@@ -29,7 +29,7 @@ from apps.domains.results.services.omr_subjective_completion import (
 from apps.support.results.admin_exam_dependencies import (
     get_enrollments_for_tenant_by_id,
     get_regular_active_exam_for_tenant_or_none,
-    get_submission_status_by_id_for_tenant,
+    exam_submission_evidence,
     regular_active_exam_with_session_exists,
 )
 
@@ -342,9 +342,8 @@ class AdminExamResultsView(ListAPIView):
             for v in latest_map.values()
             if v.get("submission_id")
         ]
-        submission_status_map = get_submission_status_by_id_for_tenant(
-            submission_ids=submission_ids,
-            tenant=request.tenant,
+        submissions = exam_submission_evidence(
+            submission_ids=submission_ids, tenant=request.tenant, exam_id=exam_id,
         )
 
         # -------------------------------------------------
@@ -408,7 +407,7 @@ class AdminExamResultsView(ListAPIView):
             attempt = attempt_map.get(first_attempt.attempt_id if first_attempt else result.attempt_id)
             result_statuses[enrollment_id] = _result_display_status(
                 meta_status=achievement["meta_status"],
-                submission_status=submission_status_map.get(submission_id),
+                submission_status=submissions.get((submission_id, enrollment_id), (None, "unknown"))[0],
                 visible_total_score=first_score.total_score,
                 is_provisional=bool(achievement["is_provisional"]),
                 attempt_status=attempt.status if attempt is not None else None,
@@ -469,9 +468,12 @@ class AdminExamResultsView(ListAPIView):
 
             latest = latest_map.get(enrollment_id, {})
             submission_id = latest.get("submission_id")
-            submission_status = (
-                submission_status_map.get(submission_id) if submission_id else None
-            )
+            submission_status, method = submissions.get((submission_id, enrollment_id), (None, "unknown"))
+            # A legacy result fact or a later retake is not evidence about the ranked sitting.
+            first = initial_scores.get((exam_id, enrollment_id))
+            attempt = attempt_map.get(first.attempt_id) if first else None
+            if not attempt or attempt.enrollment_id != enrollment_id or attempt.submission_id != submission_id:
+                method = "unknown"
 
             # ✅ 성취 SSOT 계산: student_result_service와 동일 유틸 사용으로
             #    관리자 목록과 학생 상세 뷰의 드리프트를 구조적으로 차단.
@@ -573,6 +575,7 @@ class AdminExamResultsView(ListAPIView):
                 "submitted_at": initial_score.recorded_at,
 
                 "submission_id": submission_id,
+                "first_submission_method": method,
                 "submission_status": submission_status,
                 "result_status": result_status,
                 "correction_session_id": correction_session_id,

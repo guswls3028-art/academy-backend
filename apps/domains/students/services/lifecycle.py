@@ -25,6 +25,7 @@ from apps.support.students.lifecycle_dependencies import (
     inventory_file_ids_with_cleanup_intents,
     inventory_student_ps_metadata_exists,
     lock_student_ps_namespaces,
+    release_student_counsel_slots,
     restore_enrollments_after_student_restore,
     schedule_detached_storage_cleanup,
     submission_storage_cleanup_status_counts,
@@ -39,7 +40,9 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("enrollment_enrollment", "student_id"),
     ("community_postentity", "created_by_id"),
     ("community_postreply", "created_by_id"),
+    ("community_counselbooking", "student_id"),
     ("results_student_reported_score", "student_id"),
+    ("exams_exam_online_access", "student_id"),
     ("surveys_response", "student_id"),
     ("surveys_recipient", "student_id"),
     ("clinic_sessionparticipant", "student_id"),
@@ -50,6 +53,7 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("video_inactivevideoentitlement", "student_id"),
     ("video_directvideoentitlement", "student_id"),
     ("teacher_app_studentpushdevice", "student_id"),
+    ("teacher_app_studentreminderselection", "student_id"),
     ("video_videoreviewwatchusage", "student_id"),
     ("video_videolike", "student_id"),
     ("video_videocomment", "author_student_id"),
@@ -68,6 +72,10 @@ PERMANENT_DELETE_SUBMISSION_RELATIONS = frozenset({
 })
 
 PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
+    "community.QnaPostEnrollment": (
+        ("post__tenant_id", False),
+        ("post__created_by__tenant_id", False),
+    ),
     "attendance.Attendance": (("tenant_id", False),),
     "attendance.ClassAttendanceAlertDelivery": (("session__lecture__tenant_id", False), ("outbox__tenant_id", True)),
     "clinic.SessionParticipant": (("tenant_id", False),),
@@ -87,6 +95,12 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
     "lectures.SectionAssignment": (("tenant_id", False),),
     "progress.AssessmentCorrection": (("tenant_id", False),),
     "progress.ClinicLink": (("tenant_id", False),),
+    "progress.HomeworkFileAcceptance": (
+        ("tenant_id", False),
+        ("session__lecture__tenant_id", False),
+        ("homework__tenant_id", False),
+        ("homework__session__lecture__tenant_id", False),
+    ),
     "progress.LectureProgress": (("lecture__tenant_id", False),),
     "progress.RiskLog": (("session__lecture__tenant_id", True),),
     "progress.SessionProgress": (("session__lecture__tenant_id", False),),
@@ -102,6 +116,12 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
     "results.ExamAttempt": (("exam__tenant_id", False),),
     "results.Result": (("attempt__exam__tenant_id", True),),
     "results.ResultFact": (("attempt__exam__tenant_id", True),),
+    "results.WrongNoteReport": (
+        ("collection__lecture__tenant_id", False),
+        ("collection__exam__tenant_id", True),
+        ("collection__homework__tenant_id", True),
+        ("collection__homework__session__lecture__tenant_id", True),
+    ),
     "results.WrongNotePDF": (
         ("lecture__tenant_id", True),
         ("exam__tenant_id", True),
@@ -316,6 +336,13 @@ def _apply_restore_profile(student: Student, profile_data: dict[str, Any] | None
     return changed
 
 
+def _clear_student_reminder_selection(tenant, student_ids):
+    selected = apps.get_model("teacher_app", "StudentReminderSelection").objects.filter(student_id__in=student_ids)
+    if selected.exclude(reminder__tenant=tenant, student__tenant=tenant).exists():
+        raise StudentLifecycleError("cross_tenant_reference", "예약 알림의 소속 학원이 일치하지 않습니다.")
+    selected.filter(reminder__tenant=tenant, student__tenant=tenant).delete()
+
+
 def soft_delete_student(
     student: Student,
     *,
@@ -397,6 +424,9 @@ def soft_delete_student(
             student=student,
             changed_at=deleted_at,
         )
+        if not release_student_counsel_slots(tenant=tenant, student_ids=[student.pk], deleted_at=deleted_at):
+            raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
+        _clear_student_reminder_selection(tenant, [student.pk])
 
         return StudentSoftDeleteResult(
             student=student,
@@ -997,6 +1027,13 @@ def _permanently_delete_selected_students(
         )
 
         _assert_no_cross_tenant_student_refs(student_id_clause, student_id_params)
+        _clear_student_reminder_selection(tenant, student_ids)
+        if not release_student_counsel_slots(tenant=tenant, student_ids=student_ids):
+            raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
+        exam_access = apps.get_model("exams", "ExamOnlineAccess").objects.filter(student_id__in=student_ids)
+        if exam_access.exclude(exam__tenant=tenant).exists():
+            raise StudentLifecycleError("cross_tenant_reference", "개인 응시 설정의 시험 소유 학원이 일치하지 않습니다.")
+        exam_access.filter(student__tenant=tenant, exam__tenant=tenant).delete()
         review_usage = apps.get_model("video", "VideoReviewWatchUsage").objects.filter(student_id__in=student_ids)
         if review_usage.exclude(video__tenant=tenant).exists():
             raise StudentLifecycleError("cross_tenant_reference", "복습 기록의 영상 소유 학원이 일치하지 않습니다.")
@@ -1032,6 +1069,31 @@ def _permanently_delete_selected_students(
                             "cross_tenant_reference",
                             f"{model_label}.{tenant_path} has a cross-tenant enrollment reference",
                         )
+
+            # The manual enrollment purge must also handle private related_name="+" links.
+            routes = apps.get_model("community", "QnaPostEnrollment")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, post__tenant=tenant,
+            )
+            if routes.exclude(post__created_by_id=F("enrollment__student_id")).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "질문 작성자와 수강 학생이 일치하지 않습니다.")
+            decisions = apps.get_model("progress", "HomeworkFileAcceptance")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, tenant=tenant,
+            )
+            if decisions.exclude(
+                session__lecture_id=F("enrollment__lecture_id"), homework__session_id=F("session_id"),
+            ).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "과제 제출 확인의 수강과 차시가 일치하지 않습니다.")
+            routes.delete()
+            decisions.delete()
+
+            reports = apps.get_model("results", "WrongNoteReport")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, collection__lecture__tenant=tenant,
+            )
+            if reports.exclude(collection__lecture_id=F("enrollment__lecture_id")).exists() or reports.filter(
+                collection__homework_id__isnull=False,
+            ).exclude(collection__homework__session__lecture_id=F("enrollment__lecture_id")).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "오답 접수와 수강의 강의가 일치하지 않습니다.")
+            reports.delete()
 
             comments = apps.get_model("homework_results", "WeeklyOmrComment")._base_manager.filter(
                 enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, session__lecture__tenant=tenant,

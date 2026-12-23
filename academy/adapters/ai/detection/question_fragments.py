@@ -60,7 +60,15 @@ def _shared_context(info, pages, page_index):
                     break
                 expected += 1
                 a, b, c, d = target["boxes"][i]
-                if target is page and a <= heading.x0 * sx < a + c and b <= heading.y0 * sy and b + d >= bottom:
+                native = target is page and a <= heading.x0 * sx < a + c and b <= heading.y0 * sy and b + d >= bottom
+                # Only an explicit printed range followed by consecutive stems establishes
+                # provenance. A second heading for one crop makes that evidence ambiguous.
+                marks = target.setdefault("shared_passages", [None] * len(target["boxes"]))
+                marks[i] = (
+                    (page["page_index"], start, end, x, top, x + w, bottom, native)
+                    if marks[i] is None else False
+                )
+                if native:
                     continue
                 _attach(target, i, page, (x, top, x + w, bottom), before=True)
             else:

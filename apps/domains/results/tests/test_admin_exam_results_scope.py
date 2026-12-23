@@ -233,6 +233,39 @@ class AdminExamResultsScopeTest(TestCase):
         self.assertIsNone(ambiguous.data["results"][0]["correction_session_id"])
         self.assertIsNone(ambiguous.data["results"][0]["correction_status"])
 
+    def test_first_submission_method_is_scoped_to_ranked_attempt_exam_and_enrollment(self):
+        submission = django_apps.get_model("submissions", "Submission")
+        exam = self._make_exam()
+        peer = self._make_enrollment(self.tenant, self.lecture, "SCOPE002", "두번째 학생")
+
+        def record(enrollment, source, index, score):
+            upload = submission.objects.create(
+                tenant=self.tenant, user=enrollment.student.user, enrollment=enrollment,
+                source=source, target_type="exam", target_id=exam.pk, status="done",
+            )
+            return ExamAttempt.objects.create(
+                exam=exam, enrollment=enrollment, attempt_index=index, is_retake=index > 1,
+                is_representative=index > 1 or enrollment == peer,
+                submission_id=upload.pk, status="done", meta={"initial_snapshot": {"total_score": score}},
+            )
+
+        first = record(self.enrollment, "omr_scan", 1, 70)
+        retry = record(self.enrollment, "online", 2, 90)
+        online = record(peer, "online", 1, 0)
+        for attempt, score in [(retry, 90), (online, 0)]:
+            Result.objects.create(target_type="exam", target_id=exam.pk, enrollment=attempt.enrollment,
+                                  attempt=attempt, total_score=score, max_score=100)
+
+        def methods():
+            rows = self._get(exam.id, lecture_id=self.lecture.pk).data["results"]
+            return [(row["ranking_score"], row["first_submission_method"]) for row in rows]
+
+        self.assertEqual(methods(), [(70, "paper"), (0, "online")])
+        submission.objects.filter(pk=first.submission_id).update(enrollment=peer)
+        self.assertEqual(methods(), [(70, "unknown"), (0, "online")])
+        submission.objects.filter(pk=online.submission_id).update(target_id=self._make_exam().pk)
+        self.assertEqual(methods(), [(70, "unknown"), (0, "unknown")])
+
     def test_results_expose_ranking_score_and_backend_status_in_rank_order(self):
         exam = self._make_exam()
         peer = self._make_enrollment(

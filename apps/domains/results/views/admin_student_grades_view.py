@@ -20,6 +20,7 @@ from apps.domains.results.utils.initial_exam_score import (
     load_initial_exam_scores,
     project_initial_exam_score,
 )
+from apps.support.homework_results.grade_scale import homework_grade_label
 from apps.support.results.admin_student_grades_dependencies import (
     active_student_for_grades,
     enrollment_ids_for_student,
@@ -408,6 +409,7 @@ class AdminStudentGradesView(APIView):
                 "enrollment_id": enrollment_id,
                 "title": homework.title or f"과제 #{homework.id}",
                 "grading_mode": homework.grading_mode,
+                "grade_label": homework_grade_label(homework, hs),
                 "score": score,
                 "max_score": max_score,
                 "passed": True if teacher_accepted else is_pass_1st,

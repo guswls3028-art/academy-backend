@@ -4,7 +4,7 @@ import uuid
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from apps.domains.community.services.html_sanitizer import sanitize_html
 from apps.domains.community.services.deletion import (
     CommunityDeleteScopeError,
@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import MultiPartParser
 
-from apps.api.common.query_params import parse_query_int
+from apps.api.common.query_params import parse_query_bool, parse_query_int
 
 from apps.domains.community.api.serializers import (
     PostEntitySerializer,
@@ -35,6 +35,7 @@ from apps.domains.community.selectors import (
     get_post_counts_by_node,
 )
 from apps.domains.community.services import CommunityService
+from apps.domains.community.services.qna_assignments import QnaRouting, create_routed_question
 from apps.domains.community.models import PostEntity, PostReply, PostAttachment, PostLike, PostReplyLike, CommunityReport, CommunityUserBlock, CommunityNotification
 from apps.core.permissions import TenantResolvedAndMember
 from apps.core.parsing import parse_bool
@@ -59,6 +60,9 @@ from ._common import (
 )
 
 from ._reply_images import create_reply_with_images, plan_reply_images, reply_image_prefix
+from .qna_assignments import (
+    QNA_PARAMS, CommunityPostCreateSerializer, CommunityPostReadSerializer, StaffCommunityPageSerializer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +209,8 @@ class PostViewSet(viewsets.ModelViewSet):
         """
         from apps.domains.community.models import support_kind_for_post
 
+        if post.post_type == "qna" and post.created_by_id and post.created_by.tenant_id != request.tenant.pk:
+            return False
         if support_kind_for_post(post):
             return self._is_staff_request(request)
         if self._is_staff_request(request):
@@ -228,6 +234,7 @@ class PostViewSet(viewsets.ModelViewSet):
             return False
         return any(getattr(mapping, "node_id", None) in visible_node_ids for mapping in mappings)
 
+    @extend_schema(responses=CommunityPostReadSerializer)
     def retrieve(self, request, *args, **kwargs):
         """단건 조회: 학생/학부모는 published 공개 타입 또는 본인 작성 글만 허용."""
         tenant = _get_tenant_from_request(request)
@@ -238,7 +245,12 @@ class PostViewSet(viewsets.ModelViewSet):
         if not post or not self._post_visible_to_request(request, post):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         serializer = self.get_serializer(post)
-        return Response(serializer.data)
+        response = serializer.data
+        if post.post_type == "qna" and self._is_staff_request(request):
+            routing = QnaRouting(tenant, request.user.pk)
+            current = routing.scoped(PostEntity.objects.filter(tenant=tenant, pk=post.pk)).first()
+            response["qna_assignment"] = routing.assignment(current) if current else None
+        return Response(response)
 
     def _is_staff_request(self, request) -> bool:
         """staff/admin 여부를 TenantMembership 역할로 판단. 학부모는 staff가 아님."""
@@ -322,9 +334,37 @@ class PostViewSet(viewsets.ModelViewSet):
 
         return self._with_is_liked(qs, self.request)
 
+    @extend_schema(
+        parameters=[*QNA_PARAMS, OpenApiParameter("qna_assignments", bool)],
+        description="교직원 질문 목록은 담당 필터와 선택 집계를 지원합니다. 학생 본인 목록은 기존 배열 응답을 유지합니다.",
+        responses=StaffCommunityPageSerializer,
+    )
     def list(self, request, *args, **kwargs):
         # 학생 "내 질문" 목록: node_id 없이 호출 시 페이지네이션 없이 전체 반환 (학생 앱에서 한 번에 조회)
         request_student = get_request_student(request)
+        assignment = request.query_params.get("qna_assignment")
+        is_qna = (request.query_params.get("post_type") or "").strip().lower() == "qna"
+        if assignment is not None and (not is_qna or assignment not in ("all", "mine", "unassigned")):
+            raise ValidationError({"qna_assignment": "질문의 담당 필터를 확인해 주세요."})
+        if is_qna and request_student is None and self._is_staff_request(request):
+            routing = QnaRouting(request.tenant, request.user.pk)
+            qs = self.filter_queryset(self.get_queryset()).filter(
+                Q(created_by__isnull=True) | Q(created_by__tenant=request.tenant),
+            )
+            posts = routing.scoped(qs, assignment or "all")
+            page = self.paginate_queryset(posts)
+            rows = page if page is not None else posts
+            data = self.get_serializer(rows, many=True).data
+            for row, post in zip(data, rows):
+                row["qna_assignment"] = routing.assignment(post)
+            if page is None:
+                return Response(data)
+            response = self.get_paginated_response(data)
+            if parse_query_bool(request.query_params, "qna_assignments", default=False):
+                response.data.update(routing.pending())
+            return response
+        if assignment is not None:
+            raise PermissionDenied()
         if request_student is not None and request.query_params.get("node_id") in (None, ""):
             qs = self.filter_queryset(self.get_queryset())
             serializer = self.get_serializer(qs, many=True)
@@ -516,6 +556,7 @@ class PostViewSet(viewsets.ModelViewSet):
         data = get_post_counts_by_node(tenant, post_type, visible_node_ids=visible_node_ids)
         return Response(data)
 
+    @extend_schema(request=CommunityPostCreateSerializer, responses={201: CommunityPostCreateSerializer})
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -630,8 +671,12 @@ class PostViewSet(viewsets.ModelViewSet):
             "published_at": request.data.get("published_at") or None,
         }
         svc = CommunityService(tenant)
+        lecture_id = request.data.get("qna_lecture_id")
         try:
-            post = svc.create_post(data, node_ids)
+            if lecture_id is not None:
+                post = create_routed_question(request, svc, data, lecture_id)
+            else:
+                post = svc.create_post(data, node_ids)
         except ValueError as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         if post_type == "qna" and author_role in ("student", "parent") and created_by is not None:
@@ -641,11 +686,16 @@ class PostViewSet(viewsets.ModelViewSet):
                 notify_qna_created(post, actor_user=request.user)
             except Exception as e:
                 logger.warning("community qna created notification dispatch failed: post_id=%s err=%s", post.id, e)
-        return Response(self.get_serializer(post).data, status=status.HTTP_201_CREATED)
+        response = self.get_serializer(post).data
+        if post_type == "qna" and author_role == "student":
+            response["qna_lecture_id"] = lecture_id
+        return Response(response, status=status.HTTP_201_CREATED)
 
     def perform_update(self, serializer):
         """PATCH /posts/:id/ — sanitize content and retain student-field limits."""
         request = self.request
+        if "qna_lecture_id" in request.data:
+            raise ValidationError({"qna_lecture_id": "질문 작성 시에만 강의를 선택할 수 있습니다."})
         is_parent = getattr(request.user, "parent_profile", None) is not None
         request_student = (
             get_request_student_for_write(request)

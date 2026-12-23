@@ -691,6 +691,8 @@ def _handle_exam_ai_result(
                                 # Document-level lists are stored once, not once per crop.
                                 **(number_warnings if position == 1 else {}),
                                 "quality_flags": list(q_data.get("quality_flags") or []),
+                                **({"shared_passage_v1": q_data["shared_passage_v1"]}
+                                   if image_key and isinstance(q_data.get("shared_passage_v1"), dict) else {}),
                                 "paired_source_status": paired_source_status,
                                 "source_issues": source_issues,
                                 "answer_missing": (

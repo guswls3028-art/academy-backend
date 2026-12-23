@@ -13,6 +13,7 @@ from apps.core.permissions import TenantResolvedAndMember
 from apps.domains.homework_results.models import Homework
 from apps.domains.homework_results.serializers.homework import HomeworkSerializer
 from apps.support.exams.view_dependencies import IsTeacherOrAdmin
+from apps.support.homework_results.grade_scale import public_homework_meta
 
 
 class HomeworkSaveAsTemplateView(APIView):
@@ -30,7 +31,7 @@ class HomeworkSaveAsTemplateView(APIView):
             template_homework=None,
             title=hw.title,
             grading_mode=hw.grading_mode,
-            meta=hw.meta,
+            meta=public_homework_meta(hw.meta),
             cutline_mode=hw.cutline_mode,
             cutline_value=hw.cutline_value,
             round_unit_percent=hw.round_unit_percent,

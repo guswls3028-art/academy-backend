@@ -990,6 +990,13 @@ class TestC2AdminInboxesGuard(_SecurityFixtureMixin, TestCase):
         history = self._call(lambda: view, "get", path + f"?focus_id={old.id}",
                              user=self.teacher, exam_id=self.exam.id)
         self.assertEqual([r["id"] for r in history.data], [old.id])
+        self.assertEqual(history.data[0]["updated_at"], old.updated_at.isoformat())
+        old.meta = {**old.meta, "review_note": "changed"}
+        old.save(update_fields=["meta", "updated_at"])
+        current = self._call(lambda: view, "get", path + f"?focus_id={old.id}",
+                             user=self.teacher, exam_id=self.exam.id)
+        self.assertEqual(current.data[0]["status"], history.data[0]["status"])
+        self.assertEqual(current.data[0]["updated_at"], old.updated_at.isoformat())
         other_history = self._call(lambda: view, "get", path + f"?focus_id={foreign.id}",
                                    user=self.teacher, exam_id=self.exam.id)
         self.assertEqual(other_history.data, [])

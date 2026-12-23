@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from apps.support.homework_results.grade_scale import HomeworkGradeBandSerializer
+
 from .assessment_feedback import ScoreTotalConfigResponseSerializer
 
 
@@ -128,6 +130,7 @@ class ExamScoreBlockSerializer(serializers.Serializer):
 class HomeworkScoreBlockSerializer(serializers.Serializer):
     homework_id = serializers.IntegerField()
     title = serializers.CharField(allow_blank=True)
+    grade_label = serializers.CharField(allow_null=True)
 
     block = ScoreBlockSerializer()
 
@@ -215,6 +218,7 @@ class SessionExamMetaSerializer(serializers.Serializer):
 class SessionHomeworkMetaSerializer(serializers.Serializer):
     homework_id = serializers.IntegerField()
     title = serializers.CharField(allow_blank=True)
+    grade_scale = HomeworkGradeBandSerializer(many=True, allow_null=True)
     unit = serializers.CharField(allow_null=True)
     grading_mode = serializers.CharField()
     max_score = serializers.FloatField()
