@@ -77,7 +77,11 @@ def required_common_template_ids(*, tenant_id: int | None = None) -> tuple[str, 
         TEMPLATE_TYPE_TO_SOLAPI_ID,
     )
     from apps.domains.messaging.models import AutoSendConfig
-    from apps.domains.messaging.policy import TENANT_OPT_IN_AUTO_TRIGGERS, get_owner_tenant_id
+    from apps.domains.messaging.policy import (
+        SCHOOL_REPORT_REQUEST_TRIGGER,
+        TENANT_OPT_IN_AUTO_TRIGGERS,
+        get_owner_tenant_id,
+    )
 
     template_ids = {
         str(value or "").strip()
@@ -91,7 +95,9 @@ def required_common_template_ids(*, tenant_id: int | None = None) -> tuple[str, 
     if tenant_id is not None:
         # The owner's enabled flag never opts another academy into an event.
         enabled = AutoSendConfig.objects.filter(tenant_id=tenant_id, enabled=True).values("trigger")
-        owner_configs = owner_configs.filter(
+        # Manual school reports validate their dedicated mapping independently
+        # at preview and confirmation. Provisioning still needs the full catalog.
+        owner_configs = owner_configs.exclude(trigger=SCHOOL_REPORT_REQUEST_TRIGGER).filter(
             ~Q(trigger__in=TENANT_OPT_IN_AUTO_TRIGGERS) | Q(trigger__in=enabled)
         )
     template_ids.update(

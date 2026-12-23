@@ -143,6 +143,16 @@ class SolapiTemplateCloneTests(SimpleTestCase):
         self.assertEqual(_current_category_code(feedback), "005001")
         self.assertEqual(_current_category_code(withdrawal), "004002")
 
+    def test_dedicated_report_clone_requires_provider_category_and_variables(self):
+        report = _template("REPORT", content="#{학원명} #{시험명} 성적표 제출 안내\n#{사이트링크}")
+        report["variables"] = [{"name": key} for key in ("#{학원명}", "#{시험명}", "#{사이트링크}")]
+        report["categoryCode"] = "004001"
+        self.assertEqual(_current_category_code(report), "004001")
+        with self.assertRaises(CommandError):
+            _current_category_code({**report, "categoryCode": "TE"})
+        with self.assertRaises(CommandError):
+            _current_category_code({**report, "variables": report["variables"][:-1]})
+
 
 class TenantChannelRoutingTests(TestCase):
     def setUp(self):
@@ -313,6 +323,42 @@ class TenantChannelCommandTests(TestCase):
             resolve_alimtalk_delivery_route(
                 source_tenant_id=self.tenant.id, common_channel_id="COMMON", common_template_id="QNA",
             )
+
+    def test_manual_school_report_does_not_suspend_an_existing_channel(self):
+        from apps.support.messaging.school_report_requests import school_report_alimtalk_template
+
+        channel = self._active_channel_with_optional_template()
+        before = get_tenant_channel_status(self.tenant.id)
+        trigger = "school_report_request"
+        template = MessageTemplate.objects.create(
+            tenant=self.owner, name=trigger, body="#{학원명} #{시험명} 성적표 제출 안내\n#{사이트링크}",
+            solapi_template_id="REPORT", solapi_status="APPROVED",
+        )
+        AutoSendConfig.objects.create(tenant=self.owner, trigger=trigger, template=template, enabled=False)
+        self.assertEqual(get_tenant_channel_status(self.tenant.id), before)
+        self.assertIn("REPORT", required_common_template_ids())
+
+        self.tenant.domains.update_or_create(is_primary=True, defaults={"host": "school.example.test"})
+        AutoSendConfig.objects.create(tenant=self.tenant, trigger=trigger, message_mode="alimtalk", enabled=False)
+        self.assertIsNone(school_report_alimtalk_template(self.tenant))
+        mapping = AlimtalkTemplateBinding.objects.create(
+            channel=channel, source_template_id="REPORT", channel_template_id="tenant-report",
+            status="APPROVED", source_fingerprint="same", channel_fingerprint="same",
+            last_synced_at=timezone.now(),
+        )
+        self.assertEqual(school_report_alimtalk_template(self.tenant), template)
+        for status in ("PENDING", "REJECTED"):
+            template.solapi_status = status
+            template.save(update_fields=["solapi_status"])
+            self.assertIsNone(school_report_alimtalk_template(self.tenant))
+            self.assertEqual(get_tenant_channel_status(self.tenant.id), before)
+        template.solapi_status = "APPROVED"
+        template.save(update_fields=["solapi_status"])
+        self.assertEqual(school_report_alimtalk_template(self.tenant), template)
+        mapping.channel_fingerprint = "drift"
+        mapping.save()
+        self.assertIsNone(school_report_alimtalk_template(self.tenant))
+        self.assertEqual(get_tenant_channel_status(self.tenant.id), before)
 
     def test_opt_in_is_tenant_scoped_and_rechecked_after_toggle_and_mapping(self):
         channel = self._active_channel_with_optional_template()
