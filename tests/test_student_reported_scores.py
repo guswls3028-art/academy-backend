@@ -22,6 +22,7 @@ from apps.domains.inventory.views import (
     FileUploadView,
     FolderDeleteView,
     InventoryListView,
+    PresignView,
 )
 from apps.domains.parents.models import Parent
 from apps.domains.results.models import StudentReportedScore
@@ -434,6 +435,8 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
         upload, _ = self._student_upload(extra={
             "grade_scale": "five",
             "grade_rank": "4",
+            "subject_rank": "82",
+            "school_rank": "203",
             "achievement_level": "B",
             "subject_average": "71.25",
             "standard_deviation": "12.4",
@@ -444,6 +447,8 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
         score = json.loads(upload.content)["scoreSubmission"]
         self.assertEqual(score["grade_scale"], "five")
         self.assertEqual(score["grade_rank"], 4)
+        self.assertEqual(score["subject_rank"], 82)
+        self.assertEqual(score["school_rank"], 203)
         self.assertEqual(score["achievement_level"], "B")
         self.assertEqual(score["subject_average"], 71.25)
         self.assertEqual(score["standard_deviation"], 12.4)
@@ -636,14 +641,16 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
 
     def test_one_evidence_upload_creates_and_reviews_multiple_subjects_atomically(self):
         score_items = json.dumps([
-            {"subject": "수학", "score": 88, "max_score": 100},
-            {"subject": "영어", "score": 92, "max_score": 100},
+            {"subject": "수학", "score": 88, "max_score": 100, "subject_rank": 15},
+            {"subject": "영어", "score": 92, "max_score": 100, "subject_rank": 4},
         ])
-        response, upload_r2 = self._student_upload(extra={"score_items": score_items})
+        response, upload_r2 = self._student_upload(extra={"score_items": score_items, "school_rank": "22"})
 
         self.assertEqual(response.status_code, 200, response.content)
         payload = json.loads(response.content)
         self.assertEqual(len(payload["scoreSubmissions"]), 2)
+        self.assertEqual([(row["subject_rank"], row["school_rank"], row["status"])
+                          for row in payload["scoreSubmissions"]], [(15, 22, "pending"), (4, 22, "pending")])
         self.assertEqual(StudentReportedScore.objects.count(), 2)
         self.assertEqual(StudentReportedScore.objects.values("evidence_file_id").distinct().count(), 1)
         upload_r2.assert_called_once()
@@ -652,6 +659,7 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
         reviewed = self._review(score_id, extra={"review_all_evidence": True})
         self.assertEqual(reviewed.status_code, 200, reviewed.data)
         self.assertEqual(len(reviewed.data["score_submissions"]), 2)
+        self.assertEqual([row["subject_rank"] for row in reviewed.data["score_submissions"]], [15, 4])
         self.assertEqual(StudentReportedScore.objects.filter(status="verified").count(), 2)
 
         list_request = self.factory.get(
@@ -667,6 +675,49 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
         listed_file = json.loads(listed.content)["files"][0]
         self.assertEqual(len(listed_file["scoreSubmissions"]), 2)
         self.assertEqual(listed_file["scoreSubmission"]["subject"], "수학")
+        self.assertEqual(listed_file["scoreSubmission"]["school_rank"], 22)
+        self.assertEqual(listed_file["scoreSubmissions"][1]["subject_rank"], 4)
+
+        request = self.factory.get("/results/school-reports/", {
+            "academic_year": 2026, "semester": 1, "exam_round": "first",
+        })
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        detail = SchoolReportDetailView.as_view()(request, student_id=self.student.id).data
+        self.assertEqual(len(detail["evidence_files"]), 1)
+        file = detail["evidence_files"][0]
+        self.assertEqual(file["status"], "verified")
+        self.assertEqual(file["id"], payload["scoreSubmissions"][0]["evidence_file_id"])
+        request = self.factory.post("/storage/inventory/presign/", {
+            "file_id": file["id"], "r2_key": file["r2_key"], "download": True,
+        }, format="json")
+        request.tenant = self.tenant
+        with (
+            patch("apps.domains.inventory.views.JWTAuthentication.authenticate", return_value=(self.admin, None)),
+            patch("apps.domains.inventory.views.generate_presigned_get_url_storage", return_value="https://test.invalid/") as sign,
+        ):
+            link = PresignView.as_view()(request)
+        self.assertEqual(link.status_code, 200, link.content)
+        self.assertEqual(json.loads(link.content)["url"], "https://test.invalid/")
+        sign.assert_called_once_with(
+            key=file["r2_key"], expires_in=3600, filename=file["original_name"], content_type=file["content_type"],
+        )
+
+    def test_invalid_or_ambiguous_ranks_rejected_before_any_storage_write(self):
+        item = {"subject": "수학", "score": 80, "max_score": 100}
+        for invalid in (
+            {"subject_rank": "0"}, {"school_rank": "100001"}, {"school_rank": "1.5"},
+            {"cohort_size": "20", "subject_rank": "21"},
+            {"score_items": json.dumps([{**item, "subject_rank": 1.5}])},
+            {"score_items": json.dumps([{**item, "subject_rank": True}])},
+            {"score_items": json.dumps([{**item, "school_rank": 2}])},
+            {"score_items": json.dumps([item, {**item, "subject": "영어"}]), "subject_rank": "2"},
+        ):
+            with self.subTest(invalid=invalid):
+                response, upload = self._student_upload(extra=invalid)
+                self.assertEqual(response.status_code, 400, response.content)
+                upload.assert_not_called()
+        self.assertFalse(StudentReportedScore.objects.exists())
 
     def test_invalid_multi_subject_row_rejects_whole_report_before_storage_write(self):
         score_items = json.dumps([

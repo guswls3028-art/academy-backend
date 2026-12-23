@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
-from django.db.models import Case, CharField, Count, Exists, F, OuterRef, Q, Subquery, Value, When
+from django.db.models import Case, CharField, Count, Exists, F, Max, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Coalesce, NullIf
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -42,6 +42,7 @@ MOCK_SOURCES = (StudentReportedScore.Source.NATIONAL_MOCK, StudentReportedScore.
 SCORE_METRICS = (
     "score", "max_score", "standard_score", "percentile", "grade_rank", "grade_scale",
     "achievement_level", "subject_average", "standard_deviation", "cohort_size",
+    "subject_rank", "school_rank",
 )
 
 
@@ -126,6 +127,7 @@ def _active_scores(tenant):
         Q(direct_entry=True, source=SCHOOL, evidence_file__isnull=True, status=DIRECT_ENTRY_STATUS)
         | Q(direct_entry=False, status__in=(StudentReportedScore.Status.PENDING, StudentReportedScore.Status.VERIFIED),
             evidence_file__tenant=tenant, evidence_file__scope="student",
+            evidence_file__r2_key__startswith=f"tenants/{tenant.pk}/",
             evidence_file__student_ps=F("student__ps_number"))
     )
 
@@ -138,9 +140,13 @@ def _term_scores(tenant, term):
 
 def _available_periods(tenant, student):
     periods = _active_scores(tenant).filter(student=student).order_by().values(
-        "academic_year", "source", "semester", "exam_round", "exam_month",
+        "academic_year", "source", "semester", "exam_round", "exam_month", "direct_entry",
     ).distinct()
-    return [term for values in periods if (term := SchoolReportTerm.from_values(values)) is not None]
+    has_evidence = {}
+    for values in periods:
+        if (term := SchoolReportTerm.from_values(values)) is not None:
+            has_evidence[term] = has_evidence.get(term, False) or not values["direct_entry"]
+    return has_evidence
 
 
 def outstanding_requests(tenant, student):
@@ -148,13 +154,18 @@ def outstanding_requests(tenant, student):
         tenant=tenant, recipient_id=student.user_id, kind=CommunityNotification.KIND_SCHOOL_REPORT_REQUEST,
     ).order_by("-created_at", "-id").values_list("payload", flat=True)
     # Reading a notice never dismisses it. One distinct-period query covers all years.
-    requested = dict.fromkeys(
-        term for payload in requests.iterator() if (term := SchoolReportTerm.from_values(payload)) is not None
-    )
+    requested = {}
+    for payload in requests.iterator():
+        if (term := SchoolReportTerm.from_values(payload)) is not None:
+            requested[term] = requested.get(term, False) or payload.get("require_evidence") is True
     if not requested:
         return []
-    fulfilled = set(_available_periods(tenant, student))
-    return [term.as_dict() for term in requested if term not in fulfilled]
+    submitted = _available_periods(tenant, student)
+    return [
+        {**term.as_dict(), "require_evidence": True} if required else term.as_dict()
+        for term, required in requested.items()
+        if term not in submitted or (required and not submitted[term])
+    ]
 
 
 def _term_requests(tenant, term):
@@ -165,11 +176,27 @@ def _term_requests(tenant, term):
     )
 
 
+def _collection_status(roster, tenant, term, *, require_evidence=False):
+    """Use the stricter of the current selection and each student's saved requests."""
+    scores = _term_scores(tenant, term).filter(student_id=OuterRef("pk"))
+    requested = _term_requests(tenant, term).filter(recipient_id=OuterRef("user_id"), payload__require_evidence=True)
+    return roster.annotate(
+        report_has_scores=Exists(scores),
+        report_has_evidence=Exists(scores.filter(direct_entry=False)),
+        report_evidence_required=Exists(requested),
+    ).annotate(
+        report_submitted=F("report_has_evidence") if require_evidence else (
+            Q(report_has_evidence=True) | Q(report_has_scores=True, report_evidence_required=False)
+        ),
+    )
+
+
 def outstanding_student_ids(tenant, term):
     """Batch shortlist for one reminder. Recheck the exact outstanding period before sending."""
-    return _active_students(tenant).filter(
+    return _collection_status(_active_students(tenant), tenant, term).filter(
         user_id__in=_term_requests(tenant, term).values("recipient_id"),
-    ).exclude(pk__in=_term_scores(tenant, term).values("student_id")).values("pk")
+        report_submitted=False,
+    ).values("pk")
 
 
 def _submission_order(row):
@@ -214,6 +241,23 @@ def _serialize_score(row):
     return score
 
 
+def _evidence_files(rows):
+    """A document can support several rows. Only active rows contribute to its review state."""
+    files = {}
+    for row in rows:
+        if row.direct_entry:
+            continue
+        file = row.evidence_file
+        if file.pk not in files:
+            files[file.pk] = {
+                "id": file.pk, "r2_key": file.r2_key, "original_name": file.original_name,
+                "size_bytes": file.size_bytes, "content_type": file.content_type, "status": row.status,
+            }
+        if row.status == StudentReportedScore.Status.PENDING:
+            files[file.pk]["status"] = row.status
+    return list(files.values())
+
+
 def term_detail(tenant, student, term):
     rows = list(_term_scores(tenant, term).filter(student=student).select_related("evidence_file"))
     scores, newer = _current_scores(rows)
@@ -222,17 +266,22 @@ def term_detail(tenant, student, term):
         key=lambda p: (p.academic_year, p.semester or 0, p.exam_round or "", p.exam_month or 0, p.source),
         reverse=True,
     )
-    requested_at = (
-        _term_requests(tenant, term).filter(recipient_id=student.user_id)
-        .order_by("-created_at").values_list("created_at", flat=True).first()
+    request_state = _term_requests(tenant, term).filter(recipient_id=student.user_id).aggregate(
+        latest=Max("created_at"), required=Count("pk", filter=Q(payload__require_evidence=True)),
     )
+    requested_at = request_state["latest"]
+    required = bool(request_state["required"])
+    files = _evidence_files(rows)
     return {
         **term.as_dict(),
         "student_id": student.pk,
         "student_name": student.name,
         "school": _school_name(student),
         "grade": student.grade,
-        "status": "submitted" if rows else "missing",
+        "status": "submitted" if rows and (not required or files) else "missing",
+        "require_evidence": required,
+        "has_evidence": bool(files),
+        "evidence_files": files,
         "submitted_at": _submitted_at(rows),
         "requested_at": requested_at.isoformat() if requested_at else None,
         "scores": scores,
@@ -356,17 +405,19 @@ def roster_query(tenant, term, filters):
         if Tag.objects.filter(tenant=tenant, pk__in=tag_ids).count() != len(tag_ids):
             raise NotFound("태그를 찾을 수 없습니다.")
         roster = roster.filter(Exists(StudentTag.objects.filter(tag_id__in=tag_ids, student_id=OuterRef("pk"))))
-    roster = roster.annotate(
-        report_submitted=Exists(_term_scores(tenant, term).filter(student_id=OuterRef("pk"))),
-    )
+    roster = _collection_status(roster, tenant, term, require_evidence=filters.get("require_evidence", False))
     counts = roster.aggregate(
         total_count=Count("pk"), submitted_count=Count("pk", filter=Q(report_submitted=True)),
+        evidence_count=Count("pk", filter=Q(report_has_evidence=True)),
+        with_scores=Count("pk", filter=Q(report_has_scores=True)),
     )
     counts["missing_count"] = counts["total_count"] - counts["submitted_count"]
+    counts["score_only_count"] = counts.pop("with_scores") - counts["evidence_count"]
+    counts["evidence_missing_count"] = counts["total_count"] - counts["evidence_count"]
     return roster, counts
 
 
-def roster_page(tenant, term, roster, search=None, status=None):
+def roster_page(tenant, term, roster, search=None, status=None, *, require_evidence=False):
     if search:
         roster = roster.filter(
             Q(name__icontains=search) | Q(elementary_school__icontains=search)
@@ -374,12 +425,12 @@ def roster_page(tenant, term, roster, search=None, status=None):
         )
     if status:
         roster = roster.filter(report_submitted=status == "submitted")
+    requests = _term_requests(tenant, term).filter(recipient_id=OuterRef("user_id"))
+    if require_evidence:
+        requests = requests.filter(payload__require_evidence=True)
     return roster.annotate(
         request_account_active=Exists(_account_access(tenant).filter(user_id=OuterRef("user_id"))),
-        requested_at=Subquery(
-            _term_requests(tenant, term).filter(recipient_id=OuterRef("user_id"))
-            .order_by("-created_at").values("created_at")[:1]
-        ),
+        requested_at=Subquery(requests.order_by("-created_at").values("created_at")[:1]),
     ).only(
         "id", "name", "grade", "phone",
     ).order_by("name", "id")
@@ -406,8 +457,10 @@ def roster_selection(roster):
 def roster_entries(tenant, term, students, *, alimtalk_available=False):
     grouped = {student.pk: [] for student in students}
     if grouped:
-        for row in _term_scores(tenant, term).filter(student_id__in=grouped).only(
-            "id", "student_id", "subject", "direct_entry", "created_at", "updated_at",
+        for row in _term_scores(tenant, term).filter(student_id__in=grouped).select_related("evidence_file").only(
+            "id", "student_id", "subject", "direct_entry", "created_at", "updated_at", "status",
+            "evidence_file__id", "evidence_file__r2_key", "evidence_file__original_name",
+            "evidence_file__size_bytes", "evidence_file__content_type",
         ):
             grouped[row.student_id].append(row)
     return [
@@ -419,12 +472,16 @@ def roster_entries(tenant, term, students, *, alimtalk_available=False):
             "can_remind": student.request_account_active and not student.report_submitted and student.requested_at is not None,
             "grade": student.grade,
             "status": "submitted" if student.report_submitted else "missing",
+            "require_evidence": student.report_evidence_required,
+            "has_evidence": student.report_has_evidence,
+            "evidence_files": _evidence_files(grouped[student.pk]),
             "score_count": len({row.subject.casefold() for row in grouped[student.pk]}),
             "submitted_at": _submitted_at(grouped[student.pk]),
             "requested_at": student.requested_at.isoformat() if student.requested_at else None,
             "can_request": student.request_account_active and not student.report_submitted and student.requested_at is None,
             "can_request_alimtalk": (
                 alimtalk_available and student.request_account_active and not student.report_submitted
+                and not student.report_evidence_required
                 and len((student.phone or "").replace("-", "").strip()) >= 10
             ),
         }
@@ -453,27 +510,30 @@ def _request_targets(tenant, student_ids, *, lock):
     return locked
 
 
-def missing_student_accounts(tenant, term, student_ids, *, lock=False):
+def _missing_targets(tenant, term, student_ids, *, lock, require_evidence=False):
     targets = _request_targets(tenant, student_ids, lock=lock)
-    submitted = set(_term_scores(tenant, term).filter(student_id__in=targets).values_list("student_id", flat=True))
-    active_accounts = set(
-        _account_access(tenant).filter(user_id__in=targets.values()).values_list("user_id", flat=True)
+    students = _active_students(tenant).filter(
+        pk__in=targets, user_id__in=_account_access(tenant).values("user_id"),
     )
-    return {
-        student_id: user_id
-        for student_id, user_id in targets.items()
-        if student_id not in submitted and user_id in active_accounts
-    }
+    return _collection_status(students, tenant, term, require_evidence=require_evidence).filter(report_submitted=False)
+
+
+def missing_student_accounts(tenant, term, student_ids, *, lock=False):
+    """Alimtalk only supports the ordinary score request. Recheck even after preview."""
+    missing = _missing_targets(tenant, term, student_ids, lock=lock)
+    return dict(missing.filter(report_evidence_required=False).values_list("id", "user_id"))
 
 
 @transaction.atomic
-def request_missing_scores(tenant, term, student_ids, *, reminder_key=None):
-    missing = missing_student_accounts(tenant, term, student_ids, lock=True)
-    sent = _term_requests(tenant, term).filter(recipient_id__in=missing.values())
-    already_requested = set(sent.values_list("recipient_id", flat=True))
+def request_missing_scores(tenant, term, student_ids, *, reminder_key=None, require_evidence=False):
+    missing = _missing_targets(tenant, term, student_ids, lock=True, require_evidence=require_evidence)
+    required = dict(missing.values_list("user_id", "report_evidence_required"))
+    sent = _term_requests(tenant, term).filter(recipient_id__in=required)
+    prior = sent.filter(payload__require_evidence=True) if require_evidence else sent
+    already_requested = set(prior.values_list("recipient_id", flat=True))
     payload = term.as_dict()
     if reminder_key is None:
-        targets = set(missing.values()) - already_requested
+        targets = set(required) - already_requested
     else:
         # Existing student locks serialize same-command retries, including overlapping batches.
         payload["reminder_key"] = str(reminder_key)
@@ -484,7 +544,7 @@ def request_missing_scores(tenant, term, student_ids, *, reminder_key=None):
             tenant=tenant,
             recipient_id=user_id,
             kind=CommunityNotification.KIND_SCHOOL_REPORT_REQUEST,
-            payload=payload,
+            payload={**payload, "require_evidence": True} if require_evidence or required[user_id] else payload,
         )
         for user_id in sorted(targets)
     ]

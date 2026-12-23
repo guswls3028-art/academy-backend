@@ -35,11 +35,15 @@ class SchoolReportDecimalField(serializers.DecimalField):
     """Score inputs accept JSON numbers and decimal strings."""
 
 
+class SchoolReportRequestTermSerializer(SchoolReportTermSerializer):
+    require_evidence = serializers.BooleanField(required=False)
+
+
 class SchoolReportOutstandingSerializer(serializers.Serializer):
-    results = SchoolReportTermSerializer(many=True)
+    results = SchoolReportRequestTermSerializer(many=True)
 
 
-class SchoolReportRosterSerializer(SchoolReportTermSerializer):
+class SchoolReportRosterSerializer(SchoolReportRequestTermSerializer):
     lecture_id = serializers.ListField(child=serializers.IntegerField(min_value=1, max_value=2**63 - 1), required=False)
     tag_id = serializers.ListField(child=serializers.IntegerField(min_value=1, max_value=2**63 - 1), required=False)
     grade = serializers.ListField(child=serializers.IntegerField(min_value=0, max_value=32767), required=False)
@@ -76,7 +80,7 @@ class SchoolReportEntrySerializer(serializers.Serializer):
     subjects = SchoolReportSubjectSerializer(many=True, allow_empty=False, max_length=20)
 
 
-class SchoolReportRequestSerializer(SchoolReportTermSerializer):
+class SchoolReportRequestSerializer(SchoolReportRequestTermSerializer):
     reminder_key = serializers.UUIDField(required=False)
     student_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1, max_value=2**63 - 1), min_length=1, max_length=100,
@@ -110,6 +114,8 @@ class SchoolReportScoreResponseSerializer(serializers.Serializer):
     subject_average = serializers.FloatField(allow_null=True)
     standard_deviation = serializers.FloatField(allow_null=True)
     cohort_size = serializers.IntegerField(allow_null=True)
+    subject_rank = serializers.IntegerField(allow_null=True)
+    school_rank = serializers.IntegerField(allow_null=True)
     status = serializers.ChoiceField(choices=("pending", "verified"))
     review_note = serializers.CharField(allow_blank=True)
     direct_entry = serializers.BooleanField()
@@ -123,7 +129,22 @@ class SchoolReportNewerScoreSerializer(SchoolReportScoreResponseSerializer):
     verified_score_id = serializers.IntegerField()
 
 
-class SchoolReportDetailResponseSerializer(SchoolReportTermSerializer):
+class SchoolReportEvidenceFileSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    r2_key = serializers.CharField()
+    original_name = serializers.CharField()
+    size_bytes = serializers.IntegerField()
+    content_type = serializers.CharField()
+    status = serializers.ChoiceField(choices=("pending", "verified"))
+
+
+class SchoolReportEvidenceSerializer(serializers.Serializer):
+    require_evidence = serializers.BooleanField()
+    has_evidence = serializers.BooleanField()
+    evidence_files = SchoolReportEvidenceFileSerializer(many=True)
+
+
+class SchoolReportDetailResponseSerializer(SchoolReportTermSerializer, SchoolReportEvidenceSerializer):
     available_periods = SchoolReportTermSerializer(many=True)
     newer_scores = SchoolReportNewerScoreSerializer(many=True)
     student_id = serializers.IntegerField()
@@ -137,7 +158,7 @@ class SchoolReportDetailResponseSerializer(SchoolReportTermSerializer):
     direct_scores = SchoolReportScoreResponseSerializer(many=True)
 
 
-class SchoolReportRosterStudentSerializer(serializers.Serializer):
+class SchoolReportRosterStudentSerializer(SchoolReportEvidenceSerializer):
     school_class = serializers.CharField(allow_blank=True)
     can_remind = serializers.BooleanField()
     student_id = serializers.IntegerField()
@@ -183,6 +204,9 @@ class SchoolReportRosterResponseSerializer(serializers.Serializer):
     total_count = serializers.IntegerField(min_value=0)
     submitted_count = serializers.IntegerField(min_value=0)
     missing_count = serializers.IntegerField(min_value=0)
+    evidence_count = serializers.IntegerField(min_value=0)
+    evidence_missing_count = serializers.IntegerField(min_value=0)
+    score_only_count = serializers.IntegerField(min_value=0)
     alimtalk_available = serializers.BooleanField()
 
 
@@ -261,13 +285,17 @@ class SchoolReportRosterView(APIView):
     def get(self, request):
         query = _validated_term(request.query_params, SchoolReportRosterSerializer)
         term = query.term()
+        require_evidence = query.validated_data.get("require_evidence", False)
         roster, counts = roster_query(request.tenant, term, query.validated_data)
         roster = roster_page(
             request.tenant, term, roster, query.validated_data.get("search"), query.validated_data.get("status"),
+            require_evidence=require_evidence,
         )
         paginator = SchoolReportPagination()
         page = paginator.paginate_queryset(roster, request, view=self)
-        alimtalk_available = term.source == SCHOOL and school_report_alimtalk_available(request, request.tenant)
+        alimtalk_available = (
+            not require_evidence and term.source == SCHOOL and school_report_alimtalk_available(request, request.tenant)
+        )
         response = paginator.get_paginated_response(roster_entries(
             request.tenant, term, page, alimtalk_available=alimtalk_available,
         ))
@@ -305,4 +333,5 @@ class SchoolReportRequestView(APIView):
         return Response(request_missing_scores(
             request.tenant, body.term(), body.validated_data["student_ids"],
             reminder_key=body.validated_data.get("reminder_key"),
+            require_evidence=body.validated_data.get("require_evidence", False),
         ))
