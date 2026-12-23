@@ -108,3 +108,13 @@ def resolve_access_modes_for_videos_prefetched(**kwargs):
     )
 
     return resolve(**kwargs)
+
+def offers_lesson_captions(video, enrollment, policy):
+    if (video.visibility != "ENROLLED" or video.source_type != "s3" or video.review_watch_limit_enabled
+            or enrollment.status != "ACTIVE" or enrollment.tenant_id != video.tenant_id
+            or policy.get("access_mode") != "FREE_REVIEW" or not policy.get("allow_seek")
+            or (policy.get("seek") or {}).get("mode") != "free"):
+        return False
+    from apps.domains.video.models import LessonCaptions
+
+    return LessonCaptions.objects.filter(video_id=video.pk).exclude(published=[]).exists()

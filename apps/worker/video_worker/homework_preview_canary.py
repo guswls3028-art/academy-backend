@@ -167,6 +167,10 @@ def run(*, release_id: str, production_database: str) -> dict:
             verify_playback_export(storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
                                    prefix=prefix, directory=Path(directory))
             result["playback_export_codec_verified"] = True
+            from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
+
+            verify_caption_processing()
+            result["caption_review_verified"] = True
     finally:
         for key in keys:
             storage.delete_object(Bucket=settings.R2_AI_BUCKET, Key=key)

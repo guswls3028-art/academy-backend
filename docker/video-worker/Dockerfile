@@ -5,6 +5,33 @@
 # ==============================================================================
 
 ARG BASE_IMAGE=academy-base:latest
+# The speech model and executable are built once, never fetched by a Batch job.
+FROM ${BASE_IMAGE} AS captions-builder
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake curl espeak-ng git
+RUN set -eux; \
+    rev=96ec4d9823e9d0211944172da35f9f29134af990; \
+    git init /tmp/whisper; \
+    git -C /tmp/whisper fetch --depth 1 https://github.com/ggml-org/whisper.cpp.git "$rev"; \
+    git -C /tmp/whisper checkout --detach FETCH_HEAD; \
+    test "$(git -C /tmp/whisper rev-parse HEAD)" = "$rev"; \
+    cmake -S /tmp/whisper -B /tmp/build -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
+      -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON; \
+    cmake --build /tmp/build --target whisper-cli --parallel 3; \
+    mkdir /opt/academy-captions; \
+    install -m 0755 /tmp/build/bin/whisper-cli /opt/academy-captions/; \
+    cp /tmp/whisper/LICENSE /opt/academy-captions/LICENSE.whisper-cpp; \
+    espeak-ng -v en-us -s 145 -w /opt/academy-captions/example.wav "Please open your book. Today we will study mathematics."
+RUN set -eux; cd /opt/academy-captions; \
+    curl --fail --location --proto '=https' --proto-redir '=https' --retry 4 -o LICENSE.whisper \
+      https://raw.githubusercontent.com/openai/whisper/86098128c0b4f24f0e2aa2994de830614b474227/LICENSE; \
+    echo 'b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d  LICENSE.whisper' | sha256sum -c -; \
+    curl --fail --location --proto '=https' --proto-redir '=https' --retry 4 --max-time 240 -o base.bin \
+      https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin; \
+    echo '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  base.bin' | sha256sum -c -
+
 FROM ${BASE_IMAGE} AS ffmpeg-builder
 
 ARG FFMPEG_COMMIT=db05df9d135fb56a4babb836d5e9f5c1d984e087
@@ -94,6 +121,7 @@ COPY --chown=appuser:appuser requirements/constraints.txt requirements/requireme
 RUN pip install --user --no-cache-dir -r requirements/requirements.txt \
     && python /usr/local/bin/verify-libpq.py
 
+COPY --from=captions-builder /opt/academy-captions /opt/academy-captions
 # 자주 바뀌는 앱 소스는 apt/pip 뒤에 둬 의존성 캐시를 보존한다.
 COPY --chown=appuser:appuser academy ./academy
 COPY --chown=appuser:appuser apps ./apps
@@ -102,6 +130,7 @@ COPY --chown=appuser:appuser manage.py ./
 # Exercise the packaged lecture encoder without starting the Batch entrypoint.
 RUN --network=none --mount=type=bind,source=docker/video-worker/lecture-transcoder-smoke.py,target=/tmp/lecture-transcoder-smoke.py \
     PYTHONPATH="$PWD" python -B /tmp/lecture-transcoder-smoke.py
+RUN --network=none PYTHONPATH="$PWD" python -B -m academy.adapters.video.lesson_speech
 # Batch must remain the only video entry boundary; validate the SSM bootstrap
 # module without starting a job or touching production resources.
 RUN python -c "from apps.worker.video_worker.batch_entrypoint import REQUIRED_KEYS, load_env_from_ssm_json; assert 'DJANGO_SETTINGS_MODULE' in REQUIRED_KEYS; print('video Batch entrypoint import OK')"

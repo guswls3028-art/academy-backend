@@ -17,6 +17,7 @@ from rest_framework import status
 from apps.domains.student_app.permissions import IsStudentOrParent, get_request_student
 from apps.support.lectures.schedule_queries import student_schedule_annotations
 from apps.support.student_app.video_dependencies import (
+    offers_lesson_captions,
     active_enrollments_for_student,
     get_lecture_models,
     get_media_models,
@@ -1457,6 +1458,10 @@ class StudentVideoPlaybackView(APIView):
             "play_url": play_url,
             "review_watch": review_watch,
             **({"review_watch_summary": review_summary} if review_summary is not None else {}),
+            **({"lesson_captions": True} if (
+                not support_preview and enrollment_obj is not None
+                and offers_lesson_captions(video, enrollment_obj, playback_policy)
+            ) else {}),
             "playback_token": playback_token,
             "playback_session_id": playback_session_id,
             "playback_expires_at": playback_expires_at,

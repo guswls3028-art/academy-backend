@@ -295,6 +295,30 @@ class Video(TimestampModel):
         return Video.objects.filter(tenant_id=self.tenant_id, reused_from_id=self.pk).exists()
 
 
+class LessonCaptions(TimestampModel):
+    """Each placement owns its review and publication, including reused media."""
+    video = models.OneToOneField(Video, on_delete=models.CASCADE, related_name="lesson_captions")
+    media_identity = models.CharField(max_length=64)
+    proposal = models.JSONField(default=list)
+    draft = models.JSONField(default=list)
+    published = models.JSONField(default=list)
+    revision = models.UUIDField(default=uuid.uuid4)
+
+
+class CaptionJob(TimestampModel):
+    class State(models.TextChoices):
+        QUEUED = "queued"
+        RUNNING = "running"
+        FAILED = "failed"
+        READY = "ready"
+
+    track = models.ForeignKey(LessonCaptions, on_delete=models.CASCADE, related_name="jobs")
+    attempt = models.UUIDField(default=uuid.uuid4, unique=True)
+    actor_id = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=12, choices=State.choices, default=State.QUEUED)
+    failure = models.CharField(max_length=32, blank=True, default="")
+
+
 class VideoPlaybackExport(TimestampModel):
     """Temporary, on-demand MP4 made from the stored lesson playback rendition."""
 

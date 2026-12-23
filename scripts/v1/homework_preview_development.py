@@ -393,6 +393,8 @@ print(json.dumps({'remaining_objects': 0, 'tenant_rows_created': 0, 'user_rows_c
             raise RuntimeError("real_codec_canary_incomplete")
         if proof.get("playback_export_codec_verified") is not True:
             raise RuntimeError("real_playback_export_canary_incomplete")
+        if proof.get("caption_review_verified") is not True:
+            raise RuntimeError("caption_review_canary_incomplete")
         return {**runtime, "job_id": job_id, "status": job["status"], "proof": proof}
 
 
