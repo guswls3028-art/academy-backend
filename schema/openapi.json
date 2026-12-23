@@ -9552,6 +9552,28 @@
           null
         ]
       },
+      "NumberedQuestionTypeLink": {
+        "properties": {
+          "question_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "question_number": {
+            "type": "integer"
+          },
+          "type_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "question_id",
+          "question_number",
+          "type_id"
+        ],
+        "type": "object"
+      },
       "OmrRotateRescanConflict": {
         "properties": {
           "code": {
@@ -13592,6 +13614,30 @@
         },
         "type": "object"
       },
+      "PatchedQuestionTypeEditRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PatchedRegistrationRequestSettingsRequest": {
         "properties": {
           "auto_approve": {
@@ -17604,6 +17650,324 @@
           "number"
         ],
         "type": "object"
+      },
+      "QuestionTypeAssignments": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/NumberedQuestionTypeLink"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "questions",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeAssignmentsInputRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypeLinkRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "questions"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeCatalog": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypeItem"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeCounts": {
+        "properties": {
+          "correct": {
+            "type": "integer"
+          },
+          "graded": {
+            "type": "integer"
+          },
+          "rate": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "wrong": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "correct",
+          "graded",
+          "rate",
+          "wrong"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeFileRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeImportRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeInputRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeItem": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "usage_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "unit",
+          "usage_count"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeLinkRequest": {
+        "properties": {
+          "question_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "question_id",
+          "type_id"
+        ],
+        "type": "object"
+      },
+      "QuestionTypePerformance": {
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/QuestionTypeCounts"
+          },
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "question_numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "student": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/QuestionTypeCounts"
+              }
+            ],
+            "nullable": true
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "type_id": {
+            "type": "integer"
+          },
+          "unit": {
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "name",
+          "question_numbers",
+          "student",
+          "type_id",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "QuestionTypePreview": {
+        "properties": {
+          "can_apply": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypeRow"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_apply",
+          "rows",
+          "version"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeReport": {
+        "properties": {
+          "enrollment_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionTypePerformance"
+            },
+            "type": "array"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "unclassified_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "items",
+          "lecture_id",
+          "unclassified_count"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeRow": {
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "row": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QuestionTypeRowStatusEnum"
+          },
+          "subject": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "reason",
+          "row",
+          "status",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "QuestionTypeRowStatusEnum": {
+        "description": "* `new` - new\n* `existing` - existing\n* `duplicate` - duplicate\n* `invalid` - invalid",
+        "enum": [
+          "new",
+          "existing",
+          "duplicate",
+          "invalid"
+        ],
+        "type": "string"
       },
       "RangeSource": {
         "properties": {
@@ -57987,6 +58351,153 @@
         ]
       }
     },
+    "/api/v1/results/admin/exams/{exam_id}/question-types/": {
+      "get": {
+        "operationId": "results_admin_exams_question_types_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeAssignments"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_exams_question_types_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeAssignmentsInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeAssignmentsInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeAssignmentsInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeAssignments"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/question-types/report/": {
+      "get": {
+        "operationId": "results_admin_exams_question_types_report_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "enrollment_id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeReport"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/admin/exams/{exam_id}/questions/": {
       "get": {
         "description": "GET /api/v1/results/admin/exams/{exam_id}/questions/\n\n✅ 단일 진실:\n- ResultFact 기반 (append-only)\n- 대표 attempt 교체/재시험 여부와 무관하게 1차 문항 통계",
@@ -58508,6 +59019,286 @@
               }
             },
             "description": "현재 학원에서 교직원 권한이 필요합니다."
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/": {
+      "get": {
+        "operationId": "results_admin_question_types_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "post": {
+        "operationId": "results_admin_question_types_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/import/": {
+      "post": {
+        "operationId": "results_admin_question_types_import_create",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/preview/": {
+      "post": {
+        "operationId": "results_admin_question_types_preview_create",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionTypeFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypePreview"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/template/": {
+      "get": {
+        "operationId": "results_admin_question_types_template_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/question-types/{type_id}/": {
+      "delete": {
+        "operationId": "results_admin_question_types_destroy",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "type_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "patch": {
+        "operationId": "results_admin_question_types_partial_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedQuestionTypeEditRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedQuestionTypeEditRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedQuestionTypeEditRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionTypeCatalog"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

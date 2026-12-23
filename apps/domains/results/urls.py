@@ -59,6 +59,15 @@ from apps.domains.results.views.school_report_views import (
 )
 
 from apps.domains.results.views.choice_analysis import ExamChoiceAnalysisView
+from apps.domains.results.views.question_types import (
+    ExamQuestionTypesView,
+    QuestionTypeDetailView,
+    QuestionTypeImportView,
+    QuestionTypePreviewView,
+    QuestionTypeReportView,
+    QuestionTypesView,
+    QuestionTypeTemplateView,
+)
 from apps.domains.results.views.question_stats_views import (
     AdminExamQuestionStatsView,
     ExamQuestionWrongDistributionView,
@@ -176,6 +185,13 @@ urlpatterns = [
     ),
     path("admin/exams/<int:exam_id>/questions/", AdminExamQuestionStatsView.as_view(), name="admin-exam-question-stats"),
     path("admin/exams/<int:exam_id>/choice-analysis/", ExamChoiceAnalysisView.as_view()),
+    path("admin/question-types/", QuestionTypesView.as_view()),
+    path("admin/question-types/<int:type_id>/", QuestionTypeDetailView.as_view()),
+    path("admin/question-types/template/", QuestionTypeTemplateView.as_view()),
+    path("admin/question-types/preview/", QuestionTypePreviewView.as_view()),
+    path("admin/question-types/import/", QuestionTypeImportView.as_view()),
+    path("admin/exams/<int:exam_id>/question-types/", ExamQuestionTypesView.as_view()),
+    path("admin/exams/<int:exam_id>/question-types/report/", QuestionTypeReportView.as_view()),
     path(
         "admin/exams/<int:exam_id>/questions/<int:question_id>/wrong-distribution/",
         ExamQuestionWrongDistributionView.as_view(),

@@ -2,6 +2,7 @@
 
 from .homework_inspection import HomeworkInspection
 from .choice_analysis import ExamChoicePublication
+from .question_types import ExamQuestionTypeAssignment, QuestionTypeDefinition
 from .result import Result
 from .result_item import ResultItem
 from .result_fact import ResultFact
@@ -18,6 +19,8 @@ from .student_reported_score import StudentReportedScore
 __all__ = [
     "HomeworkInspection",
     "ExamChoicePublication",
+    "ExamQuestionTypeAssignment",
+    "QuestionTypeDefinition",
     "Result",
     "ResultItem",
     "ResultFact",
