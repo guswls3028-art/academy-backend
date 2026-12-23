@@ -33,6 +33,8 @@ class PostAttachmentSerializer(serializers.ModelSerializer):
     # AI 매치업 분석 PENDING 동안 이미지 자체도 화면에 안 떴음. 매치업과
     # 무관하게 이미지 먼저 보여줘야 학원장이 바로 답변할 수 있다.
     download_url = serializers.SerializerMethodField(read_only=True)
+    resource_open = serializers.SerializerMethodField(read_only=True)
+    can_preview = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = PostAttachment
@@ -43,8 +45,23 @@ class PostAttachmentSerializer(serializers.ModelSerializer):
             "content_type",
             "created_at",
             "download_url",
+            "resource_open",
+            "can_preview",
         ]
         read_only_fields = fields
+
+    def get_resource_open(self, obj) -> bool:
+        if not isinstance(obj, PostAttachment):
+            return False
+        post_type = self.context.get("attachment_post_type")
+        return (post_type or obj.post.post_type) in ("notice", "materials")
+
+    def get_can_preview(self, obj) -> bool:
+        if not self.get_resource_open(obj):
+            return False
+        from apps.domains.community.services.resource_files import preview_type
+
+        return bool(preview_type(obj))
 
     def get_download_url(self, obj) -> str | None:
         if not obj.r2_key:
@@ -181,6 +198,7 @@ class PostReplySerializer(serializers.ModelSerializer):
             author_display_name=author_display_name,
             author_role=author_role,
             parent_reply=parent_reply,
+            qna_request_key=validated_data.get("qna_request_key"),
         )
 
 
@@ -188,7 +206,7 @@ class PostEntitySerializer(serializers.ModelSerializer):
     content = serializers.CharField(allow_blank=True, required=False, default="")
 
     mappings = serializers.SerializerMethodField()
-    attachments = PostAttachmentSerializer(many=True, read_only=True)
+    attachments = serializers.SerializerMethodField()
     post_type_label = serializers.SerializerMethodField(read_only=True)
     replies_count = serializers.SerializerMethodField(read_only=True)
     created_by_display = serializers.SerializerMethodField(read_only=True)
@@ -196,10 +214,30 @@ class PostEntitySerializer(serializers.ModelSerializer):
     like_count = serializers.SerializerMethodField(read_only=True)
     is_liked = serializers.SerializerMethodField(read_only=True)
 
+    @extend_schema_field(PostAttachmentSerializer(many=True))
+    def get_attachments(self, obj):
+        files = [item for item in obj.attachments.all() if item.tenant_id == obj.tenant_id]
+        if obj.post_type in ("notice", "materials"):
+            from apps.domains.community.services.attachment_urls import resource_file_in_scope
+
+            files = [item for item in files if resource_file_in_scope(item)]
+        return PostAttachmentSerializer(
+            files, many=True, context={**self.context, "attachment_post_type": obj.post_type},
+        ).data
+
     @extend_schema_field(PostMappingSerializer(many=True))
     def get_mappings(self, obj):
         mappings = obj.mappings.all()
-        if obj.post_type == "qna":
+        if obj.post_type in ("notice", "materials"):
+            request = self.context.get("request")
+            if request is not None:
+                from apps.domains.community.services.resource_library import reader_node_ids
+
+                if not hasattr(self, "_reader_nodes"):
+                    self._reader_nodes = reader_node_ids(request)
+                if self._reader_nodes is not None:
+                    mappings = [link for link in mappings if link.node_id in self._reader_nodes]
+        if obj.post_type in ("qna", "notice", "materials"):
             # A malformed legacy link must not disclose a different tenant's
             # lecture title on the mobile list, detail or author history.
             mappings = [

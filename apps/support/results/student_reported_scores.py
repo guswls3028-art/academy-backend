@@ -40,6 +40,7 @@ SCORE_ITEM_FIELDS = {
     "subject_average",
     "standard_deviation",
     "cohort_size",
+    "subject_rank",
 }
 
 
@@ -167,6 +168,14 @@ def validate_student_score_submission(
     subject_average = _decimal(payload, "subject_average", minimum=Decimal("0"), required=False)
     standard_deviation = _decimal(payload, "standard_deviation", minimum=Decimal("0"), required=False)
     cohort_size = _integer(payload, "cohort_size", minimum=1, maximum=100000, required=False)
+    # JSON numeric fractions and booleans must never be silently converted into ranks.
+    for key in ("subject_rank", "school_rank"):
+        if payload.get(key) is not None and type(payload[key]) not in (int, str):
+            raise ValueError(f"{key} must be integer")
+    subject_rank = _integer(payload, "subject_rank", minimum=1, maximum=100000, required=False)
+    school_rank = _integer(payload, "school_rank", minimum=1, maximum=100000, required=False)
+    if subject_rank is not None and cohort_size is not None and subject_rank > cohort_size:
+        raise ValueError("과목 석차는 수강자 수를 초과할 수 없습니다.")
     exam_date = _date(payload, "exam_date")
 
     semester = None
@@ -214,6 +223,8 @@ def validate_student_score_submission(
         "subject_average": subject_average,
         "standard_deviation": standard_deviation,
         "cohort_size": cohort_size,
+        "subject_rank": subject_rank,
+        "school_rank": school_rank,
     }
 
 
@@ -254,6 +265,8 @@ def validate_student_score_submissions(
             raise ValueError("score_items must be a non-empty array")
         if len(parsed_items) > 20:
             raise ValueError("한 성적표에는 최대 20개 과목을 제출할 수 있습니다.")
+        if len(parsed_items) > 1 and payload.get("subject_rank") not in (None, ""):
+            raise ValueError("여러 과목의 석차는 과목별로 입력해 주세요.")
         if not all(isinstance(item, dict) for item in parsed_items):
             raise ValueError("score_items entries must be objects")
         if any(set(item).difference(SCORE_ITEM_FIELDS) for item in parsed_items):
@@ -447,6 +460,8 @@ def serialize_reported_score(row: StudentReportedScore | Mapping[str, Any]) -> d
             "subject_average": row.subject_average,
             "standard_deviation": row.standard_deviation,
             "cohort_size": row.cohort_size,
+            "subject_rank": row.subject_rank,
+            "school_rank": row.school_rank,
             "status": row.status,
             "review_note": row.review_note,
             "direct_entry": row.direct_entry,
@@ -481,6 +496,8 @@ def serialize_reported_score(row: StudentReportedScore | Mapping[str, Any]) -> d
         "subject_average": float(values["subject_average"]) if values.get("subject_average") is not None else None,
         "standard_deviation": float(values["standard_deviation"]) if values.get("standard_deviation") is not None else None,
         "cohort_size": values.get("cohort_size"),
+        "subject_rank": values.get("subject_rank"),
+        "school_rank": values.get("school_rank"),
         "status": values["status"],
         "review_note": values.get("review_note") or "",
         "direct_entry": bool(values.get("direct_entry")),

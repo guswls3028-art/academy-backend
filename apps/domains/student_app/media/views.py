@@ -17,6 +17,7 @@ from rest_framework import status
 from apps.domains.student_app.permissions import IsStudentOrParent, get_request_student
 from apps.support.lectures.schedule_queries import student_schedule_annotations
 from apps.support.student_app.video_dependencies import (
+    offers_lesson_captions,
     active_enrollments_for_student,
     get_lecture_models,
     get_media_models,
@@ -29,6 +30,7 @@ from apps.support.student_app.video_dependencies import (
     inactive_video_catalog_entitlements_for_student,
     resolve_active_inactive_video_entitlement,
     resolve_access_modes_for_videos_prefetched,
+    student_watch_requests,
     update_inactive_entitled_video_progress,
     update_student_video_progress,
 )
@@ -70,6 +72,7 @@ from .serializers import (
     StudentVideoAccessCheckSerializer,
     StudentVideoForwardSkipRequestSerializer,
     StudentVideoForwardSkipResponseSerializer,
+    StudentVideoHomeSerializer,
     StudentVideoListItemSerializer,
     LegacyStudentVideoListItemSerializer,
     StudentVideoPlaybackSerializer,
@@ -256,6 +259,10 @@ class StudentVideoMeView(APIView):
 
     permission_classes = [IsAuthenticated, IsStudentOrParent]
 
+    @extend_schema(
+        parameters=[OpenApiParameter("include_watch_requests", bool)],
+        responses=StudentVideoHomeSerializer,
+    )
     def get(self, request):
         Lecture, Session = get_lecture_models()
 
@@ -598,6 +605,8 @@ class StudentVideoMeView(APIView):
             "public": public_data,  # null이어도 항상 필드 제공
             "lectures": lectures_data,
             "archived_lectures": archived_data,
+            **({"watch_requests": student_watch_requests(request, student)}
+               if parse_query_bool(request.query_params, "include_watch_requests", default=False) else {}),
         }, status=status.HTTP_200_OK)
 
 
@@ -958,7 +967,7 @@ class StudentSessionVideoListView(APIView):
                 "like_count": getattr(v, "like_count", 0),
                 "comment_count": getattr(v, "comment_count", 0),
                 **_policy_from_video(v),
-                "effective_rule": _effective_rule(perm_obj),  # Legacy field
+                "effective_rule": "blocked" if access_mode_value == "BLOCKED" else _effective_rule(perm_obj),
                 "access_mode": access_mode_value,  # New field
             })
 
@@ -1449,6 +1458,10 @@ class StudentVideoPlaybackView(APIView):
             "play_url": play_url,
             "review_watch": review_watch,
             **({"review_watch_summary": review_summary} if review_summary is not None else {}),
+            **({"lesson_captions": True} if (
+                not support_preview and enrollment_obj is not None
+                and offers_lesson_captions(video, enrollment_obj, playback_policy)
+            ) else {}),
             "playback_token": playback_token,
             "playback_session_id": playback_session_id,
             "playback_expires_at": playback_expires_at,

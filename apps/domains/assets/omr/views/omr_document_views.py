@@ -109,14 +109,20 @@ def _render_preview_response(doc: OMRDocument) -> HttpResponse:
     return HttpResponse(html, content_type="text/html; charset=utf-8")
 
 
-def _render_pdf_response(doc: OMRDocument, *, tenant) -> HttpResponse:
-    """OMRDocument → PDF download response. 모든 생성 경로의 SSOT."""
-    doc = OMRDocumentService.fetch_logo_bytes(doc, tenant=tenant)
-    pdf_bytes = OMRPdfRenderer().render(doc)
+def _render_pdf_response(doc: OMRDocument, *, tenant, packets=None) -> HttpResponse:
+    if packets:
+        from ..renderer.packet_pdf import render_packets
+
+        pdf_bytes = render_packets(doc, packets)
+    else:
+        doc = OMRDocumentService.fetch_logo_bytes(doc, tenant=tenant)
+        pdf_bytes = OMRPdfRenderer().render(doc)
 
     filename = _safe_filename(doc.exam_title)
     response = HttpResponse(pdf_bytes, content_type="application/pdf")
     response["Content-Disposition"] = f'attachment; filename="{filename}_OMR.pdf"'
+    if packets:
+        response["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -192,6 +198,18 @@ class ExamOMRPdfView(APIView):
         doc, err = _build_exam_doc(request=request, exam_id=exam_id)
         if err:
             return err
+        if "packet_pages" in request.data:
+            from apps.support.omr.packet import issue_packets
+
+            pages = serializers.IntegerField(min_value=2, max_value=4).run_validation(request.data["packet_pages"])
+            copies = serializers.IntegerField(min_value=1, max_value=30).run_validation(request.data.get("copies", 1))
+            try:
+                packets = issue_packets(
+                    tenant=request.tenant, exam=_get_exam(request.tenant, exam_id), doc=doc, count=pages, copies=copies,
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError({"detail": str(exc)}) from exc
+            return _render_pdf_response(doc, tenant=request.tenant, packets=packets)
         return _render_pdf_response(doc, tenant=request.tenant)
 
 

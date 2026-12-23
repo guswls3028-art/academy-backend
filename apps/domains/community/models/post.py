@@ -156,6 +156,10 @@ class PostEntity(models.Model):
     )
     meta = models.JSONField(default=dict, blank=True, help_text="AI 매치업 결과 등 확장 데이터")
     created_at = models.DateTimeField(auto_now_add=True)
+    resource_folder = models.ForeignKey(
+        "community.ResourceFolder", on_delete=models.SET_NULL, null=True, editable=False,
+        related_name="posts", db_index=False,
+    )
 
     class Meta:
         ordering = ["-is_pinned", "-created_at"]

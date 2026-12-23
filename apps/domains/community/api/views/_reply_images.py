@@ -1,4 +1,4 @@
-"""Validate and save the images and reply as a single visible operation."""
+"""Serialize QnA replies, with or without images, on the question row."""
 
 import hashlib
 import logging
@@ -6,10 +6,12 @@ from dataclasses import dataclass
 
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
+from django.db.models import Count, Max, Q
 from PIL import Image
-from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
-from apps.domains.community.models import PostEntity, PostReplyAttachment
+from apps.core.services.tenant_access import user_has_active_staff_access
+from apps.domains.community.models import PostEntity, PostReply, PostReplyAttachment
 from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
 from apps.support.community.storage_cleanup_dependencies import (
     lock_storage_object_keys,
@@ -36,9 +38,11 @@ class ReplyImageSaveError(APIException):
     default_detail = "답변 사진을 저장하지 못했습니다. 다시 시도해 주세요."
 
 
-class ReplyImageConflict(APIException):
+class ReplyConflict(APIException):
     status_code = 409
-    default_detail = "같은 등록 요청의 내용이 달라졌습니다. 이미 등록된 답변을 확인해 주세요."
+
+    def __init__(self, code, detail):
+        super().__init__({"code": code, "detail": detail})
 
 
 @dataclass(frozen=True)
@@ -86,31 +90,68 @@ def reply_image_prefix(post, user_id, request_key):
     return f"{reply_image_namespace(post.tenant_id, post.id)}{batch}/"
 
 
-def create_reply_with_images(*, post, content, prefix, uploads, save_reply):
+def _check_reply(*, post, actor, request_key, expected_version, content, parent_reply, keys):
+    if not PostEntity.objects.select_for_update().filter(
+        pk=post.pk, tenant_id=post.tenant_id, post_type="qna",
+        created_by_id=post.created_by_id, author_role=post.author_role,
+    ).exists():
+        raise NotFound()
+    if not user_has_active_staff_access(actor, post.tenant):
+        raise PermissionDenied()
+
+    # Same visible set as GET /replies/. No separate internal notes.
+    rows = PostReply.objects.filter(tenant_id=post.tenant_id, post=post)
+    if parent_reply and not rows.filter(pk=parent_reply.pk, parent_reply__isnull=True).exists():
+        raise ValidationError({"detail": "답글 대상을 다시 확인해 주세요."})
+
+    scoped_key = None
+    if request_key:
+        scoped_key = hashlib.sha256(
+            f"{post.tenant_id}:{post.pk}:{actor.pk}:{request_key}".encode(),
+        ).hexdigest()
+        # Older photo uploads stored the request identity only in their storage namespace.
+        legacy = Q(qna_request_key__isnull=True, attachments__r2_key__startswith=reply_image_prefix(
+            post, actor.pk, request_key,
+        ))
+        previous = list(rows.filter(Q(qna_request_key=scoped_key) | legacy).order_by().distinct()[:2])
+        if previous:
+            reply = previous[0]
+            stored_keys = list(reply.attachments.values_list("r2_key", flat=True))
+            if (
+                len(previous) != 1 or reply.content != content
+                or reply.parent_reply_id != getattr(parent_reply, "pk", None)
+                or len(stored_keys) != len(keys) or set(stored_keys) != keys
+            ):
+                raise ReplyConflict(
+                    "qna_request_conflict", "같은 등록 요청의 내용이 달라졌습니다. 이미 등록된 답변을 확인해 주세요.",
+                )
+            return reply, scoped_key
+
+    # A successful retry remains successful even after another teacher follows up.
+    if expected_version is not None:
+        current = rows.aggregate(count=Count("pk"), latest=Max("pk"))
+        if expected_version != f"{current['count']}:{current['latest'] or 0}":
+            raise ReplyConflict(
+                "qna_replies_changed", "작성 중 답변 목록이 변경되었습니다. 최신 답변을 확인해 주세요.",
+            )
+    return None, scoped_key
+
+
+def create_qna_reply(*, post, actor, request_key, expected_version, content, parent_reply, uploads, save_reply):
     keys = {upload.key for upload in uploads}
     attempted = []
     try:
         with transaction.atomic():
-            if not PostEntity.objects.select_for_update().filter(
-                pk=post.pk, tenant_id=post.tenant_id, post_type="qna",
-            ).exists():
-                raise NotFound()
-
-            existing = list(PostReplyAttachment.objects.filter(
-                reply__post=post, reply__tenant_id=post.tenant_id, r2_key__startswith=prefix,
-            ).select_related("reply"))
+            existing, scoped_key = _check_reply(
+                post=post, actor=actor, request_key=request_key, expected_version=expected_version,
+                content=content, parent_reply=parent_reply, keys=keys,
+            )
             if existing:
-                reply = existing[0].reply
-                if (
-                    {image.r2_key for image in existing} != keys
-                    or any(image.reply_id != reply.id for image in existing)
-                    or reply.content != content
-                ):
-                    raise ReplyImageConflict()
-                return reply, False
+                return existing, False
 
-            lock_storage_object_keys(tenant_id=post.tenant_id, object_keys=keys)
-            reply = save_reply()
+            if keys:
+                lock_storage_object_keys(tenant_id=post.tenant_id, object_keys=keys)
+            reply = save_reply(qna_request_key=scoped_key)
             for upload in uploads:
                 attempted.append(upload.key)
                 upload_fileobj_to_r2_storage(
@@ -121,9 +162,9 @@ def create_reply_with_images(*, post, content, prefix, uploads, save_reply):
                     size_bytes=upload.file.size, content_type=upload.content_type,
                 )
         return reply, True
-    except (NotFound, ReplyImageConflict):
-        raise
     except Exception as exc:
+        if not uploads or (not attempted and isinstance(exc, APIException)):
+            raise
         logger.exception("Q&A reply image save failed: post_id=%s", post.id)
         if attempted:
             # Recheck ownership after rollback, including an upload whose response was lost.

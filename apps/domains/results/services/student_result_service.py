@@ -56,7 +56,7 @@ def active_exam_enrollment_ids_for_student(*, tenant, student, exam_id: int) -> 
     )
 
 
-def get_my_exam_result_data(request, exam_id: int, tenant=None) -> dict:
+def get_my_exam_result_data(request, exam_id: int, tenant=None, *, scan_only=False) -> dict:
     """
     현재 사용자의 시험 결과 스냅샷 + 재시험/클리닉 정책.
     enrollment/result 없으면 Http404.
@@ -246,6 +246,14 @@ def get_my_exam_result_data(request, exam_id: int, tenant=None) -> dict:
         show_answers = False
     data["answer_visibility"] = getattr(exam, "answer_visibility", "hidden")
     data["answers_visible"] = show_answers
+    if show_answers and representative_is_initial:
+        from apps.domains.results.services.scan_publication import offer_to_student
+
+        offer = offer_to_student(request, tenant, student, result)
+        if offer:
+            data["scan_review"] = offer
+    if scan_only:
+        return {"scan_review": data.get("scan_review"), "enrollment_id": enrollment_id}
     data["essay_numbering"] = getattr(exam, "essay_numbering", "continuous")
 
     # question_id → question_number 매핑 (ExamQuestion.number 사용)

@@ -33,6 +33,8 @@ class PostReply(models.Model):
         max_length=20, default="staff", blank=True,
         help_text="작성자 역할 (staff/student)",
     )
+    # Scoped digest only. Serialized by the question lock, including photo retries.
+    qna_request_key = models.CharField(max_length=64, null=True, editable=False)
     platform_request_key = models.CharField(
         max_length=80,
         null=True,

@@ -212,6 +212,8 @@ class StudentInvoice(TimestampModel):
     paid_at = models.DateTimeField(null=True, blank=True, help_text="완납 일시")
 
     memo = models.TextField(blank=True)
+    # App-only notices share the invoice's row lock and deletion lifecycle.
+    reminder_history = models.JSONField(null=True, blank=True, editable=False)
     created_by = models.ForeignKey(
         "core.User",
         on_delete=models.SET_NULL,
@@ -275,6 +277,8 @@ class InvoiceItem(TimestampModel):
         blank=True,
     )
     description = models.CharField(max_length=200, help_text="항목명 (스냅샷)")
+    issued_fee_type = models.CharField(max_length=20, null=True, editable=False)
+    textbook_note = models.CharField(max_length=300, null=True, blank=True)
     amount = models.PositiveIntegerField(help_text="금액 (할인 반영 후)")
 
     class Meta:
@@ -348,6 +352,7 @@ class FeePayment(TimestampModel):
         blank=True,
         help_text="수납 기록 직원",
     )
+    public_receipt = models.CharField(max_length=100, null=True, blank=True)
     receipt_note = models.CharField(
         max_length=300,
         blank=True,
@@ -378,3 +383,16 @@ class FeePayment(TimestampModel):
 
     def __str__(self):
         return f"{self.student.name} - {self.amount:,}원 ({self.get_payment_method_display()})"
+
+
+class FeeDepositAccount(TimestampModel):
+    """학원이 학생의 미납 청구서에 공개할 입금 안내."""
+
+    objects = TenantQuerySet.as_manager()
+    tenant = models.OneToOneField("core.Tenant", on_delete=models.CASCADE, related_name="+")
+    bank = models.CharField(max_length=30, blank=True)
+    number = models.CharField(max_length=35, blank=True)
+    holder = models.CharField(max_length=60, blank=True)
+
+    class Meta:
+        db_table = "fee_deposit_account"

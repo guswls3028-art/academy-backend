@@ -3,6 +3,24 @@ from rest_framework import serializers
 from apps.domains.video.contracts import ReviewWatchSummarySerializer
 
 
+class StudentVideoWatchRequestSerializer(serializers.Serializer):
+    enrollment_id = serializers.IntegerField()
+    video_id = serializers.IntegerField()
+    title = serializers.CharField()
+    session_id = serializers.IntegerField()
+    session_title = serializers.CharField()
+    lecture_id = serializers.IntegerField()
+    lecture_title = serializers.CharField()
+    requested_at = serializers.DateTimeField()
+
+
+class StudentVideoHomeSerializer(serializers.Serializer):
+    public = serializers.DictField(allow_null=True)
+    lectures = serializers.ListField(child=serializers.DictField())
+    archived_lectures = serializers.ListField(child=serializers.DictField())
+    watch_requests = StudentVideoWatchRequestSerializer(many=True, required=False)
+
+
 class StudentVideoListItemSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     session_id = serializers.IntegerField(allow_null=True)
@@ -92,6 +110,7 @@ class StudentVideoPlaybackSerializer(serializers.Serializer):
     """
     학생 플레이어가 신뢰하는 단일 진실 payload
     """
+    lesson_captions = serializers.BooleanField(required=False)
     video = StudentVideoListItemSerializer()
     progress_revision = serializers.CharField(allow_null=True, required=False)
     support_preview = serializers.BooleanField(required=False)

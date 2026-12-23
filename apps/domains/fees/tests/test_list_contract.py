@@ -85,7 +85,11 @@ class FeesListContractTests(FeesTestMixin, APITestCase):
         self.assertEqual(fetch(path)[0], payments)
         TenantMembership.ensure_active(tenant=tenant, user=student.user, role="student")
         self.client.force_authenticate(student.user)
-        self.assertEqual(fetch(f"/api/v1/student/fees/invoices/{self.invoice.id}/")[0], payments)
+        family_payments = fetch(f"/api/v1/student/fees/invoices/{self.invoice.id}/")[0]
+        self.assertEqual([row["id"] for row in family_payments], ids[::-1])
+        self.assertEqual(set(family_payments[0]), {
+            "id", "invoice_number", "amount", "payment_method_display", "paid_at", "public_receipt",
+        })
 
     def test_unpaid_filter_contains_pending_partial_overdue_only(self):
         self.invoice.delete()

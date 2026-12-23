@@ -65,6 +65,34 @@ class TeacherDraftJobs(TestCase):
                 self.assertEqual(self.call({**self.question, **bad}).status_code, 400)
             put.assert_not_called()
 
+    def test_teacher_reference_is_optional_confirmed_and_scoped_to_feedback_or_reply(self):
+        for task, field in [("feedback", "assessment"), ("reply", "question")]:
+            source = {field: "2번 시제", "reference": "2번은 yesterday가 단서", "student_name": "제외"}
+            with self.assertRaises(tool.ValidationError):
+                tool.context_for(task, source)
+            source["reference_confirmed"] = "true"
+            self.assertEqual(tool.context_for(task, source), {
+                field: "2번 시제", "reviewed_explanation": source["reference"], "note": "",
+            })
+            with self.assertRaises(tool.ValidationError):
+                tool.context_for(task, {**source, "reference": "010-0000-0000"})
+
+    def test_invalid_or_sensitive_criteria_and_pooled_photos_are_rejected_before_upload(self):
+        values = {"task": "grading", "privacy_confirmed": "true", "rubric": "과거형", "max_score": "2"}
+        row = {"criterion": "의미", "maximum": 1}
+        other = {"criterion": "시제", "maximum": 1}
+        for rows in ([], [row, row], [row, {**other, "maximum": 1.5}],
+                     [row, {**other, "criterion": "010-0000-0000"}], [row, {**other, "maximum": True}]):
+            with self.subTest(rows=rows), self.assertRaises(tool.ValidationError):
+                tool.context_for("grading", {**values, "criteria": json.dumps(rows)})
+        data = {**values, "criteria": json.dumps([row, other])}
+        self.assertEqual(tool.context_for("grading", data)["criteria"], [row, other])
+        with patch.object(tool, "upload_fileobj_to_r2_storage") as upload:
+            self.assertEqual(self.call({**data, "image": [
+                SimpleUploadedFile("first.png", b"first"), SimpleUploadedFile("second.png", b"second"),
+            ]}).status_code, 400)
+        upload.assert_not_called()
+
     def test_photo_and_context_do_not_enter_queue(self):
         photo = BytesIO()
         Image.new("RGB", (500, 200), "white").save(photo, "PNG")

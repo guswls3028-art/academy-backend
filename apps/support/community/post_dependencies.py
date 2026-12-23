@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import Any, Callable
 
 
-def get_request_student(request: Any) -> Any | None:
+def get_request_student(request: Any, *, for_update: bool = False) -> Any | None:
     from apps.domains.student_app.permissions import get_request_student as _get_request_student
 
-    return _get_request_student(request)
+    return _get_request_student(request, for_update=for_update)
 
 
 def get_request_student_for_write(request: Any) -> Any | None:
@@ -19,18 +19,26 @@ def get_request_student_for_write(request: Any) -> Any | None:
 
 
 def visible_scope_node_ids_for_students(*, tenant: Any, student_ids: list[int]) -> set[int]:
+    from django.db.models import F, Q
+
     from apps.domains.community.models import ScopeNode
     from apps.domains.enrollment.models import Enrollment
 
     lecture_ids = Enrollment.objects.filter(
         tenant=tenant,
         student_id__in=student_ids,
+        student__tenant=tenant,
+        student__deleted_at__isnull=True,
+        lecture__tenant=tenant,
+        lecture__is_active=True,
         status="ACTIVE",
     ).values_list("lecture_id", flat=True)
     return set(
         ScopeNode.objects.filter(
             tenant=tenant,
             lecture_id__in=lecture_ids,
+        ).filter(
+            Q(level="COURSE", session__isnull=True) | Q(level="SESSION", session__lecture_id=F("lecture_id")),
         ).values_list("id", flat=True)
     )
 

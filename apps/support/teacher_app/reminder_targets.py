@@ -215,7 +215,9 @@ def pending_devices(reminder, devices, *, before_send):
             return devices.none()
         if before_send:
             device = devices.select_related("student").first()
-            if not device or term.as_dict() not in outstanding_requests(tenant, device.student):
+            if not device or not any(
+                SchoolReportTerm.from_values(item) == term for item in outstanding_requests(tenant, device.student)
+            ):
                 return devices.none()
             return devices
         return devices.filter(student_id__in=outstanding_student_ids(tenant, term))

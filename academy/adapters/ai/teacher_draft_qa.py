@@ -18,6 +18,14 @@ def isolated_response(task, data, image):
     if task == "transcription" and image and image.startswith(b"\xff\xd8") and source == {}:
         return json.dumps({"readable": True, "transcript": "I goed home.", "confidence": "high"})
     if task == "grading" and source.get("transcript") == "I goed home." and source.get("rubric"):
+        if source.get("criteria"):
+            parts = [
+                {"index": i, "earned": item["maximum"] if i == 1 else 0,
+                 "reason": "문장 의미를 확인했습니다." if i == 1 else "go의 과거형이 다릅니다."}
+                for i, item in enumerate(source["criteria"], start=1)
+            ]
+            return json.dumps({"score": parts[0]["earned"], "confidence": "high", "gradable": True,
+                               "text": "기준별 근거를 확인해 주세요.", "breakdown": parts})
         return json.dumps({"score": 1.5, "confidence": "high", "gradable": True, "text": "과거형을 다시 확인해 주세요."})
     if task == "feedback" and source.get("assessment"):
         return json.dumps({"text": "오답 문항을 다시 읽고 근거를 표시해 주세요."})

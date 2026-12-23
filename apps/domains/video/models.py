@@ -81,6 +81,8 @@ class Video(TimestampModel):
         db_index=True,
         help_text="접근 범위: ENROLLED(수강생 전용) / PUBLIC(테넌트 내 전체 학생)",
     )
+    # NULL preserves ordinary access on existing videos and old-version inserts.
+    attendance_allowed_statuses = models.JSONField(null=True, blank=True, editable=False)
 
     tenant = models.ForeignKey(
         "core.Tenant",
@@ -291,6 +293,30 @@ class Video(TimestampModel):
 
     def has_active_reused_placements(self) -> bool:
         return Video.objects.filter(tenant_id=self.tenant_id, reused_from_id=self.pk).exists()
+
+
+class LessonCaptions(TimestampModel):
+    """Each placement owns its review and publication, including reused media."""
+    video = models.OneToOneField(Video, on_delete=models.CASCADE, related_name="lesson_captions")
+    media_identity = models.CharField(max_length=64)
+    proposal = models.JSONField(default=list)
+    draft = models.JSONField(default=list)
+    published = models.JSONField(default=list)
+    revision = models.UUIDField(default=uuid.uuid4)
+
+
+class CaptionJob(TimestampModel):
+    class State(models.TextChoices):
+        QUEUED = "queued"
+        RUNNING = "running"
+        FAILED = "failed"
+        READY = "ready"
+
+    track = models.ForeignKey(LessonCaptions, on_delete=models.CASCADE, related_name="jobs")
+    attempt = models.UUIDField(default=uuid.uuid4, unique=True)
+    actor_id = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=12, choices=State.choices, default=State.QUEUED)
+    failure = models.CharField(max_length=32, blank=True, default="")
 
 
 class VideoPlaybackExport(TimestampModel):
@@ -742,6 +768,19 @@ class VideoReviewWatchStream(models.Model):
     playback_position_ms = models.PositiveBigIntegerField(null=True)
     prepared_until = models.DateTimeField(null=True)
     closed = models.BooleanField(default=False)
+
+
+class VideoWatchRequest(models.Model):
+    """A reversible in-app prompt. Never a playback grant or an outbound message."""
+
+    video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="+")
+    enrollment = models.ForeignKey("enrollment.Enrollment", on_delete=models.CASCADE, related_name="+")
+    requested_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["video", "enrollment"], name="uniq_video_watch_request"),
+        ]
 
 
 class VideoProgress(models.Model):

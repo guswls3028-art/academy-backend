@@ -258,6 +258,36 @@ class FeesConcurrencyPGTest(TransactionTestCase):
         self.assertEqual(len(results), 1)
         return results[0]
 
+    def test_reminder_waiting_on_payment_rechecks_the_locked_invoice(self):
+        from apps.domains.fees.guides import GuideConflict, invoice_version, remind
+
+        tenant, invoice = self._setup_invoice()
+        owner = User.objects.create_user(username=f"remind_{tenant.id}", tenant=tenant, is_staff=True)
+        TenantMembership.ensure_active(tenant=tenant, user=owner, role="owner")
+        selected = [{"id": invoice.id, "expected_version": invoice_version(invoice)}]
+        entered = threading.Event()
+        results = []
+
+        def notify():
+            try:
+                entered.set()
+                remind(tenant, actor=owner, items=selected, request_id=uuid.uuid4())
+                results.append("stale")
+            except GuideConflict:
+                results.append("conflict")
+            finally:
+                close_old_connections()
+
+        with transaction.atomic():
+            record_payment(tenant, invoice.id, 10_000, "CASH", idempotency_key="first")
+            worker = threading.Thread(target=notify)
+            worker.start()
+            self.assertTrue(entered.wait(timeout=10))
+        worker.join(timeout=15)
+        self.assertEqual(results, ["conflict"])
+        invoice.refresh_from_db()
+        self.assertIsNone(invoice.reminder_history)
+
     def test_two_threads_partial_payments_serialize(self):
         """A. 두 thread가 다른 idempotency_key로 30,000 + 50,000 동시 납부.
         select_for_update가 직렬화하면 둘 다 성공, 최종 paid_amount = 80,000."""

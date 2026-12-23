@@ -30,6 +30,7 @@ ALERT_LABELS = {
     "audit_failed_24h": "실패 작업 증가",
     "unanswered_inbox": "24시간 이상 미답변 문의",
     "stale_workers": "워커 응답 중단",
+    "caption_failures": "영상 자막 반복 실패",
     "wrong_note_batch_failures": "오답노트 출력 반복 실패",
     "teacher_draft_failures": "교사용 AI 초안 반복 실패",
     "circuit_open": "외부 API 연결 중단",

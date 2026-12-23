@@ -79,6 +79,20 @@ def upload_fileobj_to_r2(
     )
 
 
+def read_ai_submission(*, key: str, limit: int) -> bytes:
+    """Read a previously authorized, bounded AI submission. Never return a bucket URL."""
+    from contextlib import closing
+
+    response = _get_s3_client(timeout_seconds=8).get_object(
+        Bucket=settings.R2_AI_BUCKET, Key=key, Range=f"bytes=0-{limit}",
+    )
+    with closing(response["Body"]) as body:
+        data = body.read(limit + 1)
+    if not data or len(data) > limit:
+        raise ValueError("Invalid submission size")
+    return data
+
+
 def delete_object_r2_ai(*, key: str, timeout_seconds: int | None = None) -> None:
     """Delete one object from the AI bucket."""
     s3 = _get_s3_client(timeout_seconds=timeout_seconds)

@@ -17,6 +17,8 @@ from .views import (
 from .views.achievement_views import VideoAchievementView
 from .views.review_media_view import ReviewMediaView
 from .views.review_watch_views import ReviewWatchAllowanceView, ReviewWatchReportView
+from .views.lesson_captions import LessonCaptionView, StudentCaptionView
+from .views.attendance_delivery import VideoAttendanceDeliveryView, VideoWatchRequestView
 from .views.playback_views import (
     PlaybackStartView,
     PlaybackRefreshView,
@@ -59,6 +61,10 @@ router.register(r"video-playback-events", VideoPlaybackEventViewSet, basename="v
 # ========================================================
 
 urlpatterns = [
+    path("videos/<int:video_id>/captions/", LessonCaptionView.as_view()),
+    path("videos/<int:video_id>/captions/viewer/", StudentCaptionView.as_view()),
+    path("videos/<int:video_id>/attendance-delivery/", VideoAttendanceDeliveryView.as_view()),
+    path("videos/<int:video_id>/watch-requests/", VideoWatchRequestView.as_view()),
     path("", include(router.urls)),
 ]
 

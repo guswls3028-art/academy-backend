@@ -43,6 +43,7 @@ def _resolve_access_mode_loaded(
     perm,
     attendance_status: Optional[str],
     progress,
+    video=None,
 ) -> AccessMode:
     if perm and (
         perm.access_mode == AccessMode.BLOCKED
@@ -53,8 +54,16 @@ def _resolve_access_mode_loaded(
     if perm and getattr(perm, "is_override", False):
         if perm.access_mode != AccessMode.PROCTORED_CLASS:
             return AccessMode(perm.access_mode)
-    elif attendance_status != "ONLINE":
-        return AccessMode.FREE_REVIEW
+    else:
+        # A policy can only narrow general course access. The membership,
+        # PUBLIC, direct and inactive gates remain in the access context.
+        allowed = getattr(video, "attendance_allowed_statuses", None)
+        if allowed is not None and video.visibility == Video.Visibility.ENROLLED:
+            status = attendance_status if attendance_status is not None else "UNSET"
+            if not isinstance(allowed, list) or status not in allowed or status == "SECESSION":
+                return AccessMode.BLOCKED
+        if attendance_status != "ONLINE":
+            return AccessMode.FREE_REVIEW
 
     # 완료 기준 이상 시청 = 의무 완수. FREE_REVIEW로 자동 전환.
     # 동기화는 progress_views.VideoProgressViewSet.perform_update에서 proctored_completed_at에 시각을
@@ -107,6 +116,7 @@ def resolve_access_mode(
         progress = video_repo.video_progress_get(video, enrollment)
 
     return _resolve_access_mode_loaded(
+        video=video,
         perm=perm,
         attendance_status=attendance_status,
         progress=progress,
@@ -128,14 +138,24 @@ def resolve_access_modes_prefetched(
     This preserves resolve_access_mode's decision order while avoiding
     per-enrollment permission/progress/attendance queries in list views.
     """
-    return {
-        enrollment.id: _resolve_access_mode_loaded(
-            perm=access_by_enrollment_id.get(enrollment.id),
-            attendance_status=attendance_status_by_enrollment_id.get(enrollment.id),
-            progress=progresses_by_enrollment_id.get(enrollment.id),
-        )
-        for enrollment in enrollments
-    }
+    member_ids = None
+    if getattr(video, "attendance_allowed_statuses", None) is not None and video.visibility == Video.Visibility.ENROLLED:
+        enrollments = list(enrollments)
+        member_ids = set(video_repo.video_session_memberships(
+            tenant_id=video.tenant_id, enrollment_ids=[row.pk for row in enrollments],
+        ).filter(session_id=video.session_id, enrollment__status="ACTIVE").values_list("enrollment_id", flat=True))
+    modes = {}
+    for enrollment in enrollments:
+        if member_ids is not None and enrollment.id not in member_ids:
+            modes[enrollment.id] = AccessMode.BLOCKED
+        else:
+            modes[enrollment.id] = _resolve_access_mode_loaded(
+                video=video,
+                perm=access_by_enrollment_id.get(enrollment.id),
+                attendance_status=attendance_status_by_enrollment_id.get(enrollment.id),
+                progress=progresses_by_enrollment_id.get(enrollment.id),
+            )
+    return modes
 
 
 def resolve_access_modes_for_videos_prefetched(
@@ -156,6 +176,7 @@ def resolve_access_modes_for_videos_prefetched(
     """
     return {
         video.id: _resolve_access_mode_loaded(
+            video=video,
             perm=access_by_video_id.get(video.id),
             attendance_status=attendance_status,
             progress=progresses_by_video_id.get(video.id),

@@ -5,7 +5,6 @@ import base64
 import io
 import json
 import logging
-import re
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -26,6 +25,7 @@ from apps.core.permissions import TenantResolvedAndStaff
 from apps.core.services.learning_features import learning_features_enabled
 from apps.infrastructure.storage.r2 import delete_object_r2_storage, upload_fileobj_to_r2_storage
 from apps.support.tools.ai_dependencies import dispatch_tools_ai_job
+from apps.shared.contracts.teacher_draft import contains_contact, validated_criteria
 
 logger = logging.getLogger(__name__)
 JOB = "teacher_draft"
@@ -37,27 +37,39 @@ def plain(value, limit, *, optional=False):
     if (not isinstance(value, str) or len(value) > limit or (not optional and not value.strip())
             or "\x00" in value):
         raise ValidationError({"detail": f"입력 내용을 확인해 주세요. 최대 {limit}자입니다."})
-    if re.search(r"\b01[016789][ -]?\d{3,4}[ -]?\d{4}\b|[\w.+-]+@[\w.-]+\.\w+|\b\d{6}-[1-8]\d{6}\b", value):
+    if contains_contact(value):
         raise ValidationError({"detail": "연락처 등 개인정보를 지운 뒤 다시 요청해 주세요."})
     return value.strip()
 
 
 def context_for(task, data):
-    if task == "feedback":
-        return {"assessment": plain(data.get("assessment"), 8000),
-                "note": plain(data.get("note", ""), 1500, optional=True)}
-    if task == "reply":
-        return {"question": plain(data.get("question"), 4000),
-                "note": plain(data.get("note", ""), 1500, optional=True)}
+    if task in ("feedback", "reply"):
+        key, limit = ("assessment", 8000) if task == "feedback" else ("question", 4000)
+        context = {key: plain(data.get(key), limit), "note": plain(data.get("note", ""), 1500, optional=True)}
+        reference = plain(data.get("reference", ""), 1800, optional=True)
+        if reference:
+            if str(data.get("reference_confirmed")).lower() != "true":
+                raise ValidationError({"detail": "전송할 해설 근거를 먼저 검토해 주세요."})
+            context["reviewed_explanation"] = reference
+        return context
     if task == "clinic":
         return {"instruction": plain(data.get("instruction"), 500),
                 "today": datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()}
     maximum = serializers.DecimalField(max_digits=7, decimal_places=2, min_value=0).run_validation(data.get("max_score"))
     if not maximum:
         raise ValidationError({"detail": "문항 배점을 먼저 설정해 주세요."})
-    return {"rubric": plain(data.get("rubric"), 1800), "max_score": float(maximum),
-            "question": plain(data.get("question", ""), 2000, optional=True),
-            "answer_key": plain(data.get("answer_key", ""), 1000, optional=True)}
+    context = {"rubric": plain(data.get("rubric"), 1800), "max_score": float(maximum),
+               "question": plain(data.get("question", ""), 2000, optional=True),
+               "answer_key": plain(data.get("answer_key", ""), 1000, optional=True)}
+    if "criteria" in data:
+        try:
+            rows = validated_criteria(json.loads(plain(data["criteria"], 8000)), context["max_score"])
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            raise ValidationError({"detail": "서로 다른 기준 2~8개와 문항 배점에 맞는 부분점수를 입력해 주세요."}) from None
+        for row in rows:
+            row["criterion"] = plain(row["criterion"], 180)
+        context["criteria"] = rows
+    return context
 
 
 def photo_input(upload):
@@ -107,6 +119,8 @@ class TeacherDraftCreate(TeacherDraftBase):
             raise ValidationError({"detail": "답안 사진은 서술형 채점에서만 받습니다."})
         body = {"context": context}
         if task == "grading":
+            if set(request.FILES) != {"image"} or len(request.FILES.getlist("image")) != 1:
+                raise ValidationError({"detail": "검토할 답안 사진을 한 장씩 요청해 주세요."})
             body["photo"] = photo_input(request.FILES.get("image"))
         tenant, owner = str(request.tenant.pk), str(request.user.pk)
         lock = f"teacher-draft:{tenant}:{owner}:{task}"
@@ -146,6 +160,11 @@ class TeacherDraftStatus(TeacherDraftBase):
                 fields = {"task", "text", "review_status", "transcript", "score", "confidence",
                           "date", "start_time", "duration_minutes", "location", "capacity"}
                 result = {k: v for k, v in stored.items() if k in fields}
+                if stored["task"] == "grading" and isinstance(stored.get("breakdown"), list):
+                    result["breakdown"] = [
+                        {k: v for k, v in row.items() if k in ("criterion", "maximum", "earned", "deduction", "reason")}
+                        for row in stored["breakdown"] if isinstance(row, dict)
+                    ]
             else:
                 state = "FAILED"
         return Response({"job_id": job.job_id, "status": "FAILED" if state in FAILED else state, "result": result})

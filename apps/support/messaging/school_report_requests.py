@@ -98,6 +98,8 @@ def school_report_alimtalk_available(request, tenant):
 
 
 def parse_term(values):
+    if values.get("require_evidence", False) is not False:
+        raise ValueError("성적표 원본 필수 요청은 앱 알림을 이용해 주세요.")
     year = values.get("academic_year")
     semester = values.get("semester")
     exam_round = values.get("exam_round")

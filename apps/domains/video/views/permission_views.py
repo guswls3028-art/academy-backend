@@ -11,8 +11,9 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.api.common.query_params import parse_query_int
+from apps.support.video.attendance_delivery import valid_override_targets
 
-from ..models import AccessMode, InactiveVideoEntitlement
+from ..models import AccessMode, InactiveVideoEntitlement, Video
 from ..serializers import (
     InactiveVideoEntitlementGrantSerializer,
     InactiveVideoEntitlementErrorSerializer,
@@ -39,29 +40,62 @@ class VideoPermissionViewSet(ModelViewSet):
         if not tenant:
             return video_repo.video_access_all().none()
         return video_repo.video_access_all().filter(
+            models.Q(video__session__lecture__tenant=tenant) | models.Q(video__session__isnull=True),
             video__tenant=tenant,
+            enrollment__tenant=tenant, enrollment__student__tenant=tenant, enrollment__lecture__tenant=tenant,
+        ).filter(
+            models.Q(enrollment__lecture_id=models.F("video__session__lecture_id"))
+            | models.Q(video__visibility=Video.Visibility.PUBLIC, enrollment__lecture__is_system=True)
         )
+
+    def _save_override(self, serializer):
+        instance = serializer.instance
+        target = serializer.validated_data.get("video") or instance.video
+        enrollment = serializer.validated_data.get("enrollment") or instance.enrollment
+        if instance and (target.pk != instance.video_id or enrollment.pk != instance.enrollment_id):
+            raise ValidationError("기존 시청 권한을 다른 영상이나 수강으로 옮길 수 없습니다.")
+        video = Video.objects.select_for_update().filter(tenant=self.request.tenant, pk=target.pk).first()
+        if not video or not valid_override_targets(self.request.tenant, video, [enrollment.pk]):
+            raise ValidationError("같은 학원의 영상과 수강을 확인해 주세요.")
+        serializer.save()
+        video_repo.video_update(video.pk, policy_version=models.F("policy_version") + 1)
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        self._save_override(serializer)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        self._save_override(serializer)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        video = Video.objects.select_for_update().get(pk=instance.video_id, tenant=self.request.tenant)
+        instance.delete()
+        video_repo.video_update(video.pk, policy_version=models.F("policy_version") + 1)
 
     @transaction.atomic
     @action(detail=False, methods=["post"])
     def bulk_set(self, request):
-        video_id = request.data.get("video_id")
-
-        # Tenant validation: ensure the video belongs to request.tenant
-        from apps.domains.video.models import Video
-        if not Video.objects.filter(
-            id=video_id,
-            tenant=request.tenant,
-        ).exists():
+        if not isinstance(request.data, dict) or type(request.data.get("video_id")) not in (int, str):
+            raise ValidationError("영상을 확인해 주세요.")
+        video_id = parse_query_int(request.data, "video_id", min_value=1, max_value=2**63 - 1)
+        video = Video.objects.select_for_update().filter(id=video_id, tenant=request.tenant).first()
+        if not video:
             return Response({"error": "Video not found"}, status=404)
 
-        enrollments = request.data.get("enrollments", [])
-
-        if len(enrollments) > 200:
-            return Response(
-                {"detail": "최대 200건까지 일괄 처리할 수 있습니다."},
-                status=400,
-            )
+        inputs = request.data.get("enrollments")
+        if not isinstance(inputs, list) or not 1 <= len(inputs) <= 200:
+            raise ValidationError("수강생을 1~200명 선택해 주세요.")
+        enrollments = []
+        for value in inputs:
+            if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+                value = int(value)
+            if type(value) is not int or not 0 < value <= 2**63 - 1:
+                raise ValidationError("수강생을 확인해 주세요.")
+            enrollments.append(value)
+        if not valid_override_targets(request.tenant, video, enrollments):
+            raise ValidationError("같은 학원의 해당 강의 수강생을 중복 없이 선택해 주세요.")
 
         rule = request.data.get("rule")
         access_mode_str = request.data.get("access_mode")
@@ -77,13 +111,17 @@ class VideoPermissionViewSet(ModelViewSet):
                 "once": AccessMode.PROCTORED_CLASS,
                 "blocked": AccessMode.BLOCKED,
             }
-            access_mode = rule_to_mode.get(rule, AccessMode.FREE_REVIEW)
+            if not isinstance(rule, str) or rule not in rule_to_mode:
+                raise ValidationError("유효하지 않은 접근 모드입니다.")
+            access_mode = rule_to_mode[rule]
             rule = mode_to_rule[access_mode]
         elif access_mode_str:
             try:
                 access_mode = AccessMode(access_mode_str)
             except ValueError:
                 return Response({"detail": "유효하지 않은 접근 모드입니다."}, status=400)
+            if rule and rule != mode_to_rule[access_mode]:
+                raise ValidationError("접근 모드와 시청 권한이 일치하지 않습니다.")
             rule = mode_to_rule[access_mode]
         else:
             access_mode = AccessMode.PROCTORED_CLASS

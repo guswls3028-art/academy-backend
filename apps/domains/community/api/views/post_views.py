@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 import uuid
 
 from django.db import transaction
@@ -59,7 +60,7 @@ from ._common import (
     sanitize_filename,
 )
 
-from ._reply_images import create_reply_with_images, plan_reply_images, reply_image_prefix
+from ._reply_images import create_qna_reply, plan_reply_images, reply_image_prefix
 from .qna_assignments import (
     QNA_PARAMS, CommunityPostCreateSerializer, CommunityPostReadSerializer, StaffCommunityPageSerializer,
 )
@@ -216,6 +217,12 @@ class PostViewSet(viewsets.ModelViewSet):
         if self._is_staff_request(request):
             return True
         student_ids = self._limited_reader_student_ids(request)
+        if post.post_type in ("notice", "materials"):
+            from apps.domains.community.services.resource_library import visible_resources
+
+            return bool(student_ids) and visible_resources(
+                request.tenant, self._visible_node_ids_for_request(request),
+            ).filter(pk=post.pk).exists()
         is_own = getattr(post, "created_by_id", None) in student_ids
         if is_own:
             return True
@@ -303,6 +310,11 @@ class PostViewSet(viewsets.ModelViewSet):
             # 학생/학부모 요청 시 node_id 없으면 본인/자녀 작성 글만 반환 (학생 앱 "내 질문" 목록)
             if is_limited_reader:
                 qs = qs.filter(self._own_student_post_filter(self.request))
+
+        if not is_staff:
+            from apps.domains.community.services.resource_library import restrict_resources
+
+            qs = restrict_resources(qs, self.request, request_student)
 
         # The student detail overlay must never turn an invalid author filter
         # into an unfiltered tenant-wide history. Intersect with the caller's
@@ -394,7 +406,11 @@ class PostViewSet(viewsets.ModelViewSet):
             request_student is not None
             or getattr(request.user, "parent_profile", None) is not None
         )
-        if is_limited_reader:
+        if post_type in ("notice", "materials") and not self._is_staff_request(request):
+            from apps.domains.community.services.resource_library import restrict_resources
+
+            qs = restrict_resources(qs, request, request_student)
+        elif is_limited_reader:
             visible_node_ids = self._visible_node_ids_for_request(request)
             qs = qs.filter(
                 Q(mappings__isnull=True) | Q(mappings__node_id__in=visible_node_ids)
@@ -691,6 +707,7 @@ class PostViewSet(viewsets.ModelViewSet):
             response["qna_lecture_id"] = lecture_id
         return Response(response, status=status.HTTP_201_CREATED)
 
+    @transaction.atomic
     def perform_update(self, serializer):
         """PATCH /posts/:id/ — sanitize content and retain student-field limits."""
         request = self.request
@@ -712,6 +729,17 @@ class PostViewSet(viewsets.ModelViewSet):
             serializer.validated_data["content"] = sanitize_html(
                 serializer.validated_data["content"]
             )
+        if serializer.instance.post_type in ("notice", "materials"):
+            # A concurrent edit to the body must not revert a newer folder selection.
+            current = get_object_or_404(
+                PostEntity.objects.select_for_update(), tenant=request.tenant, pk=serializer.instance.pk,
+            )
+            next_type = serializer.validated_data.get("post_type", current.post_type)
+            if next_type not in ("notice", "materials") and (
+                current.resource_folder_id or current.attachments.filter(watermark_level__isnull=False).exists()
+            ):
+                raise ValidationError({"post_type": "폴더와 보호 설정을 먼저 확인해 주세요."})
+            serializer.instance = current
         serializer.save()
 
     @action(detail=True, methods=["patch"], url_path="nodes")
@@ -740,6 +768,7 @@ class PostViewSet(viewsets.ModelViewSet):
             fields={
                 "content": serializers.CharField(required=False, allow_blank=True),
                 "idempotency_key": serializers.RegexField(regex=r"^[A-Za-z0-9_-]{16,80}$"),
+                "expected_reply_version": serializers.RegexField(regex=r"^[0-9]{1,19}:[0-9]{1,19}$", required=False),
                 "files": serializers.ListField(child=serializers.FileField(), min_length=1, max_length=10),
             },
         ),
@@ -750,7 +779,19 @@ class PostViewSet(viewsets.ModelViewSet):
         return self.replies(request, pk, with_images=True)
 
     @extend_schema(methods=["GET"], responses=PostReplySerializer(many=True))
-    @extend_schema(methods=["POST"], request=PostReplySerializer, responses={201: PostReplySerializer})
+    @extend_schema(
+        methods=["POST"],
+        request=inline_serializer(
+            name="CommunityReplyWrite",
+            fields={
+                "content": serializers.CharField(),
+                "parent_reply": serializers.IntegerField(required=False, allow_null=True),
+                "idempotency_key": serializers.RegexField(regex=r"^[A-Za-z0-9_-]{16,80}$", required=False),
+                "expected_reply_version": serializers.RegexField(regex=r"^[0-9]{1,19}:[0-9]{1,19}$", required=False),
+            },
+        ),
+        responses={200: PostReplySerializer, 201: PostReplySerializer},
+    )
     @action(detail=True, methods=["get", "post"], url_path="replies")
     def replies(self, request, pk=None, *, with_images=False):
         """GET/POST /posts/:id/replies/ — 답변 목록 조회, 답변 등록(선생/관리자)."""
@@ -818,14 +859,29 @@ class PostViewSet(viewsets.ModelViewSet):
                 )
             if request.data.get("parent_reply"):
                 raise ValidationError({"detail": "QnA 질문에 직접 답변해 주세요."})
-            try:
-                request_key = normalize_idempotency_key(request.data.get("idempotency_key"))
-            except ValueError:
-                request_key = None
-            if not request_key:
-                raise ValidationError({"detail": "답변 등록 요청 키가 올바르지 않습니다."})
-            prefix = reply_image_prefix(post, request.user.pk, request_key)
-            uploads = plan_reply_images(files=request.FILES.getlist("files"), prefix=prefix)
+
+        request_key = expected_version = None
+        uploads = []
+        if post_type == "qna":
+            if "expected_reply_version" in request.data:
+                expected_version = request.data["expected_reply_version"]
+                if not isinstance(expected_version, str) or not re.fullmatch(r"[0-9]{1,19}:[0-9]{1,19}", expected_version):
+                    raise ValidationError({"detail": "답변 목록을 다시 확인해 주세요."})
+            if with_images or expected_version is not None or "idempotency_key" in request.data:
+                raw_key = request.data.get("idempotency_key")
+                try:
+                    request_key = normalize_idempotency_key(raw_key) if isinstance(raw_key, str) else None
+                except ValueError:
+                    request_key = None
+                if not request_key:
+                    raise ValidationError({"detail": "답변 등록 요청 키가 올바르지 않습니다."})
+            if with_images:
+                prefix = reply_image_prefix(post, request.user.pk, request_key)
+                uploads = plan_reply_images(files=request.FILES.getlist("files"), prefix=prefix)
+            elif request.FILES:
+                raise ValidationError({"detail": "사진은 사진 답변으로 등록해 주세요."})
+        elif "expected_reply_version" in request.data:
+            raise ValidationError({"detail": "질문에서만 답변 상태를 확인할 수 있습니다."})
 
         serializer = PostReplySerializer(
             data={"content": request.data.get("content", "")} if with_images else request.data,
@@ -863,17 +919,18 @@ class PostViewSet(viewsets.ModelViewSet):
         # frontend는 plain text textarea를 보내고 HTML 렌더이므로 빈 문자열도 sanitize 통과 — defense in depth.
         serializer.validated_data["content"] = sanitize_html(serializer.validated_data.get("content") or "")
 
-        def save_reply():
+        def save_reply(*, qna_request_key=None):
             return serializer.save(
                 post=post, tenant=tenant, created_by=created_by,
                 author_display_name=author_display_name, author_role=author_role,
-                parent_reply=parent_reply,
+                parent_reply=parent_reply, qna_request_key=qna_request_key,
             )
 
-        if with_images:
-            reply, created = create_reply_with_images(
-                post=post, content=serializer.validated_data["content"],
-                prefix=prefix, uploads=uploads, save_reply=save_reply,
+        if post_type == "qna":
+            reply, created = create_qna_reply(
+                post=post, actor=request.user, request_key=request_key, expected_version=expected_version,
+                content=serializer.validated_data["content"], parent_reply=parent_reply,
+                uploads=uploads, save_reply=save_reply,
             )
             if not created:
                 return Response(PostReplySerializer(reply).data)
@@ -1141,7 +1198,7 @@ class PostViewSet(viewsets.ModelViewSet):
             if post.post_type == "qna" and response_status == status.HTTP_201_CREATED:
                 _dispatch_qna_matchup(post, created, tenant)
 
-            serializer = PostAttachmentSerializer(created, many=True)
+            serializer = PostAttachmentSerializer(created, many=True, context={"attachment_post_type": post.post_type})
             return Response(serializer.data, status=response_status)
         except Exception:
             # Reacquire the same post lock before cleanup. A waiting retry either
@@ -1174,8 +1231,15 @@ class PostViewSet(viewsets.ModelViewSet):
             att = PostAttachment.objects.get(id=int(att_id), post=post, tenant=tenant)
         except (PostAttachment.DoesNotExist, ValueError, TypeError):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        from apps.domains.community.services.attachment_urls import build_attachment_download_url
+        from apps.domains.community.services.attachment_urls import build_attachment_download_url, resource_file_in_scope
 
+        if post.post_type in ("notice", "materials") and not resource_file_in_scope(att):
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        if att.watermark_level:
+            return Response({
+                "code": "protected_attachment",
+                "detail": "보호된 자료입니다. 앱을 새로고침한 뒤 자료함에서 열어 주세요.",
+            }, status=status.HTTP_409_CONFLICT)
         url = build_attachment_download_url(att, expires_in=3600, force_download=True)
         return Response({"url": url, "original_name": att.original_name})
 
@@ -1372,6 +1436,10 @@ class PostViewSet(viewsets.ModelViewSet):
                     return Response({"prev": None, "next": None})
                 siblings = siblings.filter(created_by=rs)
             siblings = siblings.filter(_Q(created_by__isnull=True) | _Q(created_by__deleted_at__isnull=True))
+            if post.post_type in ("notice", "materials"):
+                from apps.domains.community.services.resource_library import visible_resources
+
+                siblings = visible_resources(tenant, visible_node_ids).filter(post_type=post.post_type)
         # prev = 더 이전(작은 created_at), next = 더 이후(큰 created_at)
         prev_post = (
             siblings.filter(created_at__lt=post.created_at)

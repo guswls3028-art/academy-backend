@@ -33,6 +33,38 @@ class HomeworkRuntimeTests(unittest.TestCase):
     def runtime(self, apply=False):
         return module.Runtime(self.config, self.image, self.release, 17, apply)
 
+    def test_captions_reuse_only_this_releases_verified_runtime(self):
+        runtime = self.runtime()
+        exact = {"image": self.image, "release_id": self.release, "workers_parameter_version": 17,
+                 "queue": runtime.arn("batch", "job-queue/" + runtime.preview["queueName"]),
+                 "definition": runtime.arn("batch", "job-definition/" + runtime.name + ":1")}
+        evidence = {**exact, "mode": "apply", "status": "SUCCEEDED",
+                    "cleanup": {"remaining_objects": 0, "tenant_rows_created": 0, "user_rows_created": 0},
+                    "proof": {"playback_export_codec_verified": True}}
+        self.assertEqual(runtime.verified_resources(evidence), exact)
+        for key in evidence:
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "verified_development_codec_required"):
+                runtime.verified_resources({**evidence, key: {}})
+
+    def test_caption_review_evidence_is_mandatory_after_migration(self):
+        runtime = self.runtime()
+        job_id = "12345678-1234-1234-1234-123456789abc"
+        resources = {"queue": "test", "definition": "test:1"}
+        for verified in (False, True):
+            with patch.object(runtime, "aws", side_effect=[
+                {"Reservations": [{"Instances": [{"InstanceId": "test"}]}]},
+                {"jobs": [{"status": "SUCCEEDED"}]},
+            ]), patch.object(runtime, "remote_json", side_effect=[
+                {"job_id": job_id}, {"remaining_objects": 0, "tenant_rows_created": 0, "user_rows_created": 0},
+            ]) as commands, patch.object(runtime, "verify_job", return_value={"proof": {"caption_review_verified": verified}}):
+                if verified:
+                    self.assertTrue(runtime.canary(resources, "academy", captions=True)["proof"]["caption_review_verified"])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "caption_review_canary_incomplete"):
+                        runtime.canary(resources, "academy", captions=True)
+                self.assertIn("--captions", commands.call_args_list[0].args[0])
+                self.assertEqual(commands.call_args_list[-1].args, (runtime.cleanup_command(job_id),))
+
     def test_pin_changes_for_either_release_or_parameter_version(self):
         first = module.definition_name(self.release, 17)
         self.assertNotEqual(first, module.definition_name(self.release, 18))
@@ -223,6 +255,9 @@ class HomeworkCanaryBoundaryTests(unittest.TestCase):
         from botocore.exceptions import ClientError
         expected = self.canary.failure_record(RuntimeError("production_database_denial_unproven"))
         self.assertEqual(expected["failure_code"], "production_database_denial_unproven")
+        for code in ("caption_fixture_mismatch", "caption_decoder_failed", "caption_claim_failed",
+                     "caption_publication_boundary_failed", "caption_fixture_cleanup_failed"):
+            self.assertEqual(self.canary.failure_record(RuntimeError(code))["failure_code"], code)
         for error in (RuntimeError("secret-connection-url"),
                       ValueError("production_database_denial_unproven"),
                       ClientError({"Error": {"Code": "Denied", "Message": "secret-connection-url"}}, "Read")):

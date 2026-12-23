@@ -6,6 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 
 from apps.domains.student_app.permissions import IsStudentOrParent, get_request_student
 from apps.support.student_app.dashboard_dependencies import (
+    booking_prompt_for_dashboard,
     notice_posts_for_dashboard,
     today_clinic_participants_for_dashboard,
     today_lecture_sessions_for_dashboard,
@@ -84,6 +85,9 @@ class StudentDashboardView(APIView):
                 )
                 data["badges"]["clinic_upcoming"] = clinic_count > 0
                 data["badges"]["clinic_upcoming_count"] = clinic_count
+                prompt = booking_prompt_for_dashboard(request, tenant, student)
+                if prompt:
+                    data["badges"]["clinic_booking_prompt"] = prompt
                 sessions = today_lecture_sessions_for_dashboard(
                     tenant=tenant,
                     student=student,

@@ -917,3 +917,22 @@ def unresolve_legacy_booking_links_for_session_delete(*, tenant, session) -> Non
 
     for link in ClinicLink.objects.filter(link_filter):
         ClinicResolutionService.unresolve(clinic_link_id=link.id)
+
+
+def scheduled_clinic_notice_ids(*, tenant, session_ids):
+    """Keep historical app prompts and queued reminders intact during batch scheduling."""
+    from apps.domains.messaging.models import ScheduledNotification
+    from apps.domains.progress.models import ClinicLink
+
+    origins = {f"clinic_session:{pk}:reminder": pk for pk in session_ids}
+    protected = {
+        origins[origin] for origin in ScheduledNotification.objects.filter(
+            tenant=tenant, trigger="clinic_reminder", origin_id__in=origins,
+        ).values_list("origin_id", flat=True)
+    }
+    protected.update(
+        ClinicLink.objects.filter(
+            tenant=tenant, booking_prompt__session_id__in=session_ids,
+        ).values_list("booking_prompt__session_id", flat=True)
+    )
+    return protected

@@ -414,6 +414,27 @@ def rule_user_incidents(window_minutes: int | None = None):
     }
 
 
+def rule_caption_failures():
+    from django.apps import apps
+    from django.db.models import Q
+
+    now = timezone.now()
+    window = now - timedelta(minutes=30)
+    failures = apps.get_model("video", "CaptionJob").objects.filter(
+        Q(state="failed", updated_at__gte=window)
+        | Q(state__in=["queued", "running"], updated_at__lt=now - timedelta(hours=4, minutes=30),
+            updated_at__gte=window - timedelta(hours=4, minutes=30))
+    )
+    total = failures.count()
+    if total < 3:
+        return None
+    return {
+        "title": f"영상 자막 초안 생성 실패 {total}건 (최근 30분)",
+        "total": total,
+        "rows": list(failures.order_by("-updated_at").values("id", "track__video__tenant_id")[:20]),
+    }
+
+
 def rule_teacher_draft_failures():
     from django.apps import apps
 
@@ -766,6 +787,7 @@ RULES: list[Rule] = [
     Rule("unanswered_inbox", "24h+ 미답변 문의", rule_unanswered_inbox, "warning"),
     Rule("stale_workers", "워커 heartbeat 정지", rule_stale_workers, "danger"),
     Rule("wrong_note_batch_failures", "차시 오답노트 출력 반복 실패", rule_wrong_note_batch_failures, "danger"),
+    Rule("caption_failures", "영상 자막 반복 실패", rule_caption_failures, "danger"),
     Rule("teacher_draft_failures", "교사용 AI 초안 반복 실패", rule_teacher_draft_failures, "danger"),
     Rule("circuit_open", "외부 API circuit open", rule_circuit_breaker_open, "danger"),
 ]

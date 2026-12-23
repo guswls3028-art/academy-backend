@@ -255,7 +255,19 @@ class Runtime:
         return {"queue": queues[0]["jobQueueArn"], "definition": definition["jobDefinitionArn"], "image": self.image,
                 "release_id": self.release, "workers_parameter_version": self.version}
 
-    def canary(self, runtime: dict, production_database: str) -> dict:
+    def verified_resources(self, evidence: dict) -> dict:
+        # Only use the immutable definition this run already validated before activation.
+        expected = {"image": self.image, "release_id": self.release, "workers_parameter_version": self.version,
+                    "queue": self.arn("batch", "job-queue/" + self.preview["queueName"]),
+                    "definition": self.arn("batch", "job-definition/" + self.name + ":1")}
+        if (any(evidence.get(k) != v for k, v in expected.items())
+                or evidence.get("status") != "SUCCEEDED" or evidence.get("mode") != "apply"
+                or evidence.get("cleanup") != {"remaining_objects": 0, "tenant_rows_created": 0, "user_rows_created": 0}
+                or evidence.get("proof", {}).get("playback_export_codec_verified") is not True):
+            raise RuntimeError("verified_development_codec_required")
+        return expected
+
+    def canary(self, runtime: dict, production_database: str, *, captions=False) -> dict:
         if not re.fullmatch(r"[a-z][a-z0-9_]{2,62}", production_database) or production_database == "academy_api_development":
             raise ValueError("production_database_identity_required")
         instances = self.aws("ec2", "describe-instances", {"Filters": [
@@ -269,7 +281,8 @@ class Runtime:
             raise RuntimeError("one_active_development_instance_required")
         # API instance role, not the orchestration role, proves the product's SubmitJob permission.
         payload = {"jobName": "qa-homework-preview-" + uuid.uuid4().hex, "jobQueue": runtime["queue"], "jobDefinition": runtime["definition"],
-            "containerOverrides": {"command": ["python", "-m", "apps.worker.video_worker.homework_preview_canary", self.release, production_database]},
+            "containerOverrides": {"command": ["python", "-m", "apps.worker.video_worker.homework_preview_canary", self.release, production_database]
+                                   + (["--captions"] if captions else [])},
             # Match the product's SubmitJob-only grant. Supplying job tags also
             # requires TagResource, which the API role intentionally cannot use.
             "timeout": {"attemptDurationSeconds": 300}}
@@ -290,7 +303,10 @@ class Runtime:
             raise RuntimeError("invalid_batch_identity")
         self.evidence["job_id"] = job_id
         try:
-            return self.verify_job(runtime, job_id)
+            result = self.verify_job(runtime, job_id)
+            if captions and result["proof"].get("caption_review_verified") is not True:
+                raise RuntimeError("caption_review_canary_incomplete")
+            return result
         finally:
             job = self.aws("batch", "describe-jobs", {"jobs": [job_id]})["jobs"][0]
             if job["status"] not in {"SUCCEEDED", "FAILED"}:
@@ -320,6 +336,9 @@ for name in base + playback + segments:
     storage.delete_object(Bucket=settings.R2_AI_BUCKET, Key=prefix + name)
 remaining = storage.list_objects_v2(Bucket=settings.R2_AI_BUCKET, Prefix=prefix).get('KeyCount', 0)
 assert remaining == 0
+from apps.core.models import Tenant, User
+code = 'qa-cc-' + 'JOB_ID'.replace('-', '')[:14]
+assert not Tenant.objects.filter(code=code).exists() and not User.objects.filter(username=code).exists()
 print(json.dumps({'remaining_objects': 0, 'tenant_rows_created': 0, 'user_rows_created': 0}))
 '''.replace("JOB_ID", job_id)
         return "set -eu\ntimeout 90 docker exec -i academy-api python - <<'HOMEWORK_CANARY'\n" + code + "\nHOMEWORK_CANARY"
@@ -403,6 +422,7 @@ def main() -> int:
     parser.add_argument("--workers-version", required=True, type=int)
     parser.add_argument("--production-database", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--verified-codec", type=Path)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     runtime = Runtime(json.load(sys.stdin), args.image, args.release, args.workers_version, args.apply)
@@ -411,7 +431,11 @@ def main() -> int:
               "image": args.image, "release_id": args.release, "workers_parameter_version": args.workers_version}
     try:
         if args.apply:
-            result = {"mode": "apply", **runtime.canary(runtime.converge(network), args.production_database), **runtime.evidence}
+            resources = runtime.verified_resources(json.loads(args.verified_codec.read_text(encoding="utf-8"))) if (
+                args.verified_codec
+            ) else runtime.converge(network)
+            proof = runtime.canary(resources, args.production_database, captions=bool(args.verified_codec))
+            result = {"mode": "apply", **proof, **runtime.evidence}
     except Exception as error:
         result.update(success=False, failure_type=type(error).__name__, **runtime.evidence)
         raise

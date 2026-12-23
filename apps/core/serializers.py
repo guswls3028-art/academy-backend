@@ -116,8 +116,12 @@ class ProgramPublicSerializer(serializers.ModelSerializer):
         return tenant.id == owner_tenant_id
 
     def to_representation(self, instance):
+        from apps.core.services.student_home import HOME_KEY, valid_home
+
         data = super().to_representation(instance)
-        cfg = dict(instance.ui_config or {})
+        cfg = dict(instance.ui_config) if isinstance(instance.ui_config, dict) else {}
+        if HOME_KEY in cfg and not valid_home(cfg[HOME_KEY]):
+            cfg.pop(HOME_KEY)
         resolved = r2_storage.resolve_admin_logo_url(
             logo_key=cfg.get("logo_key"),
             logo_url=cfg.get("logo_url"),
@@ -194,6 +198,15 @@ class ProgramUpdateSerializer(serializers.ModelSerializer):
         locked = Program.objects.select_for_update().get(
             pk=instance.pk, tenant_id=instance.tenant_id,
         )
+        if "ui_config" in validated_data:
+            from apps.core.services.student_home import HOME_KEY
+
+            current = locked.ui_config if isinstance(locked.ui_config, dict) else {}
+            config = validated_data["ui_config"]
+            if HOME_KEY in config and (HOME_KEY not in current or config[HOME_KEY] != current[HOME_KEY]):
+                raise serializers.ValidationError({"ui_config": "학생 홈은 테마의 학생 홈 설정에서 변경해 주세요."})
+            if HOME_KEY in current:
+                config[HOME_KEY] = current[HOME_KEY]
         return super().update(locked, validated_data)
 
 

@@ -19,6 +19,8 @@ FAILURE_CODES = frozenset({
     "invalid_batch_identity", "synthetic_source_roundtrip_mismatch",
     "compatible_frame_decode_failed", "compatible_upload_size_mismatch",
     "synthetic_objects_remain", "playback_export_codec_mismatch",
+    "caption_fixture_mismatch", "caption_decoder_failed", "caption_claim_failed",
+    "caption_publication_boundary_failed", "caption_fixture_cleanup_failed",
 })
 
 
@@ -46,15 +48,20 @@ def failure_record(error: Exception) -> dict:
             "failure_code": code if isinstance(code, str) and code in FAILURE_CODES else "unexpected_error"}
 
 
-def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path) -> None:
+def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path, captions=False) -> Path:
     from academy.adapters.video.playback_export import _remux_stored_rendition
 
     source = directory / "hls"
     variant = source / "v0"
     variant.mkdir(parents=True)
+    audio = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3"]
+    if captions:
+        from academy.adapters.video.lesson_speech import ROOT
+
+        audio = ["-i", str(ROOT / "example-ko.wav"), "-shortest", "-t", "6"]
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=15",
-        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3",
+        *audio,
         "-c:v", "libx264", "-threads", "2", "-g", "15", "-c:a", "aac",
         "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
         "-hls_segment_filename", str(variant / "index%d.ts"), str(variant / "index.m3u8"),
@@ -77,6 +84,10 @@ def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path
         ], check=True, capture_output=True, timeout=15)
         if {stream["codec_name"] for stream in json.loads(measured.stdout)["streams"]} != {"h264", "aac"}:
             raise RuntimeError("playback_export_codec_mismatch")
+        if captions:
+            from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
+
+            verify_caption_processing(storage, bucket, keys)
         keys.append(prefix + "playback.mp4")
         storage.put_object(Bucket=bucket, Key=keys[-1], Body=output.read_bytes(), ContentType="video/mp4",
                            CacheControl="private, no-store")
@@ -86,9 +97,10 @@ def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path
     finally:
         for key in keys:
             storage.delete_object(Bucket=bucket, Key=key)
+    return output
 
 
-def run(*, release_id: str, production_database: str) -> dict:
+def run(*, release_id: str, production_database: str, captions=False) -> dict:
     from django.conf import settings
     from django.db import connections
     from botocore.exceptions import ClientError
@@ -164,9 +176,13 @@ def run(*, release_id: str, production_database: str) -> dict:
                 raise RuntimeError("compatible_upload_size_mismatch")
             result.update(source_codec=probe_video(downloaded)["codec_name"], preview_codec=probe["codec_name"],
                           decoded_frame_sha256=hashlib.sha256(frame).hexdigest())
-            verify_playback_export(storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
-                                   prefix=prefix, directory=Path(directory))
+            verify_playback_export(
+                storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
+                prefix=prefix, directory=Path(directory), captions=captions,
+            )
             result["playback_export_codec_verified"] = True
+            if captions:
+                result["caption_review_verified"] = True
     finally:
         for key in keys:
             storage.delete_object(Bucket=settings.R2_AI_BUCKET, Key=key)
@@ -178,12 +194,12 @@ def run(*, release_id: str, production_database: str) -> dict:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] == "--captions"):
         return 2
     import django
     try:
         django.setup()
-        result = run(release_id=sys.argv[1], production_database=sys.argv[2])
+        result = run(release_id=sys.argv[1], production_database=sys.argv[2], captions=len(sys.argv) == 4)
     except Exception as error:
         print(json.dumps(failure_record(error)))
         return 1

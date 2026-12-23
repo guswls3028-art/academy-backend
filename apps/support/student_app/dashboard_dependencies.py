@@ -100,3 +100,11 @@ def upcoming_clinic_count_for_dashboard(*, tenant: Any, student: Any, now) -> in
         if end > local_now and start <= horizon:
             count += 1
     return count
+
+def booking_prompt_for_dashboard(request, tenant, student):
+    if student.user_id != request.user.pk or getattr(request, "student_support_session", None):
+        return None
+    from apps.core.services.tenant_access import get_authorized_tenant_role
+    from apps.domains.clinic.services.booking_prompt import student_prompt
+
+    return student_prompt(tenant, student) if get_authorized_tenant_role(request.user, tenant) == "student" else None

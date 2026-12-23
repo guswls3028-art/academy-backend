@@ -376,4 +376,10 @@ class AdminExamResultDetailView(APIView):
             "meta_status": achievement_data["meta_status"],
         })
 
+        if submission_id_for_omr and result.attempt_id == result_attempt_id:
+            from apps.domains.results.services.scan_publication import paper_for
+
+            paper = paper_for(result=result, tenant=request.tenant)
+            if paper:
+                data["scan_publication"] = paper.settings()
         return Response(data)

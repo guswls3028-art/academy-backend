@@ -20,6 +20,7 @@ from .notification import CommunityNotification
 from .review_chat import ReviewChatMessage, ReviewChatRead, ReviewChatRoom
 from .counsel_slot import CounselBooking, CounselSlot
 from .qna_assignment import QnaLectureOwner, QnaPostEnrollment
+from .resources import ResourceFolder, ResourceRead, ResourceUse
 
 __all__ = [
     "ScopeNode",
@@ -41,6 +42,9 @@ __all__ = [
     "CounselSlot",
     "QnaLectureOwner",
     "QnaPostEnrollment",
+    "ResourceFolder",
+    "ResourceRead",
+    "ResourceUse",
     "POST_TYPE_CHOICES",
     "SUPPORT_KIND_CHOICES",
     "platform_support_q",

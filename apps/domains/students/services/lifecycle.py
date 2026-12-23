@@ -41,6 +41,8 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("community_postentity", "created_by_id"),
     ("community_postreply", "created_by_id"),
     ("community_counselbooking", "student_id"),
+    ("community_resourceread", "student_id"),
+    ("community_resourceuse", "student_id"),
     ("results_student_reported_score", "student_id"),
     ("exams_exam_online_access", "student_id"),
     ("surveys_response", "student_id"),
@@ -133,6 +135,7 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
     "video.VideoPlaybackEvent": (("video__tenant_id", False),),
     "video.VideoPlaybackSession": (("video__tenant_id", False),),
     "video.VideoProgress": (("video__tenant_id", False),),
+    "video.VideoWatchRequest": (("video__tenant_id", False), ("video__session__lecture__tenant_id", True)),
 }
 
 
@@ -341,6 +344,36 @@ def _clear_student_reminder_selection(tenant, student_ids):
     if selected.exclude(reminder__tenant=tenant, student__tenant=tenant).exists():
         raise StudentLifecycleError("cross_tenant_reference", "예약 알림의 소속 학원이 일치하지 않습니다.")
     selected.filter(reminder__tenant=tenant, student__tenant=tenant).delete()
+
+
+def _purge_resource_readers(tenant, student_ids):
+    # A parent may read the same file for several children. Never filter by actor alone.
+    for model_name, owner in (
+        ("ResourceRead", {"post__tenant": tenant}),
+        ("ResourceUse", {"attachment__tenant": tenant, "attachment__post__tenant": tenant}),
+    ):
+        rows = apps.get_model("community", model_name)._base_manager.filter(student_id__in=student_ids)
+        if rows.exclude(student__tenant=tenant, **owner).exists():
+            raise StudentLifecycleError("cross_tenant_reference", "자료와 열람 학생의 소속 학원이 일치하지 않습니다.")
+        rows.filter(student__tenant=tenant, **owner).delete()
+
+
+def _purge_scan_publications(tenant, enrollment_ids):
+    rows = apps.get_model("results", "ScanPublication")._base_manager.filter(
+        result__enrollment_id__in=enrollment_ids, result__enrollment__tenant=tenant,
+    )
+    # Result has a scalar target_id, and may retain a decision after its attempt is detached.
+    exams = apps.get_model("exams", "Exam")._base_manager.filter(pk__in=rows.values("result__target_id"))
+    if (
+        rows.exclude(result__target_type="exam").exists()
+        or exams.exclude(tenant=tenant).exists()
+        or rows.filter(result__attempt__isnull=False).exclude(
+            result__attempt__exam_id=F("result__target_id"),
+            result__attempt__enrollment_id=F("result__enrollment_id"),
+        ).exists()
+    ):
+        raise StudentLifecycleError("cross_tenant_reference", "원본 공개 기록의 시험과 수강이 일치하지 않습니다.")
+    rows.delete()
 
 
 def soft_delete_student(
@@ -1027,6 +1060,7 @@ def _permanently_delete_selected_students(
         )
 
         _assert_no_cross_tenant_student_refs(student_id_clause, student_id_params)
+        _purge_resource_readers(tenant, student_ids)
         _clear_student_reminder_selection(tenant, student_ids)
         if not release_student_counsel_slots(tenant=tenant, student_ids=student_ids):
             raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
@@ -1085,6 +1119,10 @@ def _permanently_delete_selected_students(
                 raise StudentLifecycleError("cross_tenant_reference", "과제 제출 확인의 수강과 차시가 일치하지 않습니다.")
             routes.delete()
             decisions.delete()
+            _purge_scan_publications(tenant, enrollment_ids)
+            apps.get_model("video", "VideoWatchRequest")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, video__tenant=tenant,
+            ).delete()
 
             reports = apps.get_model("results", "WrongNoteReport")._base_manager.filter(
                 enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, collection__lecture__tenant=tenant,

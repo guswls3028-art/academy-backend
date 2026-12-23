@@ -320,13 +320,16 @@ class OMRPdfRenderer:
         buf = io.BytesIO()
         cv = canvas.Canvas(buf, pagesize=landscape(A4))
         cv.setTitle(f"{doc.exam_title} OMR")
+        self.draw_sheet(cv, doc)
+        cv.save()
+        return buf.getvalue()
+
+    def draw_sheet(self, cv, doc: OMRDocument, *, packet=False):
         self._corners(cv)
-        self._left(cv, doc)
+        self._left(cv, doc, packet=packet)
         self._answer_area(cv, doc)
         self._essay_score_marks(cv, doc)
         self._essay_score_grid(cv, doc)
-        cv.save()
-        return buf.getvalue()
 
     # ── v15.2 코너 마커 — 얇은 ㄱ자 브래킷 3개 + BL 삼각형 (min.t 참고) ──
     # meta_generator.MARKER_OFF/SZ/TH SSOT. TL/TR/BR은 bracket, BL은 orientation용 삼각형.
@@ -363,7 +366,7 @@ class OMRPdfRenderer:
     # ══════════════════════════════════════════
     # 좌측 패널
     # ══════════════════════════════════════════
-    def _left(self, c, doc: OMRDocument):
+    def _left(self, c, doc: OMRDocument, *, packet=False):
         x = _mm(CONTENT_X)
         w = _mm(LP_W)
         accent = _brand(doc)
@@ -380,7 +383,7 @@ class OMRPdfRenderer:
 
         # 내부 요소 먼저 (fill → line → text)
         # 1) 로고+제목
-        self._logo_title(c, doc, x, w, t_logo, H_LOGO)
+        self._logo_title(c, doc, x, w, t_logo, H_LOGO, packet=packet)
 
         # 2) 성명
         _header(c, x, w, t_name, "성 명", accent)
@@ -410,7 +413,7 @@ class OMRPdfRenderer:
         c.rect(qr_x, qr_y, _mm(8), _mm(8), stroke=1, fill=0)
         c.setDash()
 
-    def _logo_title(self, c, doc, x, w, top, h):
+    def _logo_title(self, c, doc, x, w, top, h, *, packet=False):
         """로고 + 시험명 + 부제. 로고는 항상 존재."""
         ix = x + _mm(LP_PAD_X)
         iw = w - 2 * _mm(LP_PAD_X)
@@ -427,7 +430,9 @@ class OMRPdfRenderer:
         logo_max = _mm(min(h * 0.38, 24))
         cursor = logo_ceil
 
-        if doc.logo_variant == "movementhui-print":
+        if packet:
+            cursor = _y(top + 43)
+        elif doc.logo_variant == "movementhui-print":
             cursor = self._movementhui_print_logo(c, cx, logo_ceil) - _mm(GAP_LOGO_TITLE)
         elif doc.logo_bytes:
             try:

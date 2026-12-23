@@ -2,6 +2,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from apps.core.views.dev_agent_sessions import DevAgentSessionsView
+from apps.core.views.student_home import StudentHomeSettingsView
 
 from apps.core.views import (
     MeView,
@@ -76,6 +77,7 @@ urlpatterns = [
     ),
     path("change-password/", ChangePasswordView.as_view(), name="core-change-password"),
     path("program/", ProgramView.as_view(), name="core-program"),
+    path("program/student-home/", StudentHomeSettingsView.as_view(), name="core-program-student-home"),
     path("subscription/", SubscriptionView.as_view(), name="core-subscription"),
     path("problem-reports/", UserIncidentReportView.as_view(), name="core-problem-reports"),
     path("job_progress/<str:job_id>/", JobProgressView.as_view(), name="core-job-progress"),

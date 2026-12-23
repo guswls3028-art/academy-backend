@@ -48,6 +48,22 @@ def describe_batch_jobs(*, aws_batch_job_ids: list[str], region: str) -> list[di
     return list(resp.get("jobs") or [])
 
 
+def submit_lesson_caption_job(*, attempt: str, queue_name: str, job_definition: str, region: str) -> str | None:
+    from uuid import UUID
+
+    token = str(UUID(attempt))
+    response = _batch_client(region).submit_job(
+        jobName="video-lesson-caption-" + token[:12],
+        jobQueue=queue_name, jobDefinition=job_definition,
+        containerOverrides={
+            "command": ["python", "-m", "apps.worker.video_worker.lesson_caption_main", token],
+            "resourceRequirements": [{"type": "VCPU", "value": "2"}, {"type": "MEMORY", "value": "4096"}],
+        },
+        timeout={"attemptDurationSeconds": 14_400}, retryStrategy={"attempts": 1},
+    )
+    return response.get("jobId")
+
+
 def submit_video_playback_export(*, export_id: int, attempt: str, queue_name: str,
                                  job_definition: str, region: str) -> str | None:
     import uuid

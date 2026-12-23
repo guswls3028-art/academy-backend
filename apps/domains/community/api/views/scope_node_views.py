@@ -6,10 +6,7 @@ from apps.domains.community.selectors import (
     get_empty_scope_node_queryset,
 )
 from apps.core.permissions import TenantResolvedAndMember, is_effective_staff
-from apps.support.community.scope_node_dependencies import (
-    active_lecture_ids_for_student,
-    get_request_student,
-)
+from apps.support.community.post_dependencies import get_request_student, visible_scope_node_ids_for_students
 
 
 class ScopeNodeViewSet(viewsets.ReadOnlyModelViewSet):
@@ -28,8 +25,4 @@ class ScopeNodeViewSet(viewsets.ReadOnlyModelViewSet):
         student = get_request_student(self.request)
         if not student:
             return get_empty_scope_node_queryset()
-        lecture_ids = active_lecture_ids_for_student(
-            tenant=tenant,
-            student=student,
-        )
-        return qs.filter(lecture_id__in=lecture_ids)
+        return qs.filter(pk__in=visible_scope_node_ids_for_students(tenant=tenant, student_ids=[student.pk]))
