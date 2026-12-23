@@ -21,6 +21,7 @@ class PostAttachment(models.Model):
     original_name = models.CharField(max_length=255)
     size_bytes = models.BigIntegerField(default=0)
     content_type = models.CharField(max_length=128, default="application/octet-stream")
+    watermark_level = models.CharField(max_length=8, null=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

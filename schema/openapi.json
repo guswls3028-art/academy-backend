@@ -64,14 +64,6 @@
         ],
         "type": "string"
       },
-      "ActionEnum": {
-        "description": "* `check_in` - check_in\n* `check_out` - check_out",
-        "enum": [
-          "check_in",
-          "check_out"
-        ],
-        "type": "string"
-      },
       "ActiveStudentDeletionRequest": {
         "properties": {
           "confirmed_count": {
@@ -3554,6 +3546,40 @@
           "this_exam",
           "this_homework",
           "this_lesson"
+        ],
+        "type": "object"
+      },
+      "CommunityLibraryAttachment": {
+        "properties": {
+          "can_preview": {
+            "type": "boolean"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "original_name": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_preview",
+          "content_type",
+          "id",
+          "original_name",
+          "size_bytes",
+          "unread"
         ],
         "type": "object"
       },
@@ -13981,6 +14007,21 @@
         },
         "type": "object"
       },
+      "PatchedResourceRenameRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PatchedResourceWriteRequest": {
         "properties": {
           "article_url": {
@@ -15539,6 +15580,10 @@
       },
       "PostAttachment": {
         "properties": {
+          "can_preview": {
+            "readOnly": true,
+            "type": "boolean"
+          },
           "content_type": {
             "readOnly": true,
             "type": "string"
@@ -15561,17 +15606,23 @@
             "readOnly": true,
             "type": "string"
           },
+          "resource_open": {
+            "readOnly": true,
+            "type": "boolean"
+          },
           "size_bytes": {
             "readOnly": true,
             "type": "integer"
           }
         },
         "required": [
+          "can_preview",
           "content_type",
           "created_at",
           "download_url",
           "id",
           "original_name",
+          "resource_open",
           "size_bytes"
         ],
         "type": "object"
@@ -17870,10 +17921,18 @@
         ],
         "type": "object"
       },
+      "QrRecordPayloadActionEnum": {
+        "description": "* `check_in` - check_in\n* `check_out` - check_out",
+        "enum": [
+          "check_in",
+          "check_out"
+        ],
+        "type": "string"
+      },
       "QrRecordPayloadRequest": {
         "properties": {
           "action": {
-            "$ref": "#/components/schemas/ActionEnum"
+            "$ref": "#/components/schemas/QrRecordPayloadActionEnum"
           },
           "target_id": {
             "minimum": 1,
@@ -19142,6 +19201,95 @@
         ],
         "type": "object"
       },
+      "ResourceActionActionEnum": {
+        "description": "* `preview` - preview\n* `download` - download",
+        "enum": [
+          "preview",
+          "download"
+        ],
+        "type": "string"
+      },
+      "ResourceActionRequest": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ResourceActionActionEnum"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "ResourceActivity": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceActivityRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ResourceActivityRow": {
+        "properties": {
+          "actor_role": {
+            "type": "string"
+          },
+          "download_count": {
+            "type": "integer"
+          },
+          "last_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_download_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "last_preview_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "preview_count": {
+            "type": "integer"
+          },
+          "student_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          },
+          "unusual": {
+            "type": "boolean"
+          },
+          "watermark_code": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_role",
+          "download_count",
+          "last_at",
+          "last_download_at",
+          "last_preview_at",
+          "preview_count",
+          "student_id",
+          "student_name",
+          "unusual",
+          "watermark_code"
+        ],
+        "type": "object"
+      },
       "ResourceCapability": {
         "properties": {
           "can_publish": {
@@ -19150,6 +19298,24 @@
         },
         "required": [
           "can_publish"
+        ],
+        "type": "object"
+      },
+      "ResourceDirectory": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceManagedFolder"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "version"
         ],
         "type": "object"
       },
@@ -19166,6 +19332,59 @@
         "required": [
           "expires_in",
           "url"
+        ],
+        "type": "object"
+      },
+      "ResourceEntry": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/CommunityLibraryAttachment"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "folder_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "post_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "post_type": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attachments",
+          "created_at",
+          "folder_id",
+          "post_id",
+          "post_type",
+          "scopes",
+          "title",
+          "unread"
         ],
         "type": "object"
       },
@@ -19201,6 +19420,163 @@
           "id",
           "reader_status",
           "size"
+        ],
+        "type": "object"
+      },
+      "ResourceFileSettings": {
+        "properties": {
+          "can_preview": {
+            "type": "boolean"
+          },
+          "can_watermark": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "original_name": {
+            "type": "string"
+          },
+          "watermark": {
+            "$ref": "#/components/schemas/WatermarkEnum"
+          }
+        },
+        "required": [
+          "can_preview",
+          "can_watermark",
+          "id",
+          "original_name",
+          "watermark"
+        ],
+        "type": "object"
+      },
+      "ResourceFolderItem": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ResourceFolderNameRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ResourceLecture": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "ResourceLevelRequest": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "watermark": {
+            "$ref": "#/components/schemas/WatermarkEnum"
+          }
+        },
+        "required": [
+          "id",
+          "watermark"
+        ],
+        "type": "object"
+      },
+      "ResourceManagedFolder": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "post_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "post_count"
+        ],
+        "type": "object"
+      },
+      "ResourcePage": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "folders": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceFolderItem"
+            },
+            "type": "array"
+          },
+          "lectures": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceLecture"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceEntry"
+            },
+            "type": "array"
+          },
+          "unread_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "folders",
+          "lectures",
+          "results",
+          "unread_count"
         ],
         "type": "object"
       },
@@ -19276,6 +19652,18 @@
         ],
         "type": "string"
       },
+      "ResourceReadResult": {
+        "properties": {
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "read_at"
+        ],
+        "type": "object"
+      },
       "ResourceReader": {
         "properties": {
           "blocks": {
@@ -19326,6 +19714,89 @@
           "unsupported"
         ],
         "type": "string"
+      },
+      "ResourceScope": {
+        "properties": {
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "session_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "session_title": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "lecture_id",
+          "lecture_title",
+          "session_id",
+          "session_title"
+        ],
+        "type": "object"
+      },
+      "ResourceSettings": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceFileSettings"
+            },
+            "type": "array"
+          },
+          "folder_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachments",
+          "folder_id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ResourceSettingsWriteRequest": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceLevelRequest"
+            },
+            "type": "array"
+          },
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "folder_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_version"
+        ],
+        "type": "object"
       },
       "ResourceUploadRequest": {
         "properties": {
@@ -20345,6 +20816,45 @@
         },
         "required": [
           "numbers",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ScanDecisionRequest": {
+        "properties": {
+          "expected_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_version",
+          "published"
+        ],
+        "type": "object"
+      },
+      "ScanSettings": {
+        "properties": {
+          "pages": {
+            "type": "integer"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pages",
+          "published",
           "version"
         ],
         "type": "object"
@@ -30658,6 +31168,16 @@
         ],
         "type": "string"
       },
+      "WatermarkEnum": {
+        "description": "* `off` - off\n* `light` - light\n* `normal` - normal\n* `strong` - strong",
+        "enum": [
+          "off",
+          "light",
+          "normal",
+          "strong"
+        ],
+        "type": "string"
+      },
       "WeeklyOmrAnswerInputRequest": {
         "properties": {
           "choices": {
@@ -37680,6 +38200,251 @@
         ]
       }
     },
+    "/api/v1/community/posts/{post_id}/attachments/{att_id}/activity/": {
+      "get": {
+        "operationId": "community_posts_attachments_activity_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "att_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceActivity"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/posts/{post_id}/attachments/{att_id}/open/": {
+      "post": {
+        "operationId": "community_posts_attachments_open_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "att_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceActionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceActionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/posts/{post_id}/read/": {
+      "post": {
+        "operationId": "community_posts_read_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceReadResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/posts/{post_id}/resource-settings/": {
+      "get": {
+        "operationId": "community_posts_resource_settings_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "put": {
+        "operationId": "community_posts_resource_settings_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "post_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceSettingsWriteRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceSettingsWriteRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceSettingsWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
     "/api/v1/community/qna-lectures/": {
       "get": {
         "operationId": "community_qna_lectures_retrieve",
@@ -37689,6 +38454,273 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/QnaStudentLectures"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/resource-folders/": {
+      "get": {
+        "operationId": "community_resource_folders_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceDirectory"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "post": {
+        "operationId": "community_resource_folders_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceFolderNameRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceFolderNameRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceFolderNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceDirectory"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/resource-folders/{folder_id}/": {
+      "delete": {
+        "operationId": "community_resource_folders_destroy",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "folder_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "patch": {
+        "operationId": "community_resource_folders_partial_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "folder_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedResourceRenameRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedResourceRenameRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchedResourceRenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceDirectory"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/resource-library/": {
+      "get": {
+        "operationId": "community_resource_library_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "folder_id",
+            "schema": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "schema": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `notice` - notice\n* `materials` - materials",
+            "in": "query",
+            "name": "post_type",
+            "schema": {
+              "enum": [
+                "notice",
+                "materials"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourcePage"
                 }
               }
             },
@@ -59204,6 +60236,135 @@
         ]
       }
     },
+    "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/scan/": {
+      "put": {
+        "operationId": "results_admin_exams_enrollments_scan_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanDecisionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanDecisionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/scan/{page}/": {
+      "get": {
+        "operationId": "results_admin_exams_enrollments_scan_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "page",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/score/": {
       "patch": {
         "description": "PATCH /results/admin/exams/{exam_id}/enrollments/{enrollment_id}/score/\n\n✅ 목적\n- 성적 탭에서 시험 \"합산 점수\"를 직접 입력 (Result.total_score override)\n\n⚠️ 주의\n- ResultItem 합과 total_score가 불일치할 수 있다.\n  (문항별 채점 모드와 합산 입력 모드가 동시에 사용될 수 있으므로, 모드 선택은 프론트 UX로 제어)",
@@ -61853,6 +63014,61 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewExamReport"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/me/exams/{exam_id}/scan/{page}/": {
+      "get": {
+        "operationId": "results_me_exams_scan_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "page",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
                 }
               }
             },

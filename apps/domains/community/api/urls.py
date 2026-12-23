@@ -2,6 +2,10 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views.counsel_slots import CounselSlotViewSet
 from .views.qna_assignments import QnaAssignmentDirectoryView, QnaStudentLecturesView
+from .views.resources import (
+    ResourceActivityView, ResourceFolderDetailView, ResourceFolderView, ResourceLibraryView,
+    ResourceOpenView, ResourceReadView, ResourceSettingsView,
+)
 from .views.review_chat import (
     ReviewChatRoomsView, ReviewChatContactsView, ReviewChatDirectView, ReviewChatMessagesView, ReviewChatReadView,
 )
@@ -27,6 +31,13 @@ admin_router.register("posts", AdminPostViewSet, basename="community-admin-post"
 admin_router.register("reports", AdminReportsViewSet, basename="community-admin-report")
 
 urlpatterns = [
+    path("resource-folders/", ResourceFolderView.as_view(), name="community-resource-folders"),
+    path("resource-folders/<int:folder_id>/", ResourceFolderDetailView.as_view(), name="community-resource-folder"),
+    path("resource-library/", ResourceLibraryView.as_view(), name="community-resource-library"),
+    path("posts/<int:post_id>/resource-settings/", ResourceSettingsView.as_view(), name="community-resource-settings"),
+    path("posts/<int:post_id>/read/", ResourceReadView.as_view(), name="community-resource-read"),
+    path("posts/<int:post_id>/attachments/<int:att_id>/open/", ResourceOpenView.as_view(), name="community-resource-open"),
+    path("posts/<int:post_id>/attachments/<int:att_id>/activity/", ResourceActivityView.as_view(), name="community-resource-activity"),
     path("qna-lectures/", QnaStudentLecturesView.as_view(), name="community-qna-lectures"),
     path("admin/qna-assignments/", QnaAssignmentDirectoryView.as_view(), name="community-qna-assignments"),
     path("review-chat/rooms/", ReviewChatRoomsView.as_view(), name="review-chat-rooms"),
