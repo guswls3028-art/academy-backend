@@ -170,6 +170,14 @@ def resolve_enrollment_by_identifier(
     return None, "none"
 
 
+def candidate_student_id_query(*, tenant, enrollment_id: int):
+    from apps.domains.enrollment.models import Enrollment
+
+    return Enrollment.objects.filter(
+        pk=enrollment_id, tenant=tenant, student__tenant=tenant,
+    ).values("student_id")[:1]
+
+
 def lock_exam_enrollment_candidate(*, tenant, exam_id: int, enrollment_id: int | None) -> bool:
     if not enrollment_id:
         return False

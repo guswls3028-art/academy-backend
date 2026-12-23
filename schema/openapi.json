@@ -4299,6 +4299,108 @@
         ],
         "type": "string"
       },
+      "ExamOnlineAccessChangeRequest": {
+        "properties": {
+          "enrollment_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "online_allowed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "expected_version",
+          "online_allowed"
+        ],
+        "type": "object"
+      },
+      "ExamOnlineAccessItem": {
+        "properties": {
+          "can_change": {
+            "type": "boolean"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "grade": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "next_attempt": {
+            "type": "integer"
+          },
+          "online_allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "school": {
+            "nullable": true,
+            "type": "string"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "can_change",
+          "enrollment_id",
+          "grade",
+          "next_attempt",
+          "online_allowed",
+          "reason",
+          "school",
+          "student_id",
+          "student_name",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ExamOnlineAccessList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExamOnlineAccessItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ExamOnlineAccessUpdateRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExamOnlineAccessChangeRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ExamPassSourceEnum": {
         "description": "* `POLICY` - 정책 기준\n* `EXAM` - 시험 기준",
         "enum": [
@@ -40742,6 +40844,100 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "exams"
+        ]
+      }
+    },
+    "/api/v1/exams/{exam_id}/online-access/": {
+      "get": {
+        "operationId": "exams_online_access_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamOnlineAccessList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "exams"
+        ]
+      },
+      "put": {
+        "operationId": "exams_online_access_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamOnlineAccessUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamOnlineAccessUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamOnlineAccessUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamOnlineAccessList"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

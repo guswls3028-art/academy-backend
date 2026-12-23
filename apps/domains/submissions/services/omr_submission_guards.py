@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from django.db.models import Exists, OuterRef
+from django.db.models import Case, Exists, OuterRef, Q, Subquery, Value, When
 
 from apps.domains.submissions.models import OmrUploadBatchItem, Submission
 from apps.domains.submissions.services.lifecycle import OMR_CONFLICT_STATUSES
 from apps.support.omr.candidate_matching import (
+    candidate_student_id_query,
     ensure_exam_enrollment_candidate,
     lock_exam_enrollment_candidate,
 )
@@ -44,16 +45,40 @@ def find_conflicting_exam_submission(
 ):
     if not enrollment_id:
         return None
+    # The same student may be reassigned between linked lectures while a scan
+    # is in flight. Keep their online receipt in its original enrollment.
     qs = Submission.objects.filter(
+        Q(enrollment_id=int(enrollment_id)) | Q(
+            source=Submission.Source.ONLINE, enrollment__tenant=tenant,
+            enrollment__student_id=Subquery(candidate_student_id_query(
+                tenant=tenant, enrollment_id=int(enrollment_id),
+            )),
+        ),
         tenant=tenant,
         target_type=Submission.TargetType.EXAM,
         target_id=int(exam_id),
-        enrollment_id=int(enrollment_id),
         status__in=OMR_CONFLICT_STATUSES,
     )
     if exclude_submission_id is not None:
         qs = qs.exclude(id=int(exclude_submission_id))
-    return qs.order_by("-id").first()
+    # A local scan must not mask a non-replaceable online submission.
+    return qs.order_by(
+        Case(When(enrollment_id=enrollment_id, then=Value(1)), default=Value(0)), "-id",
+    ).first()
+
+
+def different_online_enrollment(conflict, enrollment_id):
+    return (
+        conflict is not None and conflict.source == Submission.Source.ONLINE
+        and conflict.enrollment_id != enrollment_id
+    )
+
+
+def other_online_enrollment_payload():
+    return {
+        "detail": "이 학생은 다른 수강에서 이미 온라인 답안을 제출했습니다. 기존 수강의 시험 결과를 확인해 주세요.",
+        "code": "ONLINE_OTHER_ENROLLMENT",
+    }
 
 
 def duplicate_conflict_payload(submission: Submission) -> dict:

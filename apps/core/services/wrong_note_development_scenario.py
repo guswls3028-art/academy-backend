@@ -795,6 +795,26 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
     return {"weekly": True, "mock_exam": True, "private_chat": True}
 
 
+def verify_online_access(staff, student, exam_id, enrollment):
+    path = f"exams/{exam_id}/online-access/"
+    detail = f"student/exams/{exam_id}/"
+
+    def entry(roster):
+        return next(row for row in roster["items"] if row["student_id"] == enrollment.student_id)
+
+    row = entry(api(staff, "GET", path))
+    require(row["online_allowed"] and row["can_change"], "New exam should allow online answers")
+    payload = {"items": [{"enrollment_id": row["enrollment_id"], "online_allowed": False,
+                          "expected_version": row["version"]}]}
+    restricted = entry(api(staff, "PUT", path, json=payload))
+    api(staff, "PUT", path, 409, json=payload)
+    require(not api(student, "GET", detail)["online_allowed"], "In-person restriction missing")
+    api(student, "GET", detail + "questions/", 403)
+    payload["items"][0].update(online_allowed=True, expected_version=restricted["version"])
+    api(staff, "PUT", path, json=payload)
+    require(api(student, "GET", detail)["online_allowed"], "Online answers not restored")
+
+
 def verify_wrong_note_reports(staff, tenant, password, scope, materials, enrollment, selection):
     """Use one student report and one manual row in the same real Tools print run."""
     root = "results/wrong-notes/"
@@ -808,6 +828,8 @@ def verify_wrong_note_reports(staff, tenant, password, scope, materials, enrollm
         })
     with requests.Session() as student:
         login(student, tenant, user_display_username(enrollment.student.user), password)
+        exam_id = next(item["id"] for item in selection["sources"] if item["type"] == "exam")
+        verify_online_access(staff, student, exam_id, enrollment)
         path = root + "my-reports/"
         rows = api(student, "GET", path)
         require(rows["can_edit"] and len(rows["results"]) == 2, "Student materials are incomplete")

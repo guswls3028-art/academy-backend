@@ -19,6 +19,7 @@ from apps.api.common.query_params import parse_query_bool
 from rest_framework import status
 
 from apps.domains.student_app.permissions import IsStudentOrParent, get_request_student
+from apps.support.exams.online_access import IN_PERSON_MESSAGE, in_person_exam_ids
 from apps.support.student_app.exam_dependencies import (
     StudentExamSubmitError,
     submit_online_exam,
@@ -62,6 +63,7 @@ def _serialize_exam(exam, *, submission_status_map=None):
         "open_at": exam.open_at,
         "close_at": exam.close_at,
         "allow_retake": bool(getattr(exam, "allow_retake", False)),
+        "online_allowed": sub_info.get("online_allowed", True),
         "max_attempts": int(getattr(exam, "max_attempts", 1) or 1),
         "pass_score": exam.pass_score,
         "session_id": session_id,
@@ -164,6 +166,11 @@ class StudentExamQuestionsView(APIView):
             return Response(
                 {"detail": "시험을 찾을 수 없거나 응시 권한이 없습니다."},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+        if in_person_exam_ids(tenant=tenant, student=request_student, exam_ids=[exam.pk]):
+            return Response(
+                {"detail": IN_PERSON_MESSAGE, "code": "exam_in_person_only"},
+                status=status.HTTP_403_FORBIDDEN,
             )
         try:
             questions = student_exam_questions(exam)

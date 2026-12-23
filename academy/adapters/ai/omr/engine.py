@@ -23,6 +23,7 @@ import numpy as np  # type: ignore
 
 from academy.adapters.ai.omr.anchor_detector import detect_filled_anchor_square
 from academy.adapters.ai.omr.meta_px import build_page_scale_from_meta, PageScale
+from academy.adapters.ai.omr.stroke_review import review_strokes
 from academy.adapters.ai.omr.types import OMRAnswerV1
 
 logger = logging.getLogger(__name__)
@@ -156,7 +157,7 @@ def detect_omr_answers_v7(
                 col_transform=col_transforms.get(col_idx),
                 meta_version=meta_version,
             )
-            results.append(answer)
+            results.append(review_strokes(answer, gray_raw))
         except Exception:
             logger.exception("OMR detect error q=%d", q_num)
             results.append(OMRAnswerV1(

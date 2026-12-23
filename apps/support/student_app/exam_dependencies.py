@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from apps.support.student_app.learning_todo_policy import ongoing_lecture_filter
 from apps.support.attendance.learning_todo_eligibility import INELIGIBLE_LEARNING_TODO_STATUSES
+from apps.support.exams.online_access import in_person_exam_ids, online_admission_error
 
 logger = logging.getLogger(__name__)
 MISSING_EXAM_ENROLLMENT: tuple[None, None] = (None, None)
@@ -210,6 +211,8 @@ def submission_status_map_for_student_exams(*, tenant, student, exams, current_c
             {"has_result": False, "attempt_count": 0, "submission_pending": False},
         )
         entry["attempt_count"] = max(int(entry["attempt_count"]), int(row["attempt_count"]))
+    for exam_id in in_person_exam_ids(tenant=tenant, student=student, exam_ids=exam_ids):
+        submission_status_map.setdefault(exam_id, {})["online_allowed"] = False
     return submission_status_map
 
 
@@ -449,6 +452,13 @@ def create_online_exam_submission(
 
             # Read current policy after the same lock used by teacher edits.
             exam.refresh_from_db()
+            if not exam.is_active or exam.exam_type != "regular" or exam.tenant_id != tenant.pk:
+                raise StudentExamSubmitError("해당 시험에 응시할 수 없습니다.", 403, "exam_not_assigned")
+            access_error = online_admission_error(
+                tenant=tenant, exam=exam, student=request_student, enrollment=enrollment,
+            )
+            if access_error:
+                raise StudentExamSubmitError(*access_error)
             validate_online_exam_readiness(exam)
             received_at = existing.created_at if existing else timezone.now()
             if exam.open_at and received_at < exam.open_at:

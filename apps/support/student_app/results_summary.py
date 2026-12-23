@@ -15,6 +15,7 @@ from apps.domains.results.models.homework_inspection import HomeworkInspection
 from apps.support.results.parent_comment_dependencies import parent_comment_titles
 from apps.domains.homework_results.models import HomeworkScore
 from apps.support.homework_results.grade_scale import homework_grade_label
+from apps.support.exams.online_access import in_person_exam_ids
 from apps.domains.submissions.models import Submission
 from apps.core.services.student_grade_report_layout import (
     get_student_grade_report_layout,
@@ -303,6 +304,9 @@ def build_student_grades_summary(
         scoring_details_loader=load_scoring_details,
     )
 
+    in_person_exams = in_person_exam_ids(
+        tenant=tenant, student=student, exam_ids=[int(row["exam_id"]) for row in exam_list],
+    )
     for exam in exam_list:
         result_id = int(exam.pop("_result_id"))
         exam.pop("_structure_exam_id")
@@ -310,6 +314,7 @@ def build_student_grades_summary(
         exam_id = int(exam["exam_id"])
         enrollment_id = int(exam["enrollment_id"])
         exam["submission_pending"] = (enrollment_id, exam_id) in pending_exam_keys
+        exam["online_allowed"] = exam_id not in in_person_exams
         if exam.get("grading_status") == "subjective_pending" or exam.get("is_provisional"):
             exam.update({
                 "rank": None,

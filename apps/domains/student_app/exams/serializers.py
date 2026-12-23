@@ -24,6 +24,7 @@ class StudentExamSerializer(serializers.Serializer):
     open_at = serializers.DateTimeField(allow_null=True)
     close_at = serializers.DateTimeField(allow_null=True)
     allow_retake = serializers.BooleanField()
+    online_allowed = serializers.BooleanField()
     max_attempts = serializers.IntegerField()
     pass_score = serializers.FloatField()
     description = serializers.CharField(allow_null=True, required=False)

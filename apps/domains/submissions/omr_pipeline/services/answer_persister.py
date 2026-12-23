@@ -146,6 +146,21 @@ def persist_answers(
             "confidence": a.get("confidence"),
             "status": a.get("status"),
         }
+        cancellation = False
+        signals = raw_payload.get("stroke_marks") if isinstance(raw_payload, dict) else None
+        if isinstance(signals, dict):
+            strokes = {
+                value: signals[value] for value in detected_values
+                if signals.get(value) in ("cross", "check")
+            }
+            if strokes:
+                omr_meta["stroke_marks"] = strokes
+            if "cross" in strokes.values():
+                # A cancellation requires an explicit human decision even if the
+                # tentative set happens to match the key or is already incorrect.
+                expected_multi_ok = False
+                st = omr_meta["status"] = "ambiguous"
+                cancellation = True
         if expected_multi_ok:
             omr_meta["expected_multi_answer"] = True
         if isinstance(bubble_rects, list) and bubble_rects:
@@ -186,7 +201,7 @@ def persist_answers(
         if st == "error":
             manual_required = True
             reasons.append("ANSWER_STATUS_NOT_OK")
-        elif not expected_multi_ok and score_ambiguous:
+        elif cancellation or (not expected_multi_ok and score_ambiguous):
             # Even status=ok can be a strong multi-mark on a single-answer key.
             manual_required = True
             reasons.append("ANSWER_SCORE_AMBIGUOUS")
