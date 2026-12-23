@@ -1661,6 +1661,8 @@ class VideoViewSet(VideoPlaybackMixin, ModelViewSet):
         video = self.get_object()
         session = video.session
         lecture = session.lecture if session else None
+        if lecture and lecture.tenant_id != request.tenant.pk:
+            raise Http404
 
         if not lecture:
             return Response(
@@ -1710,7 +1712,9 @@ class VideoViewSet(VideoPlaybackMixin, ModelViewSet):
             # Legacy rule for backward compatibility
             rule = perm.rule if perm else "free"
             effective_rule = rule
-            if rule == "once" and completed:
+            if access_mode == "BLOCKED":
+                effective_rule = "blocked"
+            elif rule == "once" and completed:
                 effective_rule = "free"
 
             lecture = getattr(video.session, "lecture", None) if video.session else None

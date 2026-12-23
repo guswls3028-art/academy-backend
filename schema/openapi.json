@@ -28372,6 +28372,41 @@
         ],
         "type": "object"
       },
+      "StudentVideoHome": {
+        "properties": {
+          "archived_lectures": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "lectures": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "public": {
+            "additionalProperties": {},
+            "nullable": true,
+            "type": "object"
+          },
+          "watch_requests": {
+            "items": {
+              "$ref": "#/components/schemas/StudentVideoWatchRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "archived_lectures",
+          "lectures",
+          "public"
+        ],
+        "type": "object"
+      },
       "StudentVideoListItem": {
         "properties": {
           "access_mode": {
@@ -28604,6 +28639,46 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "StudentVideoWatchRequest": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "integer"
+          },
+          "session_title": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "video_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "lecture_title",
+          "requested_at",
+          "session_id",
+          "session_title",
+          "title",
+          "video_id"
+        ],
         "type": "object"
       },
       "Submission": {
@@ -30201,6 +30276,123 @@
         ],
         "type": "object"
       },
+      "VideoDelivery": {
+        "properties": {
+          "allowed_statuses": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "statuses": {
+            "items": {
+              "$ref": "#/components/schemas/VideoDeliveryStatus"
+            },
+            "type": "array"
+          },
+          "students": {
+            "items": {
+              "$ref": "#/components/schemas/VideoDeliveryStudent"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_statuses",
+          "statuses",
+          "students",
+          "version"
+        ],
+        "type": "object"
+      },
+      "VideoDeliveryStatus": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "type": "object"
+      },
+      "VideoDeliveryStudent": {
+        "properties": {
+          "attendance_status": {
+            "type": "string"
+          },
+          "can_request": {
+            "type": "boolean"
+          },
+          "can_watch": {
+            "type": "boolean"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "override": {
+            "description": "allow, blocked",
+            "nullable": true,
+            "type": "string"
+          },
+          "requested": {
+            "type": "boolean"
+          },
+          "started": {
+            "type": "boolean"
+          },
+          "student_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attendance_status",
+          "can_request",
+          "can_watch",
+          "enrollment_id",
+          "override",
+          "requested",
+          "started",
+          "student_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "VideoDeliveryUpdateRequest": {
+        "properties": {
+          "allowed_statuses": {
+            "items": {
+              "maxLength": 20,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "nullable": true,
+            "type": "array"
+          },
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_statuses",
+          "expected_version"
+        ],
+        "type": "object"
+      },
       "VideoPlacementItem": {
         "properties": {
           "is_original": {
@@ -30374,6 +30566,36 @@
           "download_url",
           "expires_in",
           "filename"
+        ],
+        "type": "object"
+      },
+      "VideoWatchSelectionRequest": {
+        "properties": {
+          "action": {
+            "minLength": 1,
+            "pattern": "^(request|cancel)$",
+            "type": "string"
+          },
+          "enrollment_ids": {
+            "items": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "enrollment_ids",
+          "expected_version"
         ],
         "type": "object"
       },
@@ -55154,6 +55376,100 @@
         ]
       }
     },
+    "/api/v1/media/videos/{video_id}/attendance-delivery/": {
+      "get": {
+        "operationId": "media_videos_attendance_delivery_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoDelivery"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "media"
+        ]
+      },
+      "put": {
+        "operationId": "media_videos_attendance_delivery_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoDeliveryUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoDeliveryUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoDeliveryUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoDelivery"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "media"
+        ]
+      }
+    },
     "/api/v1/media/videos/{video_id}/comments/": {
       "get": {
         "description": "GET  /media/videos/{video_id}/comments/  — 댓글 목록 (관리자)\nPOST /media/videos/{video_id}/comments/  — 댓글 작성 (선생님)",
@@ -55374,6 +55690,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewWatchSummary"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/api/v1/media/videos/{video_id}/watch-requests/": {
+      "post": {
+        "operationId": "media_videos_watch_requests_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoWatchSelectionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoWatchSelectionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoWatchSelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoDelivery"
                 }
               }
             },
@@ -66883,9 +67257,25 @@
       "get": {
         "description": "GET /student/video/me/\n영상 탭용: 전체공개 세션 정보 + 수강 중인 강의별 차시 목록.",
         "operationId": "student_video_me_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_watch_requests",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentVideoHome"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -70698,6 +71088,14 @@
                         },
                         "maxItems": 100,
                         "minItems": 1,
+                        "type": "array"
+                      },
+                      "packet_fronts": {
+                        "items": {
+                          "maxLength": 80,
+                          "type": "string"
+                        },
+                        "maxItems": 100,
                         "type": "array"
                       },
                       "session_id": {

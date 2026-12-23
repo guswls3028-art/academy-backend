@@ -97,6 +97,11 @@ def get_video_comment_models():
     return Video, VideoComment
 
 
+def student_watch_requests(request, student):
+    from apps.domains.video.services.attendance_delivery import student_watch_requests as requested
+    return requested(request, student)
+
+
 def resolve_access_modes_for_videos_prefetched(**kwargs):
     from apps.domains.video.services.access_resolver import (
         resolve_access_modes_for_videos_prefetched as resolve,

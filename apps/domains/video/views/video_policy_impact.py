@@ -1,4 +1,5 @@
 
+from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -7,6 +8,7 @@ from apps.core.permissions import TenantResolvedAndStaff
 
 from academy.adapters.db.django import repositories_video as video_repo
 from ..policy import is_video_progress_complete
+from ..models import AccessMode, Video
 from ..services.access_resolver import resolve_access_modes_prefetched
 
 
@@ -19,7 +21,10 @@ class VideoPolicyImpactAPIView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
 
     def get(self, request, video_id: int):
-        video = video_repo.video_get_by_id_with_relations(video_id)
+        video = get_object_or_404(
+            Video.objects.select_related("session__lecture"), pk=video_id,
+            tenant=request.tenant, session__lecture__tenant=request.tenant,
+        )
         enrollments = video_repo.enrollment_filter_by_lecture_active(video.session.lecture)
         perms = {p.enrollment_id: p for p in video_repo.get_video_access_for_video(video)}
         progresses = {p.enrollment_id: p for p in video_repo.get_video_progresses_for_video(video)}
@@ -50,7 +55,9 @@ class VideoPolicyImpactAPIView(APIView):
             # Legacy rule for backward compatibility
             rule = perm.rule if perm else "free"
             effective = rule
-            if rule == "once" and completed:
+            if access_mode == AccessMode.BLOCKED:
+                effective = "blocked"
+            elif rule == "once" and completed:
                 effective = "free"
 
             lecture = getattr(video.session, "lecture", None) if video.session else None

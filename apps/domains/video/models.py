@@ -81,6 +81,8 @@ class Video(TimestampModel):
         db_index=True,
         help_text="접근 범위: ENROLLED(수강생 전용) / PUBLIC(테넌트 내 전체 학생)",
     )
+    # NULL preserves ordinary access on existing videos and old-version inserts.
+    attendance_allowed_statuses = models.JSONField(null=True, blank=True, editable=False)
 
     tenant = models.ForeignKey(
         "core.Tenant",
@@ -742,6 +744,19 @@ class VideoReviewWatchStream(models.Model):
     playback_position_ms = models.PositiveBigIntegerField(null=True)
     prepared_until = models.DateTimeField(null=True)
     closed = models.BooleanField(default=False)
+
+
+class VideoWatchRequest(models.Model):
+    """A reversible in-app prompt. Never a playback grant or an outbound message."""
+
+    video = models.ForeignKey(Video, on_delete=models.CASCADE, related_name="+")
+    enrollment = models.ForeignKey("enrollment.Enrollment", on_delete=models.CASCADE, related_name="+")
+    requested_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["video", "enrollment"], name="uniq_video_watch_request"),
+        ]
 
 
 class VideoProgress(models.Model):

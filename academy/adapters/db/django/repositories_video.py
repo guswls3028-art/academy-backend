@@ -267,7 +267,8 @@ def get_enrollments_for_lecture_active(lecture):
     from apps.domains.students.ordering import student_name_codepoint_ordering
 
     return (
-        Enrollment.objects.filter(lecture=lecture, status="ACTIVE")
+        Enrollment.objects.filter(lecture=lecture, status="ACTIVE", tenant_id=lecture.tenant_id,
+                                  student__tenant_id=lecture.tenant_id, student__deleted_at__isnull=True)
         .select_related("student")
         .order_by(*student_name_codepoint_ordering(
             ("student__name", "student_id", "id"),
@@ -288,7 +289,7 @@ def get_video_access_for_video(video):
 
 def get_attendance_for_session(session):
     from apps.domains.attendance.models import Attendance
-    return Attendance.objects.filter(session=session)
+    return Attendance.objects.filter(session=session, tenant_id=session.lecture.tenant_id)
 
 
 def get_enrollments_for_lecture(lecture):
@@ -481,7 +482,10 @@ def video_update(video_id, **kwargs):
 
 def enrollment_filter_by_lecture_active(lecture):
     from apps.domains.enrollment.models import Enrollment
-    return Enrollment.objects.filter(lecture=lecture, status="ACTIVE").select_related("student")
+    return Enrollment.objects.filter(
+        lecture=lecture, status="ACTIVE", tenant_id=lecture.tenant_id,
+        student__tenant_id=lecture.tenant_id, student__deleted_at__isnull=True,
+    ).select_related("student")
 
 
 def enrollment_get_by_id(enrollment_id):
@@ -517,7 +521,7 @@ def attendance_filter_session(session):
 
 def attendance_filter_session_enrollment(session, enrollment):
     from apps.domains.attendance.models import Attendance
-    return Attendance.objects.filter(session=session, enrollment=enrollment)
+    return Attendance.objects.filter(session=session, enrollment=enrollment, tenant_id=enrollment.tenant_id)
 
 
 def public_video_attendance(session, enrollment):
