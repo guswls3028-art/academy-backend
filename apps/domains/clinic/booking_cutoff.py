@@ -28,6 +28,15 @@ def booking_cutoff_at(tenant, start):
     return timezone.make_aware(deadline, timezone.get_default_timezone())
 
 
+def booking_window_state(session, now=None):
+    now = now or timezone.now()
+    if getattr(session, "booking_opens_at", None) and now < session.booking_opens_at:
+        return "before"
+    if getattr(session, "booking_closes_at", None) and now >= session.booking_closes_at:
+        return "closed"
+    return "open"
+
+
 def student_booking_status(tenant, session, start_time, end_time):
     """Use the chosen arrival in range mode; staff writes never enter this policy."""
     from .models import SessionParticipant
@@ -38,6 +47,11 @@ def student_booking_status(tenant, session, start_time, end_time):
         if start_time is not None else session_window(session)
     )
     now = timezone.now()
+    state = booking_window_state(session, now)
+    if state == "before":
+        raise ValidationError({"booking_cutoff": "아직 이 회차의 접수 시작 전입니다."})
+    if state == "closed":
+        raise ValidationError({"booking_cutoff": "이 회차의 접수가 마감되었습니다."})
     if now >= timezone.make_aware(end, timezone.get_default_timezone()):
         raise ValidationError({"booking_cutoff": "이미 종료된 시간대는 신청할 수 없습니다."})
     if tenant.clinic_booking_cutoff_mode == "none":

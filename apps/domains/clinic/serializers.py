@@ -1,14 +1,17 @@
 # PATH: apps/domains/clinic/serializers.py
 
 from datetime import datetime, timedelta
+from functools import cached_property
 from django.conf import settings
+from django.db import transaction
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from .models import Session, SessionParticipant, Test, Submission
-from .booking_cutoff import booking_cutoff_at, cutoff_settings
+from .booking_cutoff import booking_cutoff_at, booking_window_state, cutoff_settings
 from .contracts import clinic_notification_teachers, teacher_mobile
 from .services.lifecycle import booking_availability_for_session
+from .services.booking_limits import protect_existing_seats, validate_booking_limits
 from .time_ranges import (
     manual_reminder_until,
     participant_booking_window,
@@ -21,9 +24,11 @@ from apps.core.permissions import is_effective_staff
 from apps.support.clinic.session_dependencies import (
     active_students_for_clinic_tenant,
     clinic_highlight_map_for_enrollments,
+    clinic_seat_enrollments,
     empty_enrollment_queryset,
     empty_lecture_queryset,
     enrollments_for_clinic_tenant,
+    get_student_for_clinic_request,
     lectures_for_tenant,
     sections_for_tenant,
     student_has_current_required_clinic_target,
@@ -41,7 +46,22 @@ class NotificationTeacherField(serializers.IntegerField):
         return user_id
 
 
+class ClinicLectureLimitSerializer(serializers.Serializer):
+    lecture_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    max_participants = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
+
+
+class ClinicLectureAvailabilitySerializer(ClinicLectureLimitSerializer):
+    lecture_title = serializers.CharField()
+    enrollment_id = serializers.IntegerField(allow_null=True)
+    remaining_capacity = serializers.IntegerField(min_value=0)
+
+
 class ClinicSessionSerializer(serializers.ModelSerializer):
+    expected_updated_at = serializers.DateTimeField(write_only=True, required=False)
+    lecture_limits = ClinicLectureLimitSerializer(many=True, required=False)
+    lecture_availability = ClinicLectureAvailabilitySerializer(many=True, read_only=True)
+    booking_window_state = serializers.ChoiceField(choices=("before", "open", "closed"), read_only=True)
     notification_teacher_id = NotificationTeacherField(
         required=False, allow_null=True, help_text="담당 교직원 ID. 교직원 요청에서만 제공됩니다.",
     )
@@ -66,7 +86,7 @@ class ClinicSessionSerializer(serializers.ModelSerializer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._range_available_slots = {}
+        self._availability = {}
         request = self.context.get("request")
         schema_request = getattr(self.context.get("view"), "swagger_fake_view", False)
         if not schema_request and not is_effective_staff(getattr(request, "user", None), getattr(request, "tenant", None)):
@@ -100,7 +120,37 @@ class ClinicSessionSerializer(serializers.ModelSerializer):
         tenant = getattr(self.context.get("request"), "tenant", None) or instance.tenant
         cutoff = booking_cutoff_at(tenant, session_window(instance)[0])
         result.update(cutoff_settings(tenant), booking_cutoff_at=cutoff.isoformat() if cutoff else None)
+        result.update(self.booking_details(instance))
         return result
+
+    @cached_property
+    def seat_enrollments(self):
+        request = self.context.get("request")
+        tenant = getattr(request, "tenant", None)
+        if not tenant:
+            return {}
+        if is_effective_staff(request.user, tenant):
+            return None
+        student = get_student_for_clinic_request(request)
+        return clinic_seat_enrollments(tenant, student) if student else {}
+
+    def _get_availability(self, session):
+        if session.pk not in self._availability:
+            self._availability[session.pk] = booking_availability_for_session(
+                tenant=session.tenant_id, session=session,
+                enrollments=self.seat_enrollments if session.lecture_limits else None,
+            )
+        return self._availability[session.pk]
+
+    def booking_details(self, session):
+        data = self._get_availability(session) if session.lecture_limits else {}
+        return {
+            "booking_opens_at": self.fields["booking_opens_at"].to_representation(session.booking_opens_at),
+            "booking_closes_at": self.fields["booking_closes_at"].to_representation(session.booking_closes_at),
+            "booking_window_state": booking_window_state(session),
+            "lecture_limits": data.get("lecture_limits", []),
+            "lecture_availability": data.get("lecture_availability", []),
+        }
 
     def validate(self, attrs):
         instance = self.instance
@@ -223,7 +273,19 @@ class ClinicSessionSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "duration_minutes": "다음 날까지 이어지는 예약은 안전 배포 완료 후 활성화됩니다."
             })
+        validate_booking_limits(attrs, instance=instance, tenant=tenant)
         return attrs
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        recheck = (
+            validated_data.get("max_participants", instance.max_participants) != instance.max_participants
+            or ("lecture_limits" in validated_data and bool(validated_data["lecture_limits"]))
+        )
+        session = super().update(instance, validated_data)
+        if recheck:
+            protect_existing_seats(session)
+        return session
 
     def get_participant_count(self, obj: Session):
         return getattr(obj, "participant_count", 0)
@@ -242,20 +304,15 @@ class ClinicSessionSerializer(serializers.ModelSerializer):
         return session_window(obj)[1].date()
 
     def get_available_slots(self, obj):
-        if obj.booking_mode == "time_range" and obj.max_participants is not None:
-            if obj.pk not in self._range_available_slots:
-                availability = booking_availability_for_session(tenant=obj.tenant_id, session=obj)
-                self._range_available_slots[obj.pk] = max(
-                    (slot["remaining_capacity"] for slot in availability["slots"]), default=0,
-                )
-            return self._range_available_slots[obj.pk]
+        if obj.booking_mode == "time_range" or obj.lecture_limits:
+            return max((slot["remaining_capacity"] for slot in self._get_availability(obj)["slots"]), default=0)
         cnt = getattr(obj, "booked_count", None)
         if obj.max_participants is None or cnt is None:
             return None
         return max(obj.max_participants - cnt, 0)
 
     def get_is_full(self, obj):
-        if obj.booking_mode == "time_range":
+        if obj.booking_mode == "time_range" or obj.lecture_limits:
             return self.get_available_slots(obj) == 0
         cnt = getattr(obj, "booked_count", None)
         if obj.max_participants is None or cnt is None:
@@ -649,6 +706,9 @@ class ClinicSessionParticipantBulkCreateSerializer(serializers.Serializer):
         min_length=1,
         max_length=20,
     )
+    session_enrollments = serializers.DictField(
+        child=serializers.IntegerField(min_value=1, max_value=2**63 - 1), required=False, default=dict,
+    )
     student_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
         required=False,
@@ -680,6 +740,8 @@ class ClinicSessionParticipantBulkCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         session_ids = attrs["session_ids"]
+        if set(attrs.get("session_enrollments", {})) - {str(pk) for pk in session_ids}:
+            raise serializers.ValidationError({"session_enrollments": "선택한 회차의 수강만 지정해 주세요."})
         student_ids = attrs.get("student_ids", [])
         enrollment_ids = attrs.get("enrollment_ids", [])
         if len(set(session_ids)) != len(session_ids):
@@ -734,6 +796,9 @@ class ClinicSessionBulkCreateSerializer(serializers.Serializer):
     POST /clinic/sessions/bulk-create/ 전용 직렬화기
     - dates 배열 (최대 20일) + 공통 세션 필드
     """
+    booking_opens_at = serializers.DateTimeField(required=False, allow_null=True)
+    booking_closes_at = serializers.DateTimeField(required=False, allow_null=True)
+    lecture_limits = ClinicLectureLimitSerializer(many=True, required=False)
     notification_teacher_id = NotificationTeacherField(required=False, allow_null=True)
     title = serializers.CharField(required=False, allow_blank=True, default="")
     start_time = serializers.TimeField()
@@ -832,6 +897,7 @@ class ClinicSessionBulkCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 "duration_minutes": "다음 날까지 이어지는 예약은 안전 배포 완료 후 활성화됩니다."
             })
+        validate_booking_limits(attrs, tenant=tenant)
         return attrs
 
 

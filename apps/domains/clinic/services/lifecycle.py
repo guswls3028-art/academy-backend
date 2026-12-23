@@ -24,6 +24,13 @@ from apps.domains.clinic.time_ranges import (
     session_window,
 )
 from apps.domains.clinic.booking_cutoff import student_booking_status
+from apps.domains.clinic.services.booking_limits import (
+    Conflict,
+    assert_session_capacity as _assert_session_capacity,
+    booking_availability_for_session as booking_availability_for_session,
+    occupied_statuses,
+    resolve_seat,
+)
 from apps.support.clinic.session_dependencies import (
     active_students_for_clinic_tenant,
     active_enrolled_lecture_ids_for_student,
@@ -38,12 +45,6 @@ from apps.support.clinic.session_dependencies import (
     send_clinic_event_notification,
     student_has_current_required_clinic_target,
 )
-
-
-class Conflict(APIException):
-    status_code = 409
-    default_detail = "요청이 현재 데이터 상태와 충돌합니다."
-    default_code = "conflict"
 
 
 class ClinicNotificationOutboxUnavailable(APIException):
@@ -742,13 +743,36 @@ def change_participant_status(
     if next_status not in allowed_statuses:
         raise ValidationError({"detail": f"Invalid status: {next_status}"})
 
-    if request_student:
-        request_student = (
-            active_students_for_clinic_tenant(tenant)
-            .select_for_update()
-            .get(pk=request_student.pk)
-        )
+    identity = SessionParticipant.objects.filter(
+        pk=participant_id, tenant=tenant, student__deleted_at__isnull=True,
+    ).values("student_id", "session_id", "status").first()
+    if not identity:
+        raise NotFound("예약을 찾을 수 없습니다.")
+    if request_student and request_student.pk != identity["student_id"]:
+        raise PermissionDenied("다른 학생의 예약을 수정할 수 없습니다.")
+    # Follow the booking order before locking the participant. A reinstatement
+    # competes for the same last seat as a new reservation by another student.
+    student = active_students_for_clinic_tenant(tenant).select_for_update().filter(pk=identity["student_id"]).first()
+    if not student:
+        raise NotFound("예약을 찾을 수 없습니다.")
+    # QR check-in already owns the participant. A confirmed arrival can
+    # only release a seat (fixed) or keep it (range), so avoid reversing
+    # the session -> participant order used by seat attribution.
+    confirmed_arrival = (
+        identity["status"] == SessionParticipant.Status.BOOKED
+        and next_status == SessionParticipant.Status.ATTENDED
+    )
+    session = None
+    if identity["session_id"] and not confirmed_arrival:
+        session = Session.objects.select_for_update().filter(pk=identity["session_id"], tenant=tenant).first()
+        if not session:
+            raise NotFound("예약을 찾을 수 없습니다.")
     participant = _locked_participant(tenant=tenant, participant_id=participant_id)
+    if (
+        participant.student_id != student.pk or participant.session_id != identity["session_id"]
+        or (confirmed_arrival and participant.status != identity["status"])
+    ):
+        raise Conflict("예약이 변경되었습니다. 명단을 다시 확인해 주세요.")
     if request_student and participant.student_id != request_student.id:
         raise PermissionDenied("다른 학생의 예약을 수정할 수 없습니다.")
     if (
@@ -787,6 +811,29 @@ def change_participant_status(
         if not cancel_policy.allowed:
             raise Conflict(cancel_policy.reason)
 
+    if session and next_status in occupied_statuses(session) and previous_status not in occupied_statuses(session):
+        _validated_booking_range(
+            session=session, booking_start_time=participant.booking_start_time,
+            booking_end_time=participant.booking_end_time,
+        )
+        if session.lecture_limits:
+            if not participant.enrollment_id:
+                raise Conflict("이전 예약의 수강을 찾을 수 없습니다. 새로 등록해 주세요.")
+            _, lecture_id = resolve_seat(
+                tenant=tenant, session=session, student=student, enrollment_id=participant.enrollment_id,
+            )
+            if participant.seat_lecture_id and participant.seat_lecture_id != lecture_id:
+                raise Conflict("이전 예약의 강의가 변경되었습니다. 새로 등록해 주세요.")
+            participant.seat_lecture_id = lecture_id
+        _assert_session_capacity(
+            tenant=tenant, session=session, seat_lecture_id=participant.seat_lecture_id,
+            booking_start_time=participant.booking_start_time, booking_end_time=participant.booking_end_time,
+            exclude_participant_id=participant.pk,
+        )
+        _assert_no_active_duplicate(
+            tenant=tenant, student=student, session=session, exclude_participant_id=participant.pk,
+            booking_start_time=participant.booking_start_time, booking_end_time=participant.booking_end_time,
+        )
     changed_at = timezone.now()
     participant.status = next_status
     participant.status_changed_at = changed_at
@@ -810,6 +857,8 @@ def change_participant_status(
         "is_late",
         "updated_at",
     ]
+    if session and session.lecture_limits and participant.seat_lecture_id:
+        update_fields.append("seat_lecture_id")
     participant.save(update_fields=update_fields)
     if next_status in (
         SessionParticipant.Status.ATTENDED,
@@ -1235,133 +1284,6 @@ def _clinic_reason_for_enrollment(*, tenant, enrollment_id: int | None) -> str |
     return clinic_reason_for_unresolved_auto_links(tenant, enrollment_id)
 
 
-def _assert_session_capacity(
-    *,
-    tenant,
-    session,
-    booking_start_time=None,
-    booking_end_time=None,
-) -> None:
-    if not session or session.max_participants is None:
-        return
-    active = SessionParticipant.objects.filter(
-        tenant=tenant,
-        session=session,
-        status__in=(
-            SessionParticipant.Status.BOOKED,
-            SessionParticipant.Status.PENDING,
-        ),
-    )
-    if session.booking_mode == "fixed_slot":
-        if active.count() >= session.max_participants:
-            raise Conflict("해당 클리닉은 정원이 마감되었습니다.")
-        return
-
-    if booking_start_time is None or booking_end_time is None:
-        raise ValidationError({"booking_time": "예약 시작과 종료 시간을 입력해 주세요."})
-    ranged_active = list(SessionParticipant.objects.filter(
-        tenant=tenant,
-        session=session,
-        status__in=(
-            SessionParticipant.Status.PENDING,
-            SessionParticipant.Status.BOOKED,
-            SessionParticipant.Status.ATTENDED,
-        ),
-    ).only("booking_start_time", "booking_end_time"))
-    cursor, end = booking_window(
-        session=session,
-        start_time=booking_start_time,
-        end_time=booking_end_time,
-    )
-    step = datetime.timedelta(minutes=int(session.booking_interval_minutes))
-    while cursor < end:
-        next_cursor = min(cursor + step, end)
-        concurrent = 0
-        for participant in ranged_active:
-            if participant.booking_start_time is None or participant.booking_end_time is None:
-                concurrent += 1
-                continue
-            participant_start, participant_end = booking_window(
-                session=session,
-                start_time=participant.booking_start_time,
-                end_time=participant.booking_end_time,
-            )
-            concurrent += ranges_overlap(
-                participant_start,
-                participant_end,
-                cursor,
-                next_cursor,
-            )
-        if concurrent >= session.max_participants:
-            raise Conflict("해당 클리닉은 선택한 시간의 정원이 마감되었습니다.")
-        cursor = next_cursor
-
-
-def booking_availability_for_session(*, tenant, session: Session) -> dict[str, Any]:
-    """Return tenant-scoped interval capacity without exposing participant identity."""
-
-    interval = int(session.booking_interval_minutes)
-    start, end = session_window(session)
-    slots = []
-    active = getattr(session, "booking_capacity_participants", None)
-    if active is None or session.booking_mode == "fixed_slot":
-        active = list(SessionParticipant.objects.filter(
-            tenant=tenant,
-            session=session,
-            status__in=(
-                SessionParticipant.Status.PENDING,
-                SessionParticipant.Status.BOOKED,
-                *([SessionParticipant.Status.ATTENDED] if session.booking_mode == "time_range" else []),
-            ),
-        ).only("booking_start_time", "booking_end_time"))
-    cursor = start
-    while cursor < end:
-        if session.booking_mode == "time_range" and end - cursor < datetime.timedelta(minutes=interval):
-            # Historical sessions may predate duration alignment validation.
-            # A trailing partial interval cannot satisfy the booking grid.
-            break
-        next_cursor = min(cursor + datetime.timedelta(minutes=interval), end)
-        if session.booking_mode == "time_range":
-            used = 0
-            for participant in active:
-                if participant.booking_start_time is None or participant.booking_end_time is None:
-                    used += 1
-                    continue
-                participant_start, participant_end = booking_window(
-                    session=session,
-                    start_time=participant.booking_start_time,
-                    end_time=participant.booking_end_time,
-                )
-                used += ranges_overlap(
-                    participant_start,
-                    participant_end,
-                    cursor,
-                    next_cursor,
-                )
-        else:
-            used = len(active)
-        slots.append({
-            "start_date": cursor.date().isoformat(),
-            "end_date": next_cursor.date().isoformat(),
-            "start_time": cursor.time().strftime("%H:%M"),
-            "end_time": next_cursor.time().strftime("%H:%M"),
-            "remaining_capacity": max(int(session.max_participants) - used, 0),
-        })
-        cursor = next_cursor
-    return {
-        "booking_mode": session.booking_mode,
-        "interval_minutes": interval,
-        "max_stay_minutes": int(session.booking_max_stay_minutes),
-        "window": {
-            "start_date": start.date().isoformat(),
-            "end_date": end.date().isoformat(),
-            "start_time": start.time().strftime("%H:%M"),
-            "end_time": end.time().strftime("%H:%M"),
-        },
-        "slots": slots,
-    }
-
-
 def _assert_no_active_duplicate(
     *,
     tenant,
@@ -1504,13 +1426,21 @@ def create_participant(
         booking_end_time=validated_data.get("booking_end_time"),
     )
     late_request = False
+    if request_student or (session and session.lecture_limits):
+        _validate_student_session_eligibility(tenant=tenant, student=student, session=session)
     if request_student:
-        _validate_student_session_eligibility(tenant=tenant, student=request_student, session=session)
         requested_status, late_request = student_booking_status(tenant, session, booking_start_time, booking_end_time)
+    seat_lecture_id = None
+    if session and session.lecture_limits:
+        enrollment_id, seat_lecture_id = resolve_seat(
+            tenant=tenant, student=student, session=session,
+            enrollment_id=enrollment_id or validated_data.get("seat_enrollment_id"),
+        )
     if session:
         _assert_session_capacity(
             tenant=tenant,
             session=session,
+            seat_lecture_id=seat_lecture_id,
             booking_start_time=booking_start_time,
             booking_end_time=booking_end_time,
         )
@@ -1539,7 +1469,7 @@ def create_participant(
         participant_role = "target"
     participant_role = validated_data.get("participant_role") or participant_role
 
-    if request_student or (not enrollment_id and student):
+    if not seat_lecture_id and (request_student or (not enrollment_id and student)):
         enrollment_id = _preferred_active_enrollment_id(
             tenant=tenant,
             student=student,
@@ -1578,6 +1508,7 @@ def create_participant(
             source=source,
             status=default_status,
             enrollment_id=enrollment_id,
+            seat_lecture_id=seat_lecture_id,
             participant_role=participant_role,
             clinic_reason=clinic_reason,
             memo=memo,
@@ -1604,6 +1535,7 @@ def create_participants_bulk(
     session_ids: list[int],
     student_ids: list[int] | None = None,
     enrollment_ids: list[int] | None = None,
+    session_enrollments: dict[str, int] | None = None,
     request_student=None,
     student_request_memo: str = "",
     memo: str = "",
@@ -1618,6 +1550,8 @@ def create_participants_bulk(
     requested_enrollment_ids = [
         int(enrollment_id) for enrollment_id in (enrollment_ids or [])
     ]
+    if session_enrollments and not request_student:
+        raise ValidationError({"session_enrollments": "교직원은 수강 대상 목록으로 추가해 주세요."})
     if request_student is not None:
         if requested_student_ids or requested_enrollment_ids:
             raise PermissionDenied("다른 학생의 클리닉 예약을 신청할 수 없습니다.")
@@ -1727,6 +1661,7 @@ def create_participants_bulk(
                 "session": session,
                 "student": student,
                 "enrollment": enrollment,
+                "seat_enrollment_id": (session_enrollments or {}).get(str(session.pk)),
                 "student_request_memo": student_request_memo,
                 "memo": memo,
                 "preferred_start_time": preferred_start_time,
@@ -1767,6 +1702,7 @@ def change_participant_booking(
     preferred_end_time=None,
     booking_start_time=None,
     booking_end_time=None,
+    enrollment_id=None,
 ) -> ParticipantWriteResult:
     if not new_session_id:
         raise ValidationError({"detail": "new_session_id가 필요합니다."})
@@ -1842,9 +1778,15 @@ def change_participant_booking(
         booking_start_time=booking_start_time,
         booking_end_time=booking_end_time,
     )
+    seat_lecture_id = None
+    if new_session.lecture_limits:
+        enrollment_id, seat_lecture_id = resolve_seat(
+            tenant=tenant, student=booking_student, session=new_session, enrollment_id=enrollment_id,
+        )
     _assert_session_capacity(
         tenant=tenant,
         session=new_session,
+        seat_lecture_id=seat_lecture_id,
         booking_start_time=booking_start_time,
         booking_end_time=booking_end_time,
     )
@@ -1878,12 +1820,13 @@ def change_participant_booking(
             next_student_request_memo = old_booking.student_request_memo
         next_staff_memo = old_booking.staff_memo
 
-    enrollment_id = _preferred_active_enrollment_id(
-        tenant=tenant,
-        student=booking_student,
-        session=new_session,
-        preferred_enrollment_id=old_booking.enrollment_id,
-    )
+    if not seat_lecture_id:
+        enrollment_id = _preferred_active_enrollment_id(
+            tenant=tenant,
+            student=booking_student,
+            session=new_session,
+            preferred_enrollment_id=old_booking.enrollment_id,
+        )
     if not is_staff_change and enrollment_id is None:
         raise PermissionDenied("변경할 수 있는 활성 수강이 없습니다.")
 
@@ -1899,6 +1842,7 @@ def change_participant_booking(
                 else SessionParticipant.Source.STUDENT_REQUEST
             ),
             enrollment_id=enrollment_id,
+            seat_lecture_id=seat_lecture_id,
             participant_role="manual",
             clinic_reason=(
                 old_booking.clinic_reason if old_booking.enrollment_id == enrollment_id

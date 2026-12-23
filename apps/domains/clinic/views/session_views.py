@@ -11,7 +11,7 @@ from django.utils.dateparse import parse_date
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import serializers
@@ -20,14 +20,19 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 
 from ..models import Session, SessionParticipant
-from ..serializers import ClinicSessionSerializer
+from ..serializers import (
+    ClinicLectureAvailabilitySerializer, ClinicLectureLimitSerializer,
+    ClinicSessionBulkCreateSerializer, ClinicSessionSerializer,
+)
 from ..filters import SessionFilter
 
-from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff
+from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff, is_effective_staff
 from apps.api.common.query_params import parse_query_int
 from apps.support.clinic.session_dependencies import (
     active_enrolled_lecture_ids_for_student,
+    active_students_for_clinic_tenant,
     cancel_pending_clinic_participant_reminders,
+    clinic_seat_enrollment_rows,
     get_student_for_clinic_request,
     lectures_for_tenant,
     sections_for_tenant,
@@ -35,6 +40,7 @@ from apps.support.clinic.session_dependencies import (
     unresolve_legacy_booking_links_for_session_delete,
 )
 from ..services.lifecycle import booking_availability_for_session
+from ..services.booking_limits import Conflict
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +56,7 @@ class ClinicAvailabilitySlotSerializer(serializers.Serializer):
     start_time = serializers.TimeField(format="%H:%M")
     end_time = serializers.TimeField(format="%H:%M")
     remaining_capacity = serializers.IntegerField(min_value=0)
+    lecture_remaining = serializers.DictField(child=serializers.IntegerField(min_value=0), required=False)
 
 
 class ClinicAvailabilityWindowSerializer(serializers.Serializer):
@@ -59,7 +66,19 @@ class ClinicAvailabilityWindowSerializer(serializers.Serializer):
     end_time = serializers.TimeField(format="%H:%M")
 
 
+class ClinicSeatEnrollmentSerializer(serializers.Serializer):
+    student_id = serializers.IntegerField()
+    lecture_id = serializers.IntegerField()
+    enrollment_id = serializers.IntegerField()
+
+
 class ClinicAvailabilityResponseSerializer(serializers.Serializer):
+    eligible_enrollments = ClinicSeatEnrollmentSerializer(many=True, required=False)
+    booking_opens_at = serializers.DateTimeField(allow_null=True)
+    booking_closes_at = serializers.DateTimeField(allow_null=True)
+    booking_window_state = serializers.ChoiceField(choices=("before", "open", "closed"))
+    lecture_limits = ClinicLectureLimitSerializer(many=True)
+    lecture_availability = ClinicLectureAvailabilitySerializer(many=True)
     booking_mode = serializers.ChoiceField(choices=("fixed_slot", "time_range"))
     interval_minutes = serializers.ChoiceField(choices=(30, 60))
     max_stay_minutes = serializers.IntegerField(min_value=30)
@@ -152,14 +171,20 @@ class SessionViewSet(viewsets.ModelViewSet):
         return Prefetch(
             "participants",
             queryset=SessionParticipant.objects.filter(
-                tenant=tenant,
-                session__booking_mode="time_range",
-                status__in=(
-                    SessionParticipant.Status.PENDING,
-                    SessionParticipant.Status.BOOKED,
-                    SessionParticipant.Status.ATTENDED,
+                Q(
+                    session__booking_mode="time_range",
+                    status__in=(
+                        SessionParticipant.Status.PENDING,
+                        SessionParticipant.Status.BOOKED,
+                        SessionParticipant.Status.ATTENDED,
+                    ),
+                ) | Q(
+                    session__booking_mode="fixed_slot",
+                    session__lecture_limits__isnull=False,
+                    status__in=(SessionParticipant.Status.PENDING, SessionParticipant.Status.BOOKED),
                 ),
-            ).only("session_id", "booking_start_time", "booking_end_time"),
+                tenant=tenant,
+            ).only("session_id", "seat_lecture_id", "booking_start_time", "booking_end_time"),
             to_attr="booking_capacity_participants",
         )
 
@@ -225,6 +250,8 @@ class SessionViewSet(viewsets.ModelViewSet):
 
         # 학생 조회 시: 본인 조건에 맞는 세션만 노출
         student = get_student_for_clinic_request(self.request)
+        if not student and not is_effective_staff(self.request.user, tenant):
+            return qs.none()
         if student:
             # 학년 필터: 학년 미설정 학생은 제한 없는 세션만
             if student.grade:
@@ -324,6 +351,8 @@ class SessionViewSet(viewsets.ModelViewSet):
                 tenant=tenant,
             )
             if locked_session.updated_at != expected_updated_at:
+                if "expected_updated_at" in self.request.data:
+                    raise Conflict("회차 설정이 바뀌었습니다. 새로고침 후 다시 확인해 주세요.")
                 raise serializers.ValidationError({
                     "session": "클리닉 일정이 변경되었습니다. 화면을 새로고침한 뒤 다시 시도해 주세요."
                 })
@@ -367,7 +396,7 @@ class SessionViewSet(viewsets.ModelViewSet):
                 tenant=tenant,
             )
             participants = list(
-                SessionParticipant.objects.select_for_update()
+                SessionParticipant.objects.select_for_update(of=("self",))
                 .select_related("student", "session")
                 .filter(tenant=tenant, session=locked_session)
                 .order_by("id")
@@ -593,6 +622,9 @@ class SessionViewSet(viewsets.ModelViewSet):
                 "booking_interval_minutes": s.booking_interval_minutes,
                 "booking_max_stay_minutes": s.booking_max_stay_minutes,
                 "is_full": capacity_serializer.get_is_full(s),
+                "available_slots": capacity_serializer.get_available_slots(s),
+                "updated_at": s.updated_at,
+                **capacity_serializer.booking_details(s),
             }
             for s in qs
         ]
@@ -618,19 +650,54 @@ class SessionViewSet(viewsets.ModelViewSet):
         return Response([x for x in qs if x])
 
     @extend_schema(
-        parameters=[OpenApiParameter("id", OpenApiTypes.INT, OpenApiParameter.PATH)],
+        parameters=[
+            OpenApiParameter("id", OpenApiTypes.INT, OpenApiParameter.PATH),
+            OpenApiParameter("student_id", OpenApiTypes.INT, description="교직원이 선택한 학생의 수강별 잔여석"),
+            OpenApiParameter("student_ids", OpenApiTypes.STR, description="교직원용 수강 목록. 쉼표로 구분한 학생 ID 최대 100개"),
+        ],
         responses={200: ClinicAvailabilityResponseSerializer},
     )
     @action(detail=True, methods=["get"])
     def availability(self, request, pk=None):
         session = self.get_object()
-        return Response(
-            booking_availability_for_session(
-                tenant=request.tenant,
-                session=session,
-            )
-        )
+        enrollments = self.get_serializer().seat_enrollments if session.lecture_limits else None
+        selected = {"student_id", "student_ids"} & request.query_params.keys()
+        eligible = None
+        if selected:
+            if not is_effective_staff(request.user, request.tenant):
+                raise PermissionDenied()
+            if len(selected) > 1:
+                raise serializers.ValidationError({"student_ids": "학생 한 명 또는 목록 중 하나만 지정해 주세요."})
+            key = selected.pop()
+            ids = serializers.ListField(
+                child=serializers.IntegerField(min_value=1, max_value=2**63 - 1),
+                min_length=1, max_length=100 if key == "student_ids" else 1,
+            ).run_validation(request.query_params[key].split(","))
+            students = list(active_students_for_clinic_tenant(request.tenant).filter(
+                pk__in=set(ids),
+            ).only("pk", "grade", "school_type"))
+            if len(students) != len(set(ids)):
+                raise Http404
+            students = [
+                student for student in students
+                if (not session.target_grade or session.target_grade == student.grade)
+                and (not session.target_school_type or session.target_school_type == student.school_type)
+            ]
+            target_ids = {lecture.id for lecture in session.target_lectures.all() if lecture.tenant_id == request.tenant.pk}
+            seats = {row["lecture_id"] for row in session.lecture_limits or []}
+            rows = clinic_seat_enrollment_rows(request.tenant, students).filter(
+                lecture_id__in=target_ids & seats,
+            ).order_by("student_id", "lecture_id").values("student_id", "lecture_id", enrollment_id=F("id"))
+            if key == "student_id":
+                enrollments = {row["lecture_id"]: row["enrollment_id"] for row in rows}
+            else:
+                eligible = list(rows)
+        data = booking_availability_for_session(tenant=request.tenant, session=session, enrollments=enrollments)
+        if eligible is not None:
+            data["eligible_enrollments"] = eligible
+        return Response(data)
 
+    @extend_schema(request=ClinicSessionBulkCreateSerializer)
     @action(detail=False, methods=["post"], url_path="bulk-create")
     def bulk_create(self, request, *args, **kwargs):
         """
@@ -653,8 +720,6 @@ class SessionViewSet(viewsets.ModelViewSet):
             return self._bulk_create_with_locked_policy(request, tenant)
 
     def _bulk_create_with_locked_policy(self, request, tenant):
-        from ..serializers import ClinicSessionBulkCreateSerializer
-
         ser = ClinicSessionBulkCreateSerializer(
             data=request.data,
             context={"request": request},
@@ -725,6 +790,9 @@ class SessionViewSet(viewsets.ModelViewSet):
                         duration_minutes=data["duration_minutes"],
                         location=data["location"],
                         max_participants=data["max_participants"],
+                        booking_opens_at=data.get("booking_opens_at"),
+                        booking_closes_at=data.get("booking_closes_at"),
+                        lecture_limits=data.get("lecture_limits") or None,
                         target_grade=data.get("target_grade"),
                         target_school_type=data.get("target_school_type"),
                         section=section_obj,

@@ -67,6 +67,18 @@ class ClinicRecipientActionSerializer(serializers.Serializer):
     send_to = serializers.ChoiceField(choices=CLINIC_RECIPIENT_TARGETS)
 
 
+class ClinicBookingChangeSerializer(serializers.Serializer):
+    new_session_id = serializers.IntegerField(min_value=1)
+    enrollment_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    booking_start_time = serializers.TimeField(required=False, allow_null=True)
+    booking_end_time = serializers.TimeField(required=False, allow_null=True)
+    preferred_start_time = serializers.TimeField(required=False, allow_null=True)
+    preferred_end_time = serializers.TimeField(required=False, allow_null=True)
+    student_request_memo = serializers.CharField(required=False, allow_blank=True)
+    memo = serializers.CharField(required=False, allow_blank=True)
+    send_to = serializers.ChoiceField(choices=CLINIC_RECIPIENT_TARGETS, required=False)
+
+
 class ClinicCheckoutRequestSerializer(serializers.Serializer):
     send_to = serializers.ChoiceField(
         choices=CLINIC_RECIPIENT_TARGETS,
@@ -300,6 +312,7 @@ class ParticipantViewSet(
             return ClinicSessionParticipantBulkCreateSerializer
         return ClinicSessionParticipantSerializer
 
+    @extend_schema(request=ClinicSessionParticipantCreateSerializer, responses={201: ClinicSessionParticipantSerializer})
     @transaction.atomic
     def create(self, request, *args, **kwargs):
         """
@@ -704,6 +717,7 @@ class ParticipantViewSet(
         ).data
         return Response(out)
 
+    @extend_schema(request=ClinicBookingChangeSerializer, responses={200: ClinicSessionParticipantSerializer})
     @action(detail=True, methods=["post"], url_path="change-booking")
     @transaction.atomic
     def change_booking(self, request, pk=None):
@@ -715,6 +729,9 @@ class ParticipantViewSet(
         Request body: { "new_session_id": int, "student_request_memo": str (optional) }
         """
         new_session_id = request.data.get("new_session_id")
+        enrollment_id = serializers.IntegerField(
+            min_value=1, max_value=2**63 - 1, required=False, allow_null=True,
+        ).run_validation(request.data.get("enrollment_id"))
         memo = request.data.get("memo")
         student_request_memo = request.data.get("student_request_memo")
         try:
@@ -745,6 +762,7 @@ class ParticipantViewSet(
             tenant=tenant,
             participant_id=pk,
             new_session_id=new_session_id,
+            enrollment_id=enrollment_id,
             request_student=_get_request_student_for_clinic(request),
             actor=request.user,
             memo=memo,

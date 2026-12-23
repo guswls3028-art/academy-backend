@@ -1255,6 +1255,15 @@
         ],
         "type": "string"
       },
+      "BookingWindowStateEnum": {
+        "description": "* `before` - before\n* `open` - open\n* `closed` - closed",
+        "enum": [
+          "before",
+          "open",
+          "closed"
+        ],
+        "type": "string"
+      },
       "CategoryEccEnum": {
         "description": "* `free` - 자유\n* `tip` - 공부 팁\n* `story` - 수강 이야기\n* `question` - 질문\n* `other` - 기타",
         "enum": [
@@ -1316,11 +1325,42 @@
       },
       "ClinicAvailabilityResponse": {
         "properties": {
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "booking_mode": {
             "$ref": "#/components/schemas/ClinicAvailabilityResponseBookingModeEnum"
           },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_window_state": {
+            "$ref": "#/components/schemas/BookingWindowStateEnum"
+          },
+          "eligible_enrollments": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicSeatEnrollment"
+            },
+            "type": "array"
+          },
           "interval_minutes": {
             "$ref": "#/components/schemas/IntervalMinutesEnum"
+          },
+          "lecture_availability": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureAvailability"
+            },
+            "type": "array"
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimit"
+            },
+            "type": "array"
           },
           "max_stay_minutes": {
             "minimum": 30,
@@ -1337,8 +1377,13 @@
           }
         },
         "required": [
+          "booking_closes_at",
           "booking_mode",
+          "booking_opens_at",
+          "booking_window_state",
           "interval_minutes",
+          "lecture_availability",
+          "lecture_limits",
           "max_stay_minutes",
           "slots",
           "window"
@@ -1362,6 +1407,13 @@
           "end_time": {
             "format": "time",
             "type": "string"
+          },
+          "lecture_remaining": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
           },
           "remaining_capacity": {
             "minimum": 0,
@@ -1412,6 +1464,52 @@
         ],
         "type": "object"
       },
+      "ClinicBookingChangeRequest": {
+        "properties": {
+          "booking_end_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_start_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "enrollment_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "memo": {
+            "type": "string"
+          },
+          "new_session_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "preferred_end_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "preferred_start_time": {
+            "format": "time",
+            "nullable": true,
+            "type": "string"
+          },
+          "send_to": {
+            "$ref": "#/components/schemas/SendToEnum"
+          },
+          "student_request_memo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_session_id"
+        ],
+        "type": "object"
+      },
       "ClinicCapability": {
         "properties": {
           "read": {
@@ -1450,6 +1548,115 @@
             "writeOnly": true
           }
         },
+        "type": "object"
+      },
+      "ClinicLectureAvailability": {
+        "properties": {
+          "enrollment_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "remaining_capacity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "lecture_title",
+          "max_participants",
+          "remaining_capacity"
+        ],
+        "type": "object"
+      },
+      "ClinicLectureAvailabilityRequest": {
+        "properties": {
+          "enrollment_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_title": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "remaining_capacity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "lecture_title",
+          "max_participants",
+          "remaining_capacity"
+        ],
+        "type": "object"
+      },
+      "ClinicLectureLimit": {
+        "properties": {
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lecture_id",
+          "max_participants"
+        ],
+        "type": "object"
+      },
+      "ClinicLectureLimitRequest": {
+        "properties": {
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_participants": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lecture_id",
+          "max_participants"
+        ],
         "type": "object"
       },
       "ClinicLink": {
@@ -1791,6 +1998,25 @@
         },
         "type": "object"
       },
+      "ClinicSeatEnrollment": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "student_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "lecture_id",
+          "student_id"
+        ],
+        "type": "object"
+      },
       "ClinicSession": {
         "properties": {
           "allow_multi_slot_booking": {
@@ -1807,6 +2033,11 @@
           },
           "booked_count": {
             "readOnly": true,
+            "type": "string"
+          },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
             "type": "string"
           },
           "booking_interval_minutes": {
@@ -1830,6 +2061,19 @@
               }
             ],
             "description": "세션 생성 시 고정된 예약 방식 스냅샷입니다.\n\n* `fixed_slot` - 고정 시간대\n* `time_range` - 시간 범위"
+          },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_window_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BookingWindowStateEnum"
+              }
+            ],
+            "readOnly": true
           },
           "created_at": {
             "format": "date-time",
@@ -1870,6 +2114,19 @@
           "is_full": {
             "readOnly": true,
             "type": "string"
+          },
+          "lecture_availability": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureAvailability"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimit"
+            },
+            "type": "array"
           },
           "location": {
             "maxLength": 255,
@@ -1975,6 +2232,7 @@
         "required": [
           "available_slots",
           "booked_count",
+          "booking_window_state",
           "created_at",
           "created_by",
           "date",
@@ -1983,6 +2241,7 @@
           "has_auto_targets",
           "id",
           "is_full",
+          "lecture_availability",
           "location",
           "max_participants",
           "participant_count",
@@ -2004,6 +2263,102 @@
           "time_range"
         ],
         "type": "string"
+      },
+      "ClinicSessionBulkCreateRequest": {
+        "description": "POST /clinic/sessions/bulk-create/ 전용 직렬화기\n- dates 배열 (최대 20일) + 공통 세션 필드",
+        "properties": {
+          "allow_multi_slot_booking": {
+            "type": "boolean"
+          },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "booking_interval_minutes": {
+            "$ref": "#/components/schemas/IntervalMinutesEnum"
+          },
+          "booking_max_stay_minutes": {
+            "minimum": 30,
+            "type": "integer"
+          },
+          "booking_mode": {
+            "$ref": "#/components/schemas/ClinicAvailabilityResponseBookingModeEnum"
+          },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "dates": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "duration_minutes": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimitRequest"
+            },
+            "type": "array"
+          },
+          "location": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_participants": {
+            "default": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "notification_teacher_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "section_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "start_time": {
+            "format": "time",
+            "type": "string"
+          },
+          "target_grade": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "target_lecture_ids": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "target_school_type": {
+            "minLength": 1,
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dates",
+          "duration_minutes",
+          "location",
+          "start_time"
+        ],
+        "type": "object"
       },
       "ClinicSessionParticipant": {
         "properties": {
@@ -2190,6 +2545,11 @@
             "nullable": true,
             "type": "string"
           },
+          "seat_lecture_id": {
+            "nullable": true,
+            "readOnly": true,
+            "type": "integer"
+          },
           "self_cancel_reason": {
             "readOnly": true,
             "type": "string"
@@ -2292,6 +2652,7 @@
           "profile_photo_url",
           "recipient_contacts",
           "requested_after_cutoff",
+          "seat_lecture_id",
           "self_cancel_reason",
           "session_date",
           "session_duration_minutes",
@@ -2344,6 +2705,15 @@
             "nullable": true,
             "type": "string"
           },
+          "session_enrollments": {
+            "additionalProperties": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "session_ids": {
             "items": {
               "minimum": 1,
@@ -2388,88 +2758,6 @@
           "count",
           "participants"
         ],
-        "type": "object"
-      },
-      "ClinicSessionParticipantCreate": {
-        "description": "✅ 예약 등록(생성) 전용\n- 선생: student, enrollment_id 직접 지정 가능\n- 학생: student 생략 가능 (자동 설정), source=\"student_request\", status=\"pending\"\n- session 또는 (requested_date + requested_start_time) 중 하나 필수",
-        "properties": {
-          "booking_end_time": {
-            "description": "시간 범위 방식에서 확정된 실제 예약 종료 시각입니다.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "booking_start_time": {
-            "description": "시간 범위 방식에서 확정된 실제 예약 시작 시각입니다.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "clinic_reason": {
-            "nullable": true,
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ClinicReasonEnum"
-              },
-              {
-                "$ref": "#/components/schemas/BlankEnum"
-              },
-              {
-                "$ref": "#/components/schemas/NullEnum"
-              }
-            ]
-          },
-          "enrollment_id": {
-            "nullable": true,
-            "type": "integer"
-          },
-          "memo": {
-            "nullable": true,
-            "type": "string"
-          },
-          "participant_role": {
-            "$ref": "#/components/schemas/ParticipantRoleEnum"
-          },
-          "preferred_end_time": {
-            "description": "세션 안에서 요청한 희망 종료 시각. 실제 예약 종료 시각과 별개.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "preferred_start_time": {
-            "description": "세션 안에서 요청한 희망 시작 시각. 실제 예약 시작 시각과 별개.",
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "requested_date": {
-            "format": "date",
-            "nullable": true,
-            "type": "string"
-          },
-          "requested_start_time": {
-            "format": "time",
-            "nullable": true,
-            "type": "string"
-          },
-          "session": {
-            "nullable": true,
-            "type": "integer"
-          },
-          "source": {
-            "$ref": "#/components/schemas/SourceD60Enum"
-          },
-          "status": {
-            "$ref": "#/components/schemas/Status40fEnum"
-          },
-          "student": {
-            "type": "integer"
-          },
-          "student_request_memo": {
-            "description": "학생·학부모가 남긴 요청사항. 작성 출처가 명확한 경우에만 저장.",
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "ClinicSessionParticipantCreateRequest": {
@@ -2726,6 +3014,11 @@
             "description": "학생이 세션 범위 안의 희망 시작·종료 시각을 요청할 수 있으면 True.",
             "type": "boolean"
           },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "booking_interval_minutes": {
             "description": "시간 범위 예약의 선택 간격 스냅샷입니다.",
             "format": "int64",
@@ -2748,6 +3041,11 @@
             ],
             "description": "세션 생성 시 고정된 예약 방식 스냅샷입니다.\n\n* `fixed_slot` - 고정 시간대\n* `time_range` - 시간 범위"
           },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "date": {
             "format": "date",
             "type": "string"
@@ -2757,6 +3055,17 @@
             "maximum": 9223372036854775807,
             "minimum": 0,
             "type": "integer"
+          },
+          "expected_updated_at": {
+            "format": "date-time",
+            "type": "string",
+            "writeOnly": true
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimitRequest"
+            },
+            "type": "array"
           },
           "location": {
             "maxLength": 255,
@@ -11871,6 +12180,11 @@
             "description": "학생이 세션 범위 안의 희망 시작·종료 시각을 요청할 수 있으면 True.",
             "type": "boolean"
           },
+          "booking_closes_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "booking_interval_minutes": {
             "description": "시간 범위 예약의 선택 간격 스냅샷입니다.",
             "format": "int64",
@@ -11893,6 +12207,11 @@
             ],
             "description": "세션 생성 시 고정된 예약 방식 스냅샷입니다.\n\n* `fixed_slot` - 고정 시간대\n* `time_range` - 시간 범위"
           },
+          "booking_opens_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "date": {
             "format": "date",
             "type": "string"
@@ -11902,6 +12221,17 @@
             "maximum": 9223372036854775807,
             "minimum": 0,
             "type": "integer"
+          },
+          "expected_updated_at": {
+            "format": "date-time",
+            "type": "string",
+            "writeOnly": true
+          },
+          "lecture_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicLectureLimitRequest"
+            },
+            "type": "array"
           },
           "location": {
             "maxLength": 255,
@@ -31240,7 +31570,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClinicSessionParticipantCreate"
+                  "$ref": "#/components/schemas/ClinicSessionParticipant"
                 }
               }
             },
@@ -31395,17 +31725,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             }
           },
@@ -32111,17 +32441,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
+                "$ref": "#/components/schemas/ClinicSessionBulkCreateRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
+                "$ref": "#/components/schemas/ClinicSessionBulkCreateRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionRequest"
+                "$ref": "#/components/schemas/ClinicSessionBulkCreateRequest"
               }
             }
           },
@@ -32467,6 +32797,22 @@
             "required": true,
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "description": "교직원이 선택한 학생의 수강별 잔여석",
+            "in": "query",
+            "name": "student_id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "교직원용 수강 목록. 쉼표로 구분한 학생 ID 최대 100개",
+            "in": "query",
+            "name": "student_ids",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -55504,7 +55850,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClinicSessionParticipantCreate"
+                  "$ref": "#/components/schemas/ClinicSessionParticipant"
                 }
               }
             },
@@ -55659,17 +56005,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ClinicSessionParticipantRequest"
+                "$ref": "#/components/schemas/ClinicBookingChangeRequest"
               }
             }
           },

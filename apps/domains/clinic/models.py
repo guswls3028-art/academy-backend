@@ -32,6 +32,9 @@ class Session(TimestampModel):
 
     location = models.CharField(max_length=255)
     max_participants = models.PositiveIntegerField()
+    booking_opens_at = models.DateTimeField(null=True, blank=True)
+    booking_closes_at = models.DateTimeField(null=True, blank=True)
+    lecture_limits = models.JSONField(null=True, blank=True)
 
     # 대상 학년: null이면 전체 학년 대상, 1/2/3이면 해당 학년만
     target_grade = models.PositiveSmallIntegerField(
@@ -192,6 +195,8 @@ class SessionParticipant(TimestampModel):
     # ✅ 학생 신청 시 요청한 날짜/시간 (세션이 없을 때 사용)
     requested_date = models.DateField(null=True, blank=True)
     requested_start_time = models.TimeField(null=True, blank=True)
+    # Seat attribution survives withdrawal or deletion of the enrollment FK.
+    seat_lecture_id = models.BigIntegerField(null=True, editable=False)
     
     student = models.ForeignKey(
         "students.Student",

@@ -62,6 +62,16 @@ def active_enrolled_lecture_ids_for_student(tenant, student) -> set[int]:
     )
 
 
+def clinic_seat_enrollment_rows(tenant, students):
+    from apps.domains.enrollment.selectors import active_enrollments_for_students
+
+    return active_enrollments_for_students(tenant=tenant, students=students).filter(student__tenant=tenant)
+
+
+def clinic_seat_enrollments(tenant, student) -> dict[int, int]:
+    return dict(clinic_seat_enrollment_rows(tenant, [student]).values_list("lecture_id", "id"))
+
+
 def preferred_active_enrollment_id_for_student_session(
     tenant,
     student,
