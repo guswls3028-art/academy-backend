@@ -4268,6 +4268,32 @@
         ],
         "type": "object"
       },
+      "CommunityReplyWriteRequest": {
+        "properties": {
+          "content": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "expected_reply_version": {
+            "minLength": 1,
+            "pattern": "^[0-9]{1,19}:[0-9]{1,19}$",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]{16,80}$",
+            "type": "string"
+          },
+          "parent_reply": {
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
       "ConfirmRequest": {
         "properties": {
           "token": {
@@ -16712,24 +16738,6 @@
         ],
         "type": "object"
       },
-      "PostReplyRequest": {
-        "description": "QnA 답변 조회/생성. question 필드는 프론트 Answer 타입 호환용(post_id).",
-        "properties": {
-          "content": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "parent_reply": {
-            "description": "답글 — null이면 최상위 댓글, 값 있으면 해당 댓글의 답글 (2026-05-11 도입).",
-            "nullable": true,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "content"
-        ],
-        "type": "object"
-      },
       "PostTemplate": {
         "properties": {
           "content": {
@@ -18542,6 +18550,11 @@
       "QnaPhotoReplyRequest": {
         "properties": {
           "content": {
+            "type": "string"
+          },
+          "expected_reply_version": {
+            "minLength": 1,
+            "pattern": "^[0-9]{1,19}:[0-9]{1,19}$",
             "type": "string"
           },
           "files": {
@@ -39224,23 +39237,33 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PostReplyRequest"
+                "$ref": "#/components/schemas/CommunityReplyWriteRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/PostReplyRequest"
+                "$ref": "#/components/schemas/CommunityReplyWriteRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/PostReplyRequest"
+                "$ref": "#/components/schemas/CommunityReplyWriteRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostReply"
+                }
+              }
+            },
+            "description": ""
+          },
           "201": {
             "content": {
               "application/json": {

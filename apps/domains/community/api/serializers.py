@@ -198,6 +198,7 @@ class PostReplySerializer(serializers.ModelSerializer):
             author_display_name=author_display_name,
             author_role=author_role,
             parent_reply=parent_reply,
+            qna_request_key=validated_data.get("qna_request_key"),
         )
 
 
