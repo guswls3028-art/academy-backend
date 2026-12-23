@@ -39,6 +39,15 @@ class Migration(migrations.Migration):
                 ('teacher', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)),
                 ('tenant', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='+', to='core.tenant')),
             ],
+            options={
+                'indexes': [
+                    models.Index(fields=['tenant', 'starts_at'], name='counsel_calendar'),
+                    models.Index(fields=['tenant', 'teacher', 'starts_at'], name='counsel_teacher_time'),
+                ],
+                'constraints': [
+                    models.CheckConstraint(condition=models.Q(('ends_at__gt', models.F('starts_at'))), name='counsel_positive_time'),
+                ],
+            },
         ),
         migrations.CreateModel(
             name='CounselBooking',
@@ -52,25 +61,13 @@ class Migration(migrations.Migration):
                 ('tenant', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='+', to='core.tenant')),
                 ('slot', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='bookings', to='community.counselslot')),
             ],
-        ),
-        migrations.AddIndex(
-            model_name='counselslot',
-            index=models.Index(fields=['tenant', 'starts_at'], name='counsel_calendar'),
-        ),
-        migrations.AddIndex(
-            model_name='counselslot',
-            index=models.Index(fields=['tenant', 'teacher', 'starts_at'], name='counsel_teacher_time'),
-        ),
-        migrations.AddConstraint(
-            model_name='counselslot',
-            constraint=models.CheckConstraint(condition=models.Q(('ends_at__gt', models.F('starts_at'))), name='counsel_positive_time'),
-        ),
-        migrations.AddIndex(
-            model_name='counselbooking',
-            index=models.Index(fields=['tenant', 'student', 'cancelled_at'], name='counsel_student_current'),
-        ),
-        migrations.AddConstraint(
-            model_name='counselbooking',
-            constraint=models.UniqueConstraint(condition=models.Q(('cancelled_at__isnull', True)), fields=('slot',), name='counsel_one_active_booking'),
+            options={
+                'indexes': [
+                    models.Index(fields=['tenant', 'student', 'cancelled_at'], name='counsel_student_current'),
+                ],
+                'constraints': [
+                    models.UniqueConstraint(condition=models.Q(('cancelled_at__isnull', True)), fields=('slot',), name='counsel_one_active_booking'),
+                ],
+            },
         ),
     ]
