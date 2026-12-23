@@ -2275,6 +2275,78 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertTrue(Homework.objects.filter(pk=homework.pk).exists())
         self.assertTrue(Enrollment.objects.filter(pk=peer.pk).exists())
 
+    def test_read_and_file_activity_purge_keeps_parent_sibling_and_shared_material(self):
+        Post = django_apps.get_model("community", "PostEntity")
+        Attachment = django_apps.get_model("community", "PostAttachment")
+        Read = django_apps.get_model("community", "ResourceRead")
+        Usage = django_apps.get_model("community", "ResourceUse")
+        post = Post.objects.create(tenant=self.tenant_a, post_type="materials", title="공용 자료")
+        item = Attachment.objects.create(
+            tenant=self.tenant_a, post=post, original_name="test.pdf", watermark_level="light",
+            r2_key=f"tenants/{self.tenant_a.pk}/community/posts/{post.pk}/test.pdf",
+        )
+        sibling = self._booklet_peer(self.tenant_a, self.lecture_a, "SIBLING").student
+        guardian = User.objects.create_user(username="qa-parent-reader", tenant=self.tenant_a)
+        TenantMembership.ensure_active(tenant=self.tenant_a, user=guardian, role="parent")
+        for student, actor, role in (
+            (self.student_a, guardian, "parent"), (self.student_a, self.user_x, "student"),
+            (sibling, guardian, "parent"),
+        ):
+            identity = {"student": student, "actor": actor, "actor_role": role}
+            Read.objects.create(post=post, read_at=timezone.now(), **identity)
+            Usage.objects.create(attachment=item, last_at=timezone.now(), preview_count=1, **identity)
+        for record in (post, item):
+            type(record).objects.filter(pk=record.pk).update(tenant=self.tenant_b)
+            with self.assertRaises(StudentLifecycleError) as error:
+                permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+            self.assertEqual(error.exception.code, "cross_tenant_reference")
+            self.assertEqual(Read.objects.filter(post=post).count(), 3)
+            self.assertEqual(Usage.objects.filter(attachment=item).count(), 3)
+            type(record).objects.filter(pk=record.pk).update(tenant=self.tenant_a)
+        permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+        self.assertEqual(Read.objects.get(post=post).student_id, sibling.pk)
+        self.assertEqual(Usage.objects.get(attachment=item).student_id, sibling.pk)
+        self.assertTrue(Attachment.objects.filter(post=post, pk=item.pk, watermark_level="light").exists())
+        self.assertTrue(User.objects.filter(pk=guardian.pk).exists())
+
+    def test_video_prompts_and_scan_decisions_follow_only_selected_enrollment(self):
+        from uuid import uuid4
+
+        Request = django_apps.get_model("video", "VideoWatchRequest")
+        Exam = django_apps.get_model("exams", "Exam")
+        Attempt = django_apps.get_model("results", "ExamAttempt")
+        Result = django_apps.get_model("results", "Result")
+        Publication = django_apps.get_model("results", "ScanPublication")
+        peer = self._booklet_peer(self.tenant_a, self.lecture_a, "PUBLICATION")
+        video = Video.objects.create(tenant=self.tenant_a, title="강의")
+        foreign_video = Video.objects.create(tenant=self.tenant_b, title="다른 학원")
+        exam = Exam.objects.create(tenant=self.tenant_a, title="공동 시험")
+        foreign_exam = Exam.objects.create(tenant=self.tenant_b, title="다른 학원")
+        for enrollment in (peer, self.enrollment_a):
+            request = Request.objects.create(enrollment=enrollment, video=video)
+            attempt = Attempt.objects.create(enrollment=enrollment, exam=exam, attempt_index=1)
+            result = Result.objects.create(enrollment=enrollment, target_type="exam", target_id=exam.pk, attempt=attempt)
+            Publication.objects.create(
+                result=result, reviewed_source="a" * 64, revision=uuid4(), reviewed_by_id=self.admin_a.pk, published=True,
+            )
+        for record, field, invalid, valid in (
+            (request, "video", foreign_video, video),
+            (result, "target_id", foreign_exam.pk, exam.pk),
+            (result, "attempt", Attempt.objects.get(enrollment=peer), attempt),
+        ):
+            type(record).objects.filter(pk=record.pk).update(**{field: invalid})
+            with self.assertRaises(StudentLifecycleError) as error:
+                permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+            self.assertEqual(error.exception.code, "cross_tenant_reference")
+            self.assertEqual(Publication.objects.filter(result__target_type="exam").count(), 2)
+            self.assertTrue(Request.objects.filter(pk=request.pk).exists())
+            type(record).objects.filter(pk=record.pk).update(**{field: valid})
+        permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+        self.assertEqual(Request.objects.get(video=video).enrollment_id, peer.pk)
+        self.assertEqual(Publication.objects.get(result__target_id=exam.pk).result.enrollment_id, peer.pk)
+        self.assertTrue(Exam.objects.filter(pk=exam.pk).exists())
+        self.assertTrue(Video.objects.filter(pk=video.pk).exists())
+
     def test_permanent_delete_relation_contract_matches_model_graph(self):
         """신규 Student/Submission FK가 수동 삭제 그래프에서 누락되지 않게 한다."""
         student_relations = {
@@ -2297,6 +2369,11 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
             enrollment_relation_labels,
             set(PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS),
         )
+        self.assertEqual({
+            relation.related_model._meta.label
+            for relation in django_apps.get_model("results", "Result")._meta.get_fields(include_hidden=True)
+            if relation.auto_created and relation.is_relation and not relation.related_model._meta.auto_created
+        }, {"results.ResultItem", "results.ScanPublication"})
 
     def test_storage_owner_registry_matches_all_scalar_key_fields(self):
         """새 object-store key 필드는 공유 참조 registry 누락 시 즉시 실패한다."""
