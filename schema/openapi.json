@@ -20470,6 +20470,12 @@
             },
             "type": "array"
           },
+          "evidence_files": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportEvidenceFile"
+            },
+            "type": "array"
+          },
           "exam_month": {
             "maximum": 12,
             "minimum": 1,
@@ -20482,6 +20488,9 @@
             "nullable": true,
             "type": "integer"
           },
+          "has_evidence": {
+            "type": "boolean"
+          },
           "newer_scores": {
             "items": {
               "$ref": "#/components/schemas/SchoolReportNewerScore"
@@ -20492,6 +20501,9 @@
             "format": "date-time",
             "nullable": true,
             "type": "string"
+          },
+          "require_evidence": {
+            "type": "boolean"
           },
           "school": {
             "type": "string"
@@ -20529,9 +20541,12 @@
           "academic_year",
           "available_periods",
           "direct_scores",
+          "evidence_files",
           "grade",
+          "has_evidence",
           "newer_scores",
           "requested_at",
+          "require_evidence",
           "school",
           "scores",
           "status",
@@ -20552,6 +20567,37 @@
         },
         "required": [
           "subjects"
+        ],
+        "type": "object"
+      },
+      "SchoolReportEvidenceFile": {
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "original_name": {
+            "type": "string"
+          },
+          "r2_key": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseStatusEnum"
+          }
+        },
+        "required": [
+          "content_type",
+          "id",
+          "original_name",
+          "r2_key",
+          "size_bytes",
+          "status"
         ],
         "type": "object"
       },
@@ -20708,6 +20754,10 @@
             "nullable": true,
             "type": "string"
           },
+          "school_rank": {
+            "nullable": true,
+            "type": "integer"
+          },
           "score": {
             "format": "double",
             "type": "number"
@@ -20751,6 +20801,10 @@
             "nullable": true,
             "type": "number"
           },
+          "subject_rank": {
+            "nullable": true,
+            "type": "integer"
+          },
           "verified_score_id": {
             "type": "integer"
           }
@@ -20775,6 +20829,7 @@
           "percentile",
           "review_note",
           "reviewed_at",
+          "school_rank",
           "score",
           "score_pct",
           "semester",
@@ -20786,6 +20841,7 @@
           "student_id",
           "subject",
           "subject_average",
+          "subject_rank",
           "verified_score_id"
         ],
         "type": "object"
@@ -20794,7 +20850,7 @@
         "properties": {
           "results": {
             "items": {
-              "$ref": "#/components/schemas/SchoolReportTerm"
+              "$ref": "#/components/schemas/SchoolReportRequestTerm"
             },
             "type": "array"
           }
@@ -20822,6 +20878,9 @@
           "reminder_key": {
             "format": "uuid",
             "type": "string"
+          },
+          "require_evidence": {
+            "type": "boolean"
           },
           "semester": {
             "maximum": 2,
@@ -20866,6 +20925,38 @@
         ],
         "type": "object"
       },
+      "SchoolReportRequestTerm": {
+        "properties": {
+          "academic_year": {
+            "maximum": 2100,
+            "minimum": 2000,
+            "type": "integer"
+          },
+          "exam_month": {
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "exam_round": {
+            "$ref": "#/components/schemas/ExamRoundEnum"
+          },
+          "require_evidence": {
+            "type": "boolean"
+          },
+          "semester": {
+            "maximum": 2,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SchoolReportScoreResponseSourceEnum"
+          }
+        },
+        "required": [
+          "academic_year"
+        ],
+        "type": "object"
+      },
       "SchoolReportRosterResponse": {
         "properties": {
           "alimtalk_available": {
@@ -20883,6 +20974,14 @@
               "type": "integer"
             },
             "type": "array"
+          },
+          "evidence_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "evidence_missing_count": {
+            "minimum": 0,
+            "type": "integer"
           },
           "filter_options": {
             "$ref": "#/components/schemas/SchoolReportFilters"
@@ -20913,6 +21012,10 @@
             },
             "type": "array"
           },
+          "score_only_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "submitted_count": {
             "minimum": 0,
             "type": "integer"
@@ -20930,12 +21033,15 @@
           "already_requested_count",
           "count",
           "eligible_ids",
+          "evidence_count",
+          "evidence_missing_count",
           "filter_options",
           "missing_count",
           "next",
           "previous",
           "remindable_ids",
           "results",
+          "score_only_count",
           "submitted_count",
           "total_count",
           "unavailable_count"
@@ -20953,9 +21059,18 @@
           "can_request_alimtalk": {
             "type": "boolean"
           },
+          "evidence_files": {
+            "items": {
+              "$ref": "#/components/schemas/SchoolReportEvidenceFile"
+            },
+            "type": "array"
+          },
           "grade": {
             "nullable": true,
             "type": "integer"
+          },
+          "has_evidence": {
+            "type": "boolean"
           },
           "name": {
             "type": "string"
@@ -20964,6 +21079,9 @@
             "format": "date-time",
             "nullable": true,
             "type": "string"
+          },
+          "require_evidence": {
+            "type": "boolean"
           },
           "school": {
             "type": "string"
@@ -20991,9 +21109,12 @@
           "can_remind",
           "can_request",
           "can_request_alimtalk",
+          "evidence_files",
           "grade",
+          "has_evidence",
           "name",
           "requested_at",
+          "require_evidence",
           "school",
           "school_class",
           "score_count",
@@ -21099,6 +21220,10 @@
             "nullable": true,
             "type": "string"
           },
+          "school_rank": {
+            "nullable": true,
+            "type": "integer"
+          },
           "score": {
             "format": "double",
             "type": "number"
@@ -21141,6 +21266,10 @@
             "format": "double",
             "nullable": true,
             "type": "number"
+          },
+          "subject_rank": {
+            "nullable": true,
+            "type": "integer"
           }
         },
         "required": [
@@ -21163,6 +21292,7 @@
           "percentile",
           "review_note",
           "reviewed_at",
+          "school_rank",
           "score",
           "score_pct",
           "semester",
@@ -21173,7 +21303,8 @@
           "status",
           "student_id",
           "subject",
-          "subject_average"
+          "subject_average",
+          "subject_rank"
         ],
         "type": "object"
       },
@@ -61665,6 +61796,13 @@
               "maximum": 100,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "require_evidence",
+            "schema": {
+              "type": "boolean"
             }
           },
           {

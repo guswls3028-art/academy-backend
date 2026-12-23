@@ -119,6 +119,12 @@ class StudentReportedScore(TimestampModel):
     subject_average = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
     standard_deviation = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
     cohort_size = models.PositiveIntegerField(null=True, blank=True)
+    subject_rank = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(100000)],
+    )
+    school_rank = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(100000)],
+    )
 
     status = models.CharField(
         max_length=12,

@@ -563,6 +563,21 @@ class StudentReminderTest(StudentReminderFixture, TestCase):
         send.assert_not_called()
 
     @patch("pywebpush.webpush")
+    def test_evidence_required_reminder_still_targets_direct_scores_at_dispatch(self, send):
+        from apps.domains.results.models import StudentReportedScore
+
+        self.device()
+        term = {"academic_year": 2026, "semester": 1, "exam_round": "second"}
+        self.report(**term, require_evidence=True)
+        self.due()
+        StudentReportedScore.objects.create(
+            tenant=self.tenant, student=self.student, direct_entry=True, source="school_exam",
+            subject="수학", status="self_entered", score=90, max_score=100, **term,
+        )
+        self.assertEqual(run_due_student_reminders(), 0)
+        send.assert_called_once()
+
+    @patch("pywebpush.webpush")
     def test_report_only_requested_outstanding_exact_period(self, send):
         from apps.domains.results.models import StudentReportedScore
 

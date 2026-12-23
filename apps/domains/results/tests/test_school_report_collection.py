@@ -83,7 +83,8 @@ class SchoolReportCollectionTests(TestCase):
     def evidence_score(self, *, term=TERM, subject="수학", score=80, status="verified", **metrics):
         evidence = apps.get_model("inventory", "InventoryFile").objects.create(
             tenant=self.tenant, scope="student", student_ps=self.student.ps_number,
-            display_name="성적표.jpg", original_name="score.jpg", r2_key=f"qa/school-score-{uuid4()}.jpg",
+            display_name="성적표.jpg", original_name="score.jpg",
+            r2_key=f"tenants/{self.tenant.pk}/students/{self.student.ps_number}/inventory/score-{uuid4()}.jpg",
             content_type="image/jpeg",
         )
         return StudentReportedScore.objects.create(
@@ -318,6 +319,120 @@ class SchoolReportCollectionTests(TestCase):
         response = self.call("school-report-outstanding", self.student.user)
         self.assertEqual(response.data["results"], list(reversed(periods)))
 
+    def test_upgrade_score_only_to_evidence_and_recover_after_review(self):
+        required = {**TERM, "require_evidence": True}
+
+        def outstanding():
+            return self.call("school-report-outstanding", self.student.user).data["results"]
+
+        def roster(query):
+            data = self.call("school-report-roster", self.teacher, query=query).data
+            self.assertEqual(data["total_count"], data["submitted_count"] + data["missing_count"])
+            self.assertEqual(data["missing_count"], (
+                len(data["eligible_ids"]) + len(data["remindable_ids"]) + data["unavailable_count"]
+            ))
+            return data
+
+        self.assertEqual(self.request_scores(self.student).data["requested"], 1)
+        direct = self.put([MATH]).data["direct_scores"]
+        self.assertEqual(outstanding(), [])
+        self.assertEqual(roster(TERM)["submitted_count"], 1)
+        before = roster(required)
+        self.assertFalse(before["alimtalk_available"])
+        self.assertEqual(before["submitted_count"], 0)
+        self.assertEqual(before["score_only_count"], 1)
+        self.assertEqual(before["evidence_missing_count"], 3)
+        self.assertEqual(before["eligible_ids"], [self.student.id, self.second.id])
+        self.assertTrue(before["results"][0]["can_request"])
+        self.assertFalse(before["results"][0]["require_evidence"])
+        self.assertEqual(self.request_scores(self.student, self.outside, term=required).status_code, 400)
+        self.assertEqual(self.request_scores(self.student, term={**TERM, "require_evidence": "bad"}).status_code, 400)
+        self.assertEqual(self.request_scores(self.student, term={**required, "reminder_key": str(uuid4())}).data,
+                         {"requested": 0, "skipped": 1})
+        self.assertEqual(self.request_scores(self.student, self.disabled, term=required).data,
+                         {"requested": 1, "skipped": 1})
+        self.assertEqual(self.request_scores(self.student, term=required).data["requested"], 0)
+        self.assertEqual(self.request_scores(self.student).data["requested"], 0)
+        ordinary_reminder = {**TERM, "reminder_key": str(uuid4())}
+        self.assertEqual(self.request_scores(self.student, term=ordinary_reminder).data["requested"], 1)
+        self.assertEqual(self.request_scores(self.student, term=ordinary_reminder).data["requested"], 0)
+        self.assertEqual(self.request_scores(self.student, term={**ordinary_reminder, **required}).data["requested"], 0)
+        notification = apps.get_model("community", "CommunityNotification")
+        self.assertEqual(notification.objects.order_by("-id").first().payload, {**ordinary_reminder, **required})
+        notification.objects.update(read_at=timezone.now())
+        self.assertEqual(outstanding(), [required])
+        for query in (TERM, required):
+            current = roster(query)
+            self.assertEqual(current["remindable_ids"], [self.student.id])
+            self.assertTrue(current["results"][0]["can_remind"])
+            self.assertEqual(current["submitted_count"], 0)
+        saved = self.put([MATH]).data
+        self.assertTrue(saved["require_evidence"])
+        self.assertEqual(saved["status"], "missing")
+        self.assertEqual(saved["direct_scores"], direct)
+        self.assertEqual(saved, self.staff_detail().data)
+        self.assertEqual(outstanding(), [required])
+
+        row = self.evidence_score(status="pending", subject_rank=10, school_rank=73)
+        self.assertEqual(outstanding(), [])
+        uploaded = roster(required)
+        self.assertEqual(uploaded["submitted_count"], 1)
+        self.assertEqual(uploaded["evidence_count"], 1)
+        self.assertEqual(uploaded["score_only_count"], 0)
+        self.assertTrue(uploaded["results"][0]["has_evidence"])
+        self.assertEqual(self.get_own().data["scores"][0]["subject_rank"], 10)
+        self.assertEqual(self.get_own().data["direct_scores"], direct)
+        self.assertEqual(self.request_scores(
+            self.student, term={**required, "reminder_key": str(uuid4())},
+        ).data["requested"], 0)
+        for action in ("verify", "void"):
+            review = self.call(
+                "admin-student-reported-score-review", self.teacher, method="patch",
+                body={"action": action, "review_note": "정정 필요"}, kwargs={"score_id": row.pk},
+            )
+            self.assertEqual(review.status_code, 200, review.data)
+            self.assertEqual(review.data["school_rank"], 73)
+            self.assertEqual(outstanding(), [] if action == "verify" else [required])
+        self.assertFalse(roster(TERM)["results"][0]["has_evidence"])
+        self.assertEqual(self.get_own().data["direct_scores"], direct)
+        reminder = {**required, "reminder_key": str(uuid4())}
+        for expected in (1, 0):
+            self.assertEqual(self.request_scores(self.student, term=reminder).data["requested"], expected)
+
+    def test_roster_page_lists_each_active_file_once_in_constant_queries(self):
+        from apps.support.results.school_reports import SchoolReportTerm, roster_entries, roster_page, roster_query
+
+        verified = self.evidence_score(subject_rank=8, school_rank=30)
+        pending = self.evidence_score(status="pending", subject_rank=7, school_rank=30)
+        StudentReportedScore.objects.create(
+            tenant=self.tenant, student=self.student, submitted_by=self.student.user,
+            evidence_file=verified.evidence_file, subject="영어", source="school_exam",
+            score=90, max_score=100, status="pending", **TERM,
+        )
+        self.evidence_score(status="rejected")
+        self.evidence_score(status="voided")
+        self.evidence_score(term=MOCK)
+        for changes in (
+            {"tenant": self.other}, {"student_ps": self.second.ps_number}, {"scope": "admin"},
+            {"r2_key": f"tenants/{self.other.pk}/students/unrelated/inventory/wrong.jpg"},
+        ):
+            wrong = self.evidence_score()
+            type(wrong.evidence_file).objects.filter(pk=wrong.evidence_file_id).update(**changes)
+        term = SchoolReportTerm.from_values(TERM)
+        roster, _ = roster_query(self.tenant, term, {})
+        page = list(roster_page(self.tenant, term, roster))
+        with self.assertNumQueries(1):
+            entries = roster_entries(self.tenant, term, page)
+        files = entries[0]["evidence_files"]
+        self.assertCountEqual([file["id"] for file in files], [verified.evidence_file_id, pending.evidence_file_id])
+        self.assertEqual({file["status"] for file in files}, {"pending"})
+        self.assertEqual(entries[1]["evidence_files"], [])
+        detail = self.staff_detail().data
+        self.assertEqual(detail["evidence_files"], files)
+        self.assertEqual(detail["newer_scores"][0]["subject_rank"], 7)
+        second_page = self.call("school-report-roster", self.teacher, query={**TERM, "page": 2, "page_size": 1})
+        self.assertEqual(second_page.data["results"][0]["evidence_files"], [])
+
     def test_roster_composable_filters_missing_fields_and_whole_selection(self):
         self.student.high_school_class = "1반"
         self.student.save(update_fields=["high_school_class"])
@@ -502,6 +617,22 @@ class SchoolReportCollectionTests(TestCase):
             self.assertEqual(outboxes.get().origin_id, "2026:1:first")
             config.refresh_from_db()
             self.assertFalse(config.enabled)
+            # A request upgraded after preview can no longer use the ordinary approved wording.
+            disallowed = self.call(
+                "manual-notification-preview", self.teacher, method="post", body={
+                    "trigger": "school_report_request", "send_to": "student",
+                    "context_source": {"type": "school_report_request", **TERM, "require_evidence": True,
+                                       "student_ids": [self.student.id]},
+                },
+            )
+            self.assertEqual(disallowed.status_code, 400)
+            stale = self.preview_alimtalk()
+            self.assertEqual(stale.status_code, 200)
+            self.assertEqual(self.request_scores(self.student, term={**TERM, "require_evidence": True}).data["requested"], 1)
+            self.assertEqual(self.confirm_alimtalk(stale.data["preview_token"]).status_code, 409)
+            self.assertEqual(self.preview_alimtalk().status_code, 400)
+            self.assertFalse(self.call("school-report-roster", self.teacher, query=TERM).data["results"][0]["can_request_alimtalk"])
+            self.assertEqual(outboxes.count(), 1)
 
     @override_settings(
         SOLAPI_KAKAO_PF_ID="TEST-PF", SOLAPI_API_KEY="test-key",
