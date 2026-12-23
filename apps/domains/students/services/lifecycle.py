@@ -25,6 +25,7 @@ from apps.support.students.lifecycle_dependencies import (
     inventory_file_ids_with_cleanup_intents,
     inventory_student_ps_metadata_exists,
     lock_student_ps_namespaces,
+    release_student_counsel_slots,
     restore_enrollments_after_student_restore,
     schedule_detached_storage_cleanup,
     submission_storage_cleanup_status_counts,
@@ -39,6 +40,7 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("enrollment_enrollment", "student_id"),
     ("community_postentity", "created_by_id"),
     ("community_postreply", "created_by_id"),
+    ("community_counselbooking", "student_id"),
     ("results_student_reported_score", "student_id"),
     ("exams_exam_online_access", "student_id"),
     ("surveys_response", "student_id"),
@@ -404,6 +406,8 @@ def soft_delete_student(
             student=student,
             changed_at=deleted_at,
         )
+        if not release_student_counsel_slots(tenant=tenant, student_ids=[student.pk], deleted_at=deleted_at):
+            raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
 
         return StudentSoftDeleteResult(
             student=student,
@@ -1004,6 +1008,8 @@ def _permanently_delete_selected_students(
         )
 
         _assert_no_cross_tenant_student_refs(student_id_clause, student_id_params)
+        if not release_student_counsel_slots(tenant=tenant, student_ids=student_ids):
+            raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
         exam_access = apps.get_model("exams", "ExamOnlineAccess").objects.filter(student_id__in=student_ids)
         if exam_access.exclude(exam__tenant=tenant).exists():
             raise StudentLifecycleError("cross_tenant_reference", "개인 응시 설정의 시험 소유 학원이 일치하지 않습니다.")

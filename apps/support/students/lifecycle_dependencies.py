@@ -95,6 +95,12 @@ def restore_enrollments_after_student_restore(*, tenant: Any, student: Any):
     return _restore(tenant=tenant, student=student)
 
 
+def release_student_counsel_slots(*, tenant, student_ids, deleted_at=None):
+    from apps.domains.community.services.counsel_slots import release_student_slots
+
+    return release_student_slots(tenant=tenant, student_ids=student_ids, deleted_at=deleted_at)
+
+
 def cancel_active_participants_for_student(
     *,
     tenant: Any,

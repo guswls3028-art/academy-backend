@@ -18,6 +18,7 @@ from .report import CommunityReport
 from .user_block import CommunityUserBlock
 from .notification import CommunityNotification
 from .review_chat import ReviewChatMessage, ReviewChatRead, ReviewChatRoom
+from .counsel_slot import CounselBooking, CounselSlot
 
 __all__ = [
     "ScopeNode",
@@ -35,6 +36,8 @@ __all__ = [
     "ReviewChatRoom",
     "ReviewChatMessage",
     "ReviewChatRead",
+    "CounselBooking",
+    "CounselSlot",
     "POST_TYPE_CHOICES",
     "SUPPORT_KIND_CHOICES",
     "platform_support_q",

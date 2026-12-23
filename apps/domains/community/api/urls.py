@@ -1,5 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .views.counsel_slots import CounselSlotViewSet
 from .views.review_chat import (
     ReviewChatRoomsView, ReviewChatContactsView, ReviewChatDirectView, ReviewChatMessagesView, ReviewChatReadView,
 )
@@ -15,6 +16,7 @@ from .views import (
 )
 
 router = DefaultRouter()
+router.register("counsel-slots", CounselSlotViewSet, basename="community-counsel-slots")
 router.register("posts", PostViewSet, basename="community-post")
 router.register("scope-nodes", ScopeNodeViewSet, basename="community-scope-node")
 router.register("post-templates", PostTemplateViewSet, basename="community-post-template")
