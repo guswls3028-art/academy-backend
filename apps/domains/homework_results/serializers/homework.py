@@ -2,15 +2,22 @@
 
 from math import isfinite
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.domains.homework_results.models import Homework
+from apps.support.homework_results.grade_scale import (
+    HomeworkGradeBandSerializer,
+    homework_grade_scale,
+    public_homework_meta,
+)
 from apps.support.homework_results.homework_view_dependencies import (
     resolve_homework_cutline_settings,
 )
 
 
 class HomeworkSerializer(serializers.ModelSerializer):
+    grade_scale = serializers.SerializerMethodField()
     max_score = serializers.FloatField(
         source="default_max_score",
         min_value=1,
@@ -38,6 +45,7 @@ class HomeworkSerializer(serializers.ModelSerializer):
             "session",
             "title",
             "grading_mode",
+            "grade_scale",
             "max_score",
             "cutline_mode",
             "cutline_value",
@@ -60,6 +68,25 @@ class HomeworkSerializer(serializers.ModelSerializer):
             "updated_at",
             "created_at",
         ]
+
+    @extend_schema_field(HomeworkGradeBandSerializer(many=True, allow_null=True))
+    def get_grade_scale(self, obj):
+        return homework_grade_scale(obj)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["meta"] = public_homework_meta(data.get("meta"))
+        return data
+
+    def validate_meta(self, value):
+        if value is not None and not isinstance(value, dict):
+            raise serializers.ValidationError("과제 메타데이터는 객체여야 합니다.")
+        if isinstance(value, dict) and "grade_scale" in value:
+            raise serializers.ValidationError("평가 척도는 미리보기를 확인한 후 별도로 저장해 주세요.")
+        existing = getattr(self.instance, "meta", None)
+        if isinstance(existing, dict) and "grade_scale" in existing:
+            return {**(value or {}), "grade_scale": existing["grade_scale"]}
+        return value
 
     def validate(self, attrs):
         if self.instance is not None:

@@ -14,6 +14,7 @@ from apps.domains.homework.models import HomeworkAssignment
 from apps.domains.results.models.homework_inspection import HomeworkInspection
 from apps.support.results.parent_comment_dependencies import parent_comment_titles
 from apps.domains.homework_results.models import HomeworkScore
+from apps.support.homework_results.grade_scale import homework_grade_label
 from apps.domains.submissions.models import Submission
 from apps.core.services.student_grade_report_layout import (
     get_student_grade_report_layout,
@@ -520,6 +521,7 @@ def build_student_grades_summary(
         effective_max = _safe_homework_number(score.max_score, positive=True)
         if effective_max is None and score.homework:
             effective_max = _default_homework_max_score(score.homework)
+        label = homework_grade_label(score.homework, score)
         session_metadata = _homework_session_metadata(score.session)
 
         homework_list.append({
@@ -528,6 +530,8 @@ def build_student_grades_summary(
             "title": score.homework.title if score.homework else f"과제 #{score.homework_id}",
             "score": safe_score,
             "max_score": effective_max,
+            "grade_label": label,
+            "grade_max_score": score.homework.default_max_score if label is not None else None,
             "passed": is_pass_1st or teacher_accepted,
             "teacher_accepted": teacher_accepted,
             "achievement": achievement,
@@ -586,6 +590,8 @@ def build_student_grades_summary(
             "title": homework.title if homework else f"과제 #{assignment.homework_id}",
             "score": None,
             "max_score": effective_max,
+            "grade_label": None,
+            "grade_max_score": None,
             "passed": True if teacher_accepted else None if awaiting_review or video_makeup else False,
             "teacher_accepted": teacher_accepted,
             "achievement": (

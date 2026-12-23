@@ -424,6 +424,9 @@
             "nullable": true,
             "type": "number"
           },
+          "first_submission_method": {
+            "$ref": "#/components/schemas/FirstSubmissionMethodEnum"
+          },
           "grading_pending_reason": {
             "nullable": true,
             "oneOf": [
@@ -5201,6 +5204,15 @@
         ],
         "type": "string"
       },
+      "FirstSubmissionMethodEnum": {
+        "description": "* `online` - online\n* `paper` - paper\n* `unknown` - unknown",
+        "enum": [
+          "online",
+          "paper",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "FormInfo": {
         "properties": {
           "created_at": {
@@ -5469,6 +5481,14 @@
             "readOnly": true,
             "type": "integer"
           },
+          "grade_scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBand"
+            },
+            "nullable": true,
+            "readOnly": true,
+            "type": "array"
+          },
           "grading_mode": {
             "allOf": [
               {
@@ -5545,6 +5565,7 @@
           "effective_cutline_mode",
           "effective_cutline_value",
           "effective_round_unit_percent",
+          "grade_scale",
           "id",
           "source_exam_id",
           "source_filename",
@@ -5578,6 +5599,163 @@
         "required": [
           "teacher_accepted",
           "teacher_accepted_updated_at"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeBand": {
+        "properties": {
+          "label": {
+            "maxLength": 12,
+            "type": "string"
+          },
+          "min_percent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "min_percent"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeBandRequest": {
+        "properties": {
+          "label": {
+            "maxLength": 12,
+            "minLength": 1,
+            "type": "string"
+          },
+          "min_percent": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "min_percent"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScale": {
+        "properties": {
+          "scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBand"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scale",
+          "version"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScaleApplyRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preview_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBandRequest"
+            },
+            "nullable": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "preview_version",
+          "scale"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScaleDraftRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBandRequest"
+            },
+            "nullable": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected_version",
+          "scale"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScaleExample": {
+        "properties": {
+          "after": {
+            "nullable": true,
+            "type": "string"
+          },
+          "before": {
+            "nullable": true,
+            "type": "string"
+          },
+          "max_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "after",
+          "before",
+          "max_score",
+          "score"
+        ],
+        "type": "object"
+      },
+      "HomeworkGradeScalePreview": {
+        "properties": {
+          "changed_count": {
+            "type": "integer"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeScaleExample"
+            },
+            "type": "array"
+          },
+          "graded_count": {
+            "type": "integer"
+          },
+          "preview_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "changed_count",
+          "examples",
+          "graded_count",
+          "preview_version"
         ],
         "type": "object"
       },
@@ -5947,6 +6125,10 @@
             "nullable": true,
             "type": "integer"
           },
+          "grade_label": {
+            "nullable": true,
+            "type": "string"
+          },
           "homework_id": {
             "type": "integer"
           },
@@ -5956,6 +6138,7 @@
         },
         "required": [
           "block",
+          "grade_label",
           "homework_id",
           "title"
         ],
@@ -20894,6 +21077,13 @@
           "display_order": {
             "type": "integer"
           },
+          "grade_scale": {
+            "items": {
+              "$ref": "#/components/schemas/HomeworkGradeBand"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "grading_mode": {
             "type": "string"
           },
@@ -20914,6 +21104,7 @@
         },
         "required": [
           "display_order",
+          "grade_scale",
           "grading_mode",
           "homework_id",
           "max_score",
@@ -22023,6 +22214,10 @@
           },
           "student_name": {
             "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
@@ -22042,7 +22237,8 @@
           "sheet_version",
           "source",
           "status",
-          "student_name"
+          "student_name",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -42771,6 +42967,156 @@
                     "$ref": "#/components/schemas/WeeklyOmrStudentDay"
                   },
                   "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      }
+    },
+    "/api/v1/homeworks/{homework_id}/grade-scale/": {
+      "get": {
+        "operationId": "homeworks_grade_scale_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkGradeScale"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      },
+      "post": {
+        "operationId": "homeworks_grade_scale_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleDraftRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleDraftRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkGradeScalePreview"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "homeworks"
+        ]
+      },
+      "put": {
+        "operationId": "homeworks_grade_scale_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "homework_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleApplyRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleApplyRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/HomeworkGradeScaleApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeworkGradeScale"
                 }
               }
             },

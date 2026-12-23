@@ -69,6 +69,7 @@ class AdminExamResultRowSerializer(serializers.Serializer):
     # ===============================
     # 🔥 Submission 연동 필드 (기존 유지)
     # ===============================
+    first_submission_method = serializers.ChoiceField(choices=["online", "paper", "unknown"], required=False)
     submission_id = serializers.IntegerField(allow_null=True)
     submission_status = serializers.CharField(allow_null=True)
     result_status = serializers.ChoiceField(

@@ -197,6 +197,7 @@ PostgreSQL TransactionTestCase 회귀는 두 실제 API가 같은 과제 행에�
 |------|------|----------------|
 | 채점 방식 | 과제별 | `Homework.grading_mode`: `SCORE` 또는 `COMPLETION` |
 | 과제 만점 | 과제별 | `Homework.meta.default_max_score`, API의 `max_score` |
+| 표시용 평가 척도 | 점수형 일반 과제별 | `Homework.meta.grade_scale`, API의 `grade_scale` |
 | 합격 기준 | 과제별 | `Homework.cutline_mode`, `cutline_value`, `round_unit_percent` |
 | 기존 기본 정책 | 차시 공통 fallback | `HomeworkPolicy`; 개별 기준이 없는 기존 과제만 사용 |
 
@@ -214,6 +215,40 @@ PostgreSQL에서는 `HomeworkScore` 본체 행만 잠그고, 선택적인 차시
 판정 입력으로 읽기만 한다. 따라서 정책이 없는 차시도 outer join 잠금 오류 없이
 동일한 재계산·클리닉 동기화 계약을 따른다. 과제 부분 수정도 `Homework` 본체만
 잠가 nullable `source_exam`·`sheet` 조회 조인을 잠금 대상에서 제외한다.
+
+## 과제별 등급·별점 표시
+
+교직원은 같은 학원의 일반 차시에 속한 점수형 과제에서만 평가 척도를 설정한다.
+척도는 기존 1차 점수와 새 점수에 조회 시 적용한다. 척도 자체를 변경하거나 제거해도
+원점수·만점·합격·클리닉·재시도 이력은 바뀌지 않는다. 통과형 과제와 템플릿에는
+적용하지 않는다. 점수 입력 전 통과형으로 전환하면 설정을 보존하고 표시를 중단한다.
+기존 과제에서 템플릿을 만들 때 척도는 복사하지 않는다.
+
+1. `GET /api/v1/homeworks/{id}/grade-scale/`로 `scale`과 `version`을 읽는다.
+   `scale`은 미설정·제거 시 `null`, 설정 시 2~10개의 `{min_percent, label}` 배열이다.
+   0~100 정수 기준을 높은 순서로 중복 없이 쓰고 마지막은 0으로 둔다.
+   표시명은 한글·영문·숫자·공백·+·-·−로 조합한 1~12자 또는 별(★☆⭐) 1~10개다.
+   앞뒤 공백을 제외한 표시명은 서로 달라야 한다.
+2. 같은 경로에 `POST {scale, expected_version}`을 보내면 저장 없이 채점된 인원
+   `graded_count`, 표시가 달라질 인원 `changed_count`, 변경되는 점수를 우선한 예시
+   `examples` 최대 5개와 `preview_version`을 받는다. 예시는 원점수·현재 만점·변경 전후
+   표시명만 담는다. 배정 해제 후 학생 성적에 남은 같은 강의·차시의 1차 점수도 포함한다.
+3. 미리보기를 확인하고 같은 입력에 `preview_version`을 더해 `PUT`하면 저장한다.
+   학원·차시·과제·설정 버전과 제안한 척도, 대상 점수를 잠금 안에서 다시 확인한다.
+   변경이 감지되면 `409`를 반환하므로 최신 설정을 조회한 뒤 다시 미리본다.
+   잘못된 입력은 `400`, 권한 부족은 `403`, 타 학원·제거된 과제는 `404`로 거절한다.
+   일반 과제 수정은 척도를 보존하며 `meta.grade_scale`을 직접 쓰면 `400`을 반환한다.
+
+등급은 반올림 없이 `원점수 × 100 ≥ 현재 과제 만점 × min_percent`를 처음 충족한
+단계다. 0점도 포함하며 미채점·미제출·영상 보강은 표시하지 않는다. 교직원 과제
+상세와 차시 성적표의 과제 메타에 `grade_scale`, 성적표·학생별 성적의 과제 행에
+`grade_label`을 반환한다. 학생 본인과 연결 자녀를 선택한 학부모는
+`GET /api/v1/student/grades/`에서 해당 학생의 `grade_label`과 적용 분모
+`grade_max_score`만 추가로 받는다. 과거의 채점 시점 만점은 그대로 두고 환산 분모를
+구분한다. 표시할 등급이 없으면 두 필드 모두 `null`이다.
+
+`tests/results/test_homework_grade_scale.py`에서 저장 전후 조회, 경계값, 과거 배정,
+보호자·교직원 권한, 학원 격리, 동시 수정, 제거와 원본 성적 보존을 검증한다.
 
 ## 점수형과 완료형
 
@@ -522,6 +557,7 @@ preprod는 개발 DB를 사용하는 queue에 제출하지 않는다. 격리 자
 |--------|------|------|
 | GET/POST | `/homeworks/` | 차시 과제 목록·생성, `max_score` 반환·입력 |
 | GET/PATCH | `/homeworks/{id}/` | 과제별 만점·합격 기준 조회/변경과 1차 점수 동기화 |
+| GET/POST/PUT | `/homeworks/{id}/grade-scale/` | 점수형 과제의 표시 척도 조회·영향 미리보기·적용 및 제거 |
 | POST | `/homeworks/{id}/source-exam/` | 워크북 분리용 비노출 원본 시험을 멱등 생성 |
 | GET/PATCH | `/homeworks/{id}/question-grading/` | 배정 학생×워크북 문항 채점표 조회와 O/X/복습 저장 |
 | GET/PATCH | `/homework/policies/` | 개별 기준 없는 기존 과제의 차시 기본 정책 |

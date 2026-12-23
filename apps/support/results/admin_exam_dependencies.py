@@ -166,15 +166,16 @@ def get_latest_session_submission_id(*, enrollment_id: int, session_id: int) -> 
     return int(submission.id) if submission else None
 
 
-def get_submission_status_by_id_for_tenant(*, submission_ids: list[int], tenant: Any) -> dict[int, Any]:
+def exam_submission_evidence(*, submission_ids: list[int], tenant: Any, exam_id: int):
+    """Read status and capture method in one query, keyed to the actual exam and enrollment."""
     from apps.domains.submissions.models import Submission
 
-    if not submission_ids:
-        return {}
-    return {
-        int(submission.id): submission.status
-        for submission in Submission.objects.filter(id__in=submission_ids, tenant=tenant)
-    }
+    methods = {Submission.Source.ONLINE: "online", Submission.Source.OMR_SCAN: "paper"}
+    rows = Submission.objects.filter(
+        id__in=submission_ids, tenant=tenant, target_type=Submission.TargetType.EXAM, target_id=exam_id,
+        enrollment__tenant=tenant,
+    ).values_list("id", "enrollment_id", "status", "source")
+    return {(sid, eid): (status, methods.get(source, "unknown")) for sid, eid, status, source in rows}
 
 
 def dispatch_progress_pipeline(**kwargs: Any) -> Any:

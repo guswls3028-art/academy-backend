@@ -29,6 +29,7 @@ class StaffExamSubmissionSerializer(serializers.Serializer):
     source = serializers.ChoiceField(choices=Submission.Source.choices)
     score = serializers.FloatField(allow_null=True)
     created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
     file_key = serializers.CharField(allow_blank=True)
     has_file = serializers.BooleanField()
     manual_review_required = serializers.BooleanField()

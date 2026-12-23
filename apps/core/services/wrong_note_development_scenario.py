@@ -6,6 +6,7 @@ import uuid
 import re
 import time
 import zipfile
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -56,13 +57,18 @@ def synthetic_paper(count):
 
     choices = "①②③④⑤"
     for first in range(1, count + 1, 5):
-        line(46, 56, "검증용 평가 · 수리 영역", 15)
+        line(46, 34 if first == 6 else 56, "검증용 평가 · 수리 영역", 15)
+        if first == 6:
+            line(48, 74, "[6~8] 다음 자료를 읽고 물음에 답하시오.", 9)
+            line(48, 90, "모든 수는 양의 정수입니다.", 9)
         # Write the first page across rows so each pair of stems shares one
         # PDF text block. The remaining pages keep the ordinary column order.
         lines = []
         for slot, n in enumerate(range(first, min(first + 5, count + 1))):
             column, row = (0, slot) if slot < 3 else (1, slot - 3)
             x, y = 48 + column * 255, 110 + row * 220
+            if first == 6 and column:
+                x += 24
             # The short form exercises two alternate labels in the deployed worker.
             label = {1: "[1]", 4: "Q4."}.get(n, f"{n}.") if count == 5 else f"{n}."
             if n in (1, 4):
@@ -127,12 +133,14 @@ def poll(read, complete, failed, label, timeout=300):
     raise CommandError(f"{label} did not complete within {timeout}s")
 
 
-def verify_pdf(data, name, expected_numbers):
+def verify_pdf(data, name, expected_numbers, *, shared_reference=None):
     problem_numbers, answer_pairs = [], []
+    references = []
     with fitz.open(stream=data, filetype="pdf") as pdf:
         require(pdf.metadata.get("title") == f"{name} 오답노트", "PDF student identity differs")
         for page in pdf:
             text = page.get_text()
+            references.extend(re.findall(r"공통 지문은 \d+쪽 \d+번 참조", text))
             numbers = [int(n) for n in re.findall(r"(?m)^\s*(\d+)번\s*$", text)]
             if not numbers:
                 continue
@@ -144,6 +152,7 @@ def verify_pdf(data, name, expected_numbers):
                 require(len(page.get_images()) >= len(numbers), "Selected problem image is missing")
                 problem_numbers.extend(numbers)
     require(sorted(problem_numbers) == sorted(expected_numbers), "PDF problem selection differs")
+    require(references == ([shared_reference] if shared_reference else []), "Wrong shared passage reference")
     require(sorted(answer_pairs) == sorted((n, expected_answer(n)) for n in expected_numbers),
             "PDF answer key differs")
 
@@ -859,6 +868,10 @@ def run(tenant, password):
             {"type": "exam", "id": exam.pk, "numbers": [a]}, {"type": "homework", "id": homework.pk, "numbers": [b]},
         ]} for e, (a, b) in zip(enrollments, numbers)]
         payload = {**scope, "students": selection}
+        # Preserve the original two-page form assertions. The standard PDF also
+        # exercises nonconsecutive members of a real [6~8] passage and a singleton.
+        form_payload = deepcopy(payload)
+        selection[0]["sources"][0]["numbers"] = [6, 8, 25]
         def grading_state():
             return (
                 list(Result.objects.filter(enrollment__in=enrollments).order_by("pk").values()),
@@ -882,7 +895,11 @@ def run(tenant, password):
             require(sorted(archive.namelist()) == sorted(names), "ZIP members differ from the two enrolled students")
             for doc in docs:
                 ix = [e.pk for e in enrollments].index(doc.enrollment_id)
-                verify_pdf(archive.read(student_filename(doc)), doc.enrollment.student.name, numbers[ix])
+                verify_pdf(
+                    archive.read(student_filename(doc)), doc.enrollment.student.name,
+                    [6, 8, *numbers[ix]] if ix == 0 else numbers[ix],
+                    shared_reference="공통 지문은 2쪽 6번 참조" if ix == 0 else None,
+                )
         expected_jobs = {exam_job, hw_job, *(f"wrong-note-pdf-{d.pk}" for d in docs)}
         def done_jobs():
             return set(AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id__in=expected_jobs,
@@ -900,7 +917,7 @@ def run(tenant, password):
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
         require_learning_scenario(tenant, seal)
         before = grading_state()
-        custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, payload, seal)}
+        custom = {"acknowledged_form_jobs": verify_form_batches(http, tenant, form_payload, seal)}
         from apps.core.services.teacher_draft_development_scenario import verify_teacher_drafts
         custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal)
         require(grading_state() == before, "Form printing changed the approved keys or student grades")
