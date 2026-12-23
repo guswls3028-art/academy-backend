@@ -855,6 +855,61 @@ exit 0
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+@pytest.mark.parametrize("worker", [False, True])
+def test_bootstrap_retries_failed_docker_install_before_starting_service(worker: bool) -> None:
+    resource = str(WORKER_USERDATA if worker else API_RESOURCE).replace("'", "''")
+    render = (
+        "Get-WorkerLaunchTemplateUserData -ImageUri $image -Region ap-northeast-2 -ContainerName academy-tools-worker"
+        if worker else "Get-ApiLaunchTemplateUserData -ApiImageUri $image -Region ap-northeast-2"
+    )
+    script = (
+        f". '{resource}'\n"
+        "$image = 'example.invalid/test@sha256:' + ('a' * 64)\n" + render
+    )
+    rendered = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+        check=True, text=True, encoding="utf-8", capture_output=True,
+    ).stdout
+    start = rendered.index("manager=yum")
+    end = rendered.index("systemctl enable docker", start) + len("systemctl enable docker")
+    assert rendered.index("set -e") < start < end < rendered.index("aws ecr get-login-password")
+    subprocess.run(["bash", "-n"], input=rendered, text=True, encoding="utf-8", check=True)
+    for manager in ("dnf", "yum"):
+        for succeeds_on in (1, 3, 5, 6):
+            # Run only the rendered install block with no executable search path.
+            harness = f"manager_test={manager}\nsucceeds_on={succeeds_on}\n" + """
+set -e
+PATH=/nonexistent
+calls=0
+log() { :; }
+sleep() { echo "delay $1"; }
+systemctl() { echo "$*"; }
+install_package() {
+  calls=$((calls+1))
+  echo "$*"
+  [ "$calls" -ge "$succeeds_on" ]
+}
+if [ "$manager_test" = "dnf" ]; then
+  dnf() { install_package "$@"; }
+else
+  yum() { install_package "$@"; }
+fi
+"""
+            result = subprocess.run(
+                ["bash", "--noprofile", "--norc"], input=harness + rendered[start:end] + "\n",
+                text=True, encoding="utf-8", capture_output=True, check=False,
+            )
+            expected = []
+            for attempt in range(1, min(succeeds_on, 5) + 1):
+                expected.append("install -y docker")
+                if attempt < min(succeeds_on, 5):
+                    expected.append(f"delay {attempt * 5}")
+            if succeeds_on <= 5:
+                expected.extend(["start docker", "enable docker"])
+            assert result.returncode == (0 if succeeds_on <= 5 else 1), result.stderr
+            assert result.stdout.splitlines() == expected
+
+
 def test_api_userdata_uses_imdsv2_scoped_cloudwatch_logging() -> None:
     api_path = str(API_RESOURCE).replace("'", "''")
     script = rf"""

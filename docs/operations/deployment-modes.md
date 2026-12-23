@@ -179,6 +179,11 @@ main에 push하면 아래 후보 검증 절차를 시작한다. 모든 필수 ga
    변경하기 전에 실패 폐쇄한다. development, preprod
    또는 임시 서버 cleanup 실패 시 어떤 운영 서비스도 변경하지 않는다.
 8. 새 인스턴스 기동 → UserData로 ECR pull + 운영 SSM env 역할 검증 + docker run
+   - API와 작업자 서버는 부팅 직후 패키지 저장소 DNS가 늦게 준비될 때를 대비해
+     Docker 설치가 실패한 경우에만 5·10·15·20초 간격으로 최대 네 번 더 시도한다.
+     다섯 번 모두 실패하면 서비스 시작·이미지 가져오기 전에 중단한다. 이때 부팅 로그의
+     저장소 연결과 설치 오류, 배포 보상 결과를 확인한다. 기존 실행 이미지 대조와
+     운영 승격·복구 조건은 유지한다.
 9. `verify-deployment` job → API health, ASG 상태, tenant maintenance flag, 실제 digest 확인 + API 변경 시 학생 영상 playback chain smoke. 검증 직전 자동 확장된 worker는 EC2 `Healthy/InService` 이후에도 SSM과 Docker가 준비되는 시간이 필요하므로 실제 digest readback을 최대 18회, 10초 간격으로 재시도한다. 끝까지 컨테이너가 준비되지 않거나 후보 digest가 아니면 실패 폐쇄한다. 학생 계정 secret이 없으면 skip하지 않고 실패한다.
 10. 모든 owning deploy job이 `success` 또는 의도된 `skipped`이고 이후 검증도
     모두 성공한 뒤에만 여섯 저장소의 `:latest`를 검증된 digest로 옮겨 exact

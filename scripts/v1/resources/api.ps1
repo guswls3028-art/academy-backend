@@ -42,11 +42,18 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   sleep 3
 done
 # 1) Docker 설치 및 기동 (Amazon Linux 2 / AL2023)
-if command -v dnf &>/dev/null; then
-  dnf install -y docker
-else
-  yum install -y docker
-fi
+# IMDS can be ready before DNS for Amazon Linux package repositories.
+manager=yum
+if command -v dnf &>/dev/null; then manager=dnf; fi
+for attempt in 1 2 3 4 5; do
+  if "`$manager" install -y docker; then break; fi
+  if [ "`$attempt" -eq 5 ]; then
+    log "Docker package installation failed after 5 attempts"
+    exit 1
+  fi
+  log "Docker package installation attempt `$attempt failed, retrying"
+  sleep "`$((attempt * 5))"
+done
 systemctl start docker
 systemctl enable docker
 # 2) ECR 로그인 및 digest-pinned 이미지 Pull (재시도로 일시적 타임아웃 완화).
