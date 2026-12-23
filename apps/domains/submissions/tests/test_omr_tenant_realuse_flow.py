@@ -1392,6 +1392,42 @@ class OMRMapperReviewPolicyTests(TestCase):
         self.assertEqual(confirmed.status_code, 200, confirmed.data)
         self.assertEqual(Result.objects.get(target_id=exam.pk, enrollment=enrollment).total_score, 50)
 
+    def test_missing_key_routes_to_setup_without_approving_a_multi_mark(self):
+        from apps.support.submissions.dependencies import regrade_exam_submissions
+
+        tenant, exam, enrollment, submission = self._make_exam()
+        ids = list(AnswerKey.objects.get(exam=exam).answers)
+        AnswerKey.objects.filter(exam=exam).delete()
+        apply_omr_ai_result({
+            "submission_id": submission.id, "tenant_id": tenant.id, "status": "DONE",
+            "version": "v15", "aligned": True, "identifier": {"status": "blank"},
+            "answers": [
+                {"question_id": 1, "detected": ["3", "5"], "status": "ok", "marking": "multi", "confidence": 0.99},
+                {"question_id": 2, "detected": ["2"], "status": "ok", "marking": "single", "confidence": 0.99},
+            ],
+        })
+        assigned = self._save_review(submission, identifier={"enrollment_id": enrollment.pk}, answers=[])
+        self.assertEqual(assigned.status_code, 200, assigned.data)
+        self.assertEqual(assigned.data["code"], "OMR_GRADING_CONFIGURATION_REQUIRED")
+        self.assertEqual(assigned.data["recovery"], {"action": "configure_exam", "exam_id": exam.pk})
+        self.assertFalse(assigned.data["graded"])
+        self.assertTrue(assigned.data["readiness"]["manual_review_required"])
+        self.assertIn("answer_key", assigned.data["readiness"]["missing"])
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, Submission.Status.ANSWERS_READY)
+        self.assertEqual(submission.enrollment_id, enrollment.pk)
+        self.assertTrue(submission.meta["manual_review"]["required"])
+        self.assertFalse(Result.objects.filter(target_id=exam.pk).exists())
+
+        AnswerKey.objects.create(exam=exam, answers={ids[0]: "3,5", ids[1]: "2"})
+        outcome = regrade_exam_submissions(tenant=tenant, exam_id=exam.pk, actor="test.key_save")
+        self.assertEqual(outcome["failed"], [])
+        self.assertEqual(outcome["graded"], 1)
+        submission.refresh_from_db()
+        self.assertFalse(submission.meta["manual_review"]["required"])
+        self.assertEqual(submission.answers.get(exam_question_id=int(ids[0])).answer, "3,5")
+        self.assertEqual(Result.objects.get(target_id=exam.pk, enrollment=enrollment).total_score, 100)
+
     def test_picking_student_does_not_confirm_uncertain_marks(self):
         exam, enrollment, submission = self._apply_uncertain_scan(
             identifier={"status": "blank"}, detected=["1", "2"],
