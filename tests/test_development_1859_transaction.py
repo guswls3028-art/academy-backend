@@ -11,7 +11,7 @@ from apps.core.models import OpsAuditLog, Tenant
 from apps.domains.exams.models import Exam
 from apps.domains.lectures.models import Lecture, Session
 from infra.operations.development_1628.census import census
-from infra.operations.development_1859 import operation
+from infra.operations.development_1859 import operation, scope
 from infra.operations.development_1859.admission import RecoveryError
 
 
@@ -37,6 +37,37 @@ def test_only_original_storage_objects_may_be_removed(monkeypatch):
     state.clear()
     operation.remove_files(CASE)
     assert client.delete_objects.call_count == 1
+
+
+def test_shared_delivery_cache_readback_is_read_only(monkeypatch):
+    redis = Mock()
+    cache = Mock(return_value=(redis, ["lock"], ["progress"]))
+    monkeypatch.setattr(scope, "cache_state", cache)
+    monkeypatch.setattr(scope, "owner_id", lambda: 1)
+    redis.exists.return_value = 1
+    with pytest.raises(RecoveryError, match="outstanding_delivery"):
+        scope.delivery_cache_clear(["clinic", "weekly"])
+    cache.assert_called_once_with({"owner_id": 1, "messages": ["clinic", "weekly"]})
+    redis.exists.assert_called_once_with("lock", "progress")
+    redis.exists.return_value = 0
+    scope.delivery_cache_clear(["clinic", "weekly"])
+    redis.delete.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_preserved_audits_allow_only_expected_nulls_and_keep_worker_receipts():
+    tenant = Tenant.objects.create(id=1859, name="Test", code="qa-test-1859")
+    audit = OpsAuditLog.objects.create(action="test", target_tenant=tenant, summary="original")
+    acks = [OpsAuditLog.objects.create(action=scope.ACTION, payload={"setup_id": scope.SCOPES[1859][1]},
+                                       summary=str(i)) for i in range(7)]
+    expected = scope.preserved_audits([audit.pk], 1859, [], retired=False)
+    tenant.delete()
+    assert scope.preserved_audits([audit.pk], 1859, [], retired=True) == expected
+    OpsAuditLog.objects.filter(pk=audit.pk).update(summary="changed")
+    assert scope.preserved_audits([audit.pk], 1859, [], retired=True) != expected
+    acks[0].delete()
+    with pytest.raises(RecoveryError, match="missing_preserved_ack"):
+        scope.preserved_audits([audit.pk], 1859, [], retired=True)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -114,9 +145,16 @@ def test_dual_recovery_requires_exact_review_rolls_back_and_can_be_inspected(mon
         readback()
         raise RecoveryError("readback_failed")
 
+    monkeypatch.setattr(operation, "check_database", fail_readback)
+    with pytest.raises(RecoveryError, match="readback_failed"):
+        invoke("Apply", plan)
+    intact()
+    external.assert_not_called()
+    monkeypatch.setattr(operation, "check_database", readback)
     monkeypatch.setattr(operation, "check_zero", fail_readback)
     with pytest.raises(RecoveryError, match="readback_failed"):
         invoke("Apply", plan)
+    external.assert_called_once_with(CASE)
     intact()
     monkeypatch.setattr(operation, "check_zero", readback)
     assert invoke("Apply", plan)["deleted"] == facts["delete_rows"]

@@ -9,7 +9,8 @@ from django.db.models.signals import post_delete
 from .admission import digest, require, validate_request, verify_approval
 from .scope import (
     RELEASE, SCOPES, SOURCE, Box, Command, Job, Log, OpsAuditLog, Tenant, TenantMembership, Token, User,
-    history, inventory, isolated, runtime_clear, setup_record, storage,
+    delivery_cache_clear, history, inventory, isolated, preservation, preserved_audits, runtime_clear,
+    setup_record, storage,
 )
 
 ACTION = "development.qa.operator1859"
@@ -50,7 +51,7 @@ def targets(case):
             target = keys.setdefault(model._meta.label, set())
             require(target.isdisjoint(pks), "overlapping_targets")
             target.update(pks)
-        identities[str(tid)] = ids
+        identities[str(tid)] = {**ids, "preservation": preservation(tid, modified, ids)}
     return tables, {label: sorted(map(str, pks)) for label, pks in keys.items()}, identities
 
 
@@ -65,7 +66,7 @@ def neighbours(identities):
     ])
 
 
-def check_zero(case, keys, identities):
+def check_database(case, keys, identities):
     require(len(identities) == 2 and not Tenant.objects.filter(pk__in=SCOPES).exists()
             and not Tenant.objects.filter(code__in=[value[0] for value in SCOPES.values()]).exists()
             and not User.objects.filter(tenant_id__in=SCOPES).exists()
@@ -76,13 +77,21 @@ def check_zero(case, keys, identities):
         require(not apps.get_model(label)._base_manager.filter(pk__in=pks).exists(), "original_key_remains")
     for tid in SCOPES:
         proof = case["database"][str(tid)]
-        ids = identities[str(tid)]
+        ids = dict(identities[str(tid)])
+        expected = ids.pop("preservation")
+        require(preserved_audits(expected["audits"], tid, ids["users"], retired=True) == expected["after"],
+                "preserved_audit_changed")
+        delivery_cache_clear(expected["messages"])
         require(digest(ids) == proof["ids_sha256"]
                 and digest(setup_record(tid, True).payload) == proof["setup_sha256"]
                 and not TenantMembership.objects.filter(user_id__in=ids["users"]).exists()
                 and not Token.objects.filter(user_id__in=ids["users"]).exists()
                 and history(tid, ids["retained"], True) == proof["history"], "retention_changed")
         runtime_clear(tid, ids["jobs"])
+
+
+def check_zero(case, keys, identities):
+    check_database(case, keys, identities)
     require(not checked_storage(case)[1], "storage_not_empty")
 
 
@@ -177,10 +186,14 @@ def execute(action, binding, case, plan_id, document_id, review):
         checked_storage(case)
         remove_rows(keys, ids)
         require(neighbours(ids) == before, "unrelated_change")
-        remove_files(case)
-        check_zero(case, keys, ids)
+        check_database(case, keys, ids)
         OpsAuditLog.objects.create(action=ACTION, actor_username=ACTOR, result="success",
                                    summary="Reviewed development recovery 51312132544/1",
                                    payload={"plan": plan, "document": document_id, "binding": binding,
                                             "review": int(review), "keys": keys, "identities": ids})
+        # Resolve deferred database errors while the original files are still intact.
+        with connection.cursor() as cur:
+            cur.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        remove_files(case)
+        check_zero(case, keys, ids)
         return {"stage": action, "plan": plan, "deleted": planned, "retained": 25, "files": 0}

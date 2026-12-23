@@ -164,11 +164,39 @@ def messages(tenant, users, detached):
         require(receipt.actor_user_id in users and len(receipt.outbox_ids) == 1
                 and boxes.filter(pk__in=receipt.outbox_ids, status="cancelled").count() == 1, "manual_delivery")
         manual.append([receipt.pk, receipt.actor_user_id, *receipt.outbox_ids])
-    if weekly:
-        redis, locks, progress = cache_state({"messages": list(rows.filter(pk__in=weekly).values_list(
-            "sqs_message_id", flat=True)), "owner_id": owner})
-        require(not redis.exists(*locks, *progress), "outstanding_guides")
     return clinic + weekly, kept, manual
+
+
+def delivery_cache_clear(messages):
+    if messages:
+        redis, locks, progress = cache_state({"messages": messages, "owner_id": owner_id()})
+        require(not redis.exists(*locks, *progress), "outstanding_delivery")
+
+
+def preserved_audits(pks, tid, users, *, retired):
+    rows = list(OpsAuditLog.objects.filter(pk__in=pks).order_by("pk").values())
+    require(len(rows) == len(pks), "audit_missing")
+    for row in rows:
+        require(row["target_tenant_id"] == (None if retired else tid), "unexpected_audit_owner")
+        row["target_tenant_id"] = None
+        if not retired:
+            for key in ("actor_user_id", "target_user_id"):
+                if row[key] in users:
+                    row[key] = None
+    # Worker receipts reference the immutable setup ID rather than a tenant FK.
+    acks = list(OpsAuditLog.objects.filter(action=ACTION, payload__setup_id=SCOPES[tid][1]).order_by("pk").values())
+    require(len(acks) == (7 if tid == 1859 else 0), "missing_preserved_ack")
+    return digest([rows, acks])
+
+
+def preservation(tid, modified, ids):
+    audits = sorted(modified[OpsAuditLog])
+    require(len(audits) == (373 if tid == 1859 else 2), "unexpected_audit_count")
+    messages = sorted({mid for mid in Log.objects.filter(source_tenant_id=tid)
+                       .values_list("sqs_message_id", flat=True) if mid})
+    delivery_cache_clear(messages)
+    return {"audits": audits, "after": preserved_audits(audits, tid, ids["users"], retired=False),
+            "messages": messages}
 
 
 def inventory(tid):
