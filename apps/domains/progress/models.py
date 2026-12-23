@@ -296,6 +296,8 @@ class ClinicLink(TimestampModel):
         help_text="출처 ID: exam.id 또는 homework.id",
     )
 
+    booking_prompt = models.JSONField(null=True, blank=True, editable=False)
+
     # --- cycle tracking ---
     cycle_no = models.PositiveIntegerField(
         default=1,

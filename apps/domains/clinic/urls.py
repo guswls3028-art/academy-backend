@@ -2,6 +2,7 @@
 
 from django.urls import path
 from rest_framework.routers import DefaultRouter
+from .views.booking_prompt import BookingPromptView
 from .views import (
     SessionViewSet,
     ParticipantViewSet,
@@ -18,6 +19,7 @@ router.register("tests", TestViewSet, basename="clinic-test")
 router.register("submissions", SubmissionViewSet, basename="clinic-submission")
 
 urlpatterns = [
+    path("sessions/<int:session_id>/booking-prompt/", BookingPromptView.as_view(), name="clinic-booking-prompt"),
     path("idcard/", StudentClinicIdcardView.as_view(), name="clinic-idcard"),
     path("settings/", ClinicSettingsView.as_view(), name="clinic-settings"),
 ] + router.urls
