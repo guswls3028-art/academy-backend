@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import uuid
 from unittest.mock import patch
 
@@ -63,6 +64,18 @@ def _jpeg(name: str = "page.jpg", *, body: bytes = b"page") -> SimpleUploadedFil
         b"\xff\xd8\xff\xe0" + body,
         content_type="image/jpeg",
     )
+
+
+def _pdf_bytes(password=None):
+    from reportlab.pdfgen.canvas import Canvas
+
+    output = io.BytesIO()
+    doc = Canvas(output, encrypt=password)
+    for page in range(2):
+        doc.drawString(60, 60, f"Homework {page}")
+        doc.showPage()
+    doc.save()
+    return output.getvalue()
 
 
 def _mp4(name: str = "proof.mp4") -> SimpleUploadedFile:
@@ -939,6 +952,47 @@ class HomeworkSubmissionMediaTests(HomeworkMediaFixtureMixin, TestCase):
         self.assertEqual(response.data["limits"]["max_files"], 20)
         self.assertEqual(response.data["limits"]["max_file_size_bytes"], 100 * 1024 * 1024)
         self.assertEqual(response.data["limits"]["max_total_size_bytes"], 500 * 1024 * 1024)
+
+    @patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2")
+    def test_pdf_reloads_for_teacher_and_never_becomes_omr_photo(self, upload):
+        from apps.support.homework_results.weekly_omr_dependencies import submitted_photo
+
+        data = _pdf_bytes()
+        file_id = str(uuid.uuid4())
+        first = self._post(file=SimpleUploadedFile("풀이.PDF", data, "application/pdf"), client_file_id=file_id)
+        retry = self._post(file=SimpleUploadedFile("풀이.PDF", data, "application/pdf"), client_file_id=file_id)
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(retry.status_code, 200, retry.data)
+        self.assertEqual(first.data["id"], retry.data["id"])
+        upload.assert_called_once()
+        self.assertEqual(upload.call_args.kwargs["content_type"], "application/pdf")
+        self.assertTrue(upload.call_args.kwargs["key"].endswith(".pdf"))
+        files = self._staff_student_files().data["results"][0]["files"]
+        self.assertEqual([(f["id"], f["mime_type"]) for f in files], [(first.data["id"], "application/pdf")])
+        self.assertIsNone(submitted_photo(
+            self.tenant, self.homework.pk, self.enrollment.pk, self.student_user.pk, first.data["id"],
+        ))
+
+    @patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2")
+    def test_rejects_broken_encrypted_or_disguised_pdf_before_submission(self, upload):
+        data = _pdf_bytes()
+        encrypted = _pdf_bytes(password="read")
+        for name, body, mime in [
+            ("missing.pdf", b"not a pdf", "application/pdf"),
+            ("partial.pdf", data[:50], "application/pdf"),
+            ("locked.pdf", encrypted, "application/pdf"),
+            ("renamed.jpg", data, "image/jpeg"),
+            ("renamed.jpg", data, "application/pdf"),
+            ("photo.pdf", data, "image/jpeg"),
+        ]:
+            with self.subTest(name=name, mime=mime):
+                self.assertEqual(self._post(file=SimpleUploadedFile(name, body, mime)).status_code, 400)
+        with patch("apps.domains.submissions.services.homework_media.MAX_HOMEWORK_PDF_BYTES", len(data) - 1):
+            self.assertEqual(self._post(file=SimpleUploadedFile("large.pdf", data, "application/pdf")).status_code, 400)
+        with patch("apps.domains.submissions.services.homework_media.MAX_HOMEWORK_PDF_PAGES", 0):
+            self.assertEqual(self._post(file=SimpleUploadedFile("many.pdf", data, "application/pdf")).status_code, 400)
+        self.assertFalse(Submission.objects.exists())
+        upload.assert_not_called()
 
     @patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2")
     def test_same_client_file_retry_is_idempotent(

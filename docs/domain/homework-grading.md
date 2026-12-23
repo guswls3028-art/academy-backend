@@ -353,13 +353,20 @@ null, 복습 표시는 실제 boolean만 허용한다. 숫자 0/1을 저장해 �
 교직원이 해당 점수를 다시 저장하면 현재 상태가 확정된다. 이 변경은 원본 점수,
 제출 파일과 교사 승인 기록을 수정하거나 삭제하지 않는다.
 
-- 학생 과제 하나에는 활성 `Submission`을 정확히 한 행만 유지한다. 사진·동영상은
+- 학생 과제 하나에는 활성 `Submission`을 정확히 한 행만 유지한다. 사진·동영상·PDF는
   순서가 있는 `SubmissionMedia` 자식 행이며, 파일마다 tenant, 서버가 정한 저장
   식별자, 안전한 원본 표시명, 종류·MIME·용량·순서·상태·오류·시각을 보존한다.
   부모는 기존 `homework_image`·`homework_video` source와 active uniqueness를 그대로
   사용하므로 구 API 인스턴스와 겹쳐 실행돼도 두 번째 활성 부모를 만들지 않는다.
   클라이언트가 tenant·사용자·object key를 지정하거나 응답에서 bucket key를 읽는
   경로는 없다.
+- 일반 과제의 PDF는 학생과 선택한 자녀의 학부모가 기존 파일 경로로 제출한다.
+  서버의 `limits.max_pdf_size_bytes`와 `max_pdf_pages`가 각각 20MB와 100쪽을 정한다.
+  .pdf 확장자와 MIME이 일치하거나 MIME이 없거나 범용 형식인 경우 원본 헤더와 끝 표시,
+  페이지 수와 암호를 파서로 검사한다. 거절 시 기존 성공 파일은 유지한다.
+  기존 PDF 호환 규격인 `media_kind=image`와 `mime_type=application/pdf` 조합으로 저장하며
+  사진 전용 주간지 OMR에는 연결할 수 없다. 교사는 권한 확인 후 발급한 단기 URL로 원본을 연다.
+  `test_homework_media_submission.py`에서 중복 제출, 위장·손상·크기·암호 제한, 교사 조회와 OMR 분리를 검증한다.
 - 한 과제는 활성 파일 20개, 파일당 100MB, 활성 파일 합계 500MB까지다. JPG/JPEG,
   PNG, GIF, WebP, HEIC/HEIF, AVIF, MP4/M4V/MOV, WebM을 허용하고, 확장자 또는
   브라우저 MIME이 이 중 하나면 원본을 먼저 보존한다.
