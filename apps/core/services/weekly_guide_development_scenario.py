@@ -117,7 +117,7 @@ def check_student_reminder(tenant, session, enrollment, actor):
     from rest_framework.test import APIRequestFactory, force_authenticate
 
     from apps.domains.community.models import CommunityNotification
-    from apps.domains.exams.models import ExamEnrollment
+    from apps.domains.exams.models import AnswerKey, ExamEnrollment, ExamOnlineAccess, ExamQuestion, Sheet
     from apps.domains.surveys.models import Survey, SurveyRecipient
     from apps.domains.homework.models import HomeworkAssignment
     from apps.domains.homework_results.models import Homework
@@ -144,7 +144,10 @@ def check_student_reminder(tenant, session, enrollment, actor):
         "auth_key": b64encode(bytes(16)).decode(),
     }
     student = enrollment.student.user
-    exam = Exam.objects.create(tenant=tenant, title="푸시 확인용 시험")
+    exam = Exam.objects.create(tenant=tenant, title="푸시 확인용 시험", choice_question_count=1)
+    sheet = Sheet.objects.create(exam=exam, total_questions=1, choice_count=1)
+    question = ExamQuestion.objects.create(sheet=sheet, number=1, score=100, question_kind="choice")
+    AnswerKey.objects.create(exam=exam, answers={str(question.pk): "1"})
     exam.sessions.add(session)
     ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
     survey = Survey.objects.create(tenant=tenant, title="푸시 확인용 설문", status=Survey.Status.OPEN)
@@ -175,9 +178,15 @@ def check_student_reminder(tenant, session, enrollment, actor):
                 "Synthetic subscription not saved.")
         for number, target in enumerate(targets, start=1):
             path = "/api/v1/teacher-app/push/" + target
-            saved = call("put", actor, path, {
+            selected = number <= 2
+            if selected:
+                preview = call("get", actor, path + "?preview=1")
+                require([person["student_id"] for person in preview["candidates"]] == [enrollment.student_id],
+                        "Synthetic selection preview does not match.")
+            saved = call("put", actor, path + ("selection/" if selected else ""), {
                 "send_at": (timezone.now() + timedelta(hours=1)).isoformat(), "expected_id": None,
                 "expected_state": "none",
+                **({"selected_student_ids": [enrollment.student_id]} if selected else {}),
             })
             require(saved["state"] == "scheduled", "Synthetic reminder not scheduled.")
             pk = saved["id"]
@@ -195,6 +204,20 @@ def check_student_reminder(tenant, session, enrollment, actor):
                 and bool(prepared.body),
                 "Expected one signed encrypted browser notification.",
             )
+        path = f"/api/v1/teacher-app/push/exam/{exam.pk}/"
+        last = call("get", actor, path)
+        saved = call("put", actor, path + "selection/", {
+            "send_at": (timezone.now() + timedelta(hours=2)).isoformat(),
+            "expected_id": last["id"], "expected_state": last["state"],
+            "selected_student_ids": [enrollment.student_id],
+        })
+        ExamOnlineAccess.objects.create(
+            exam=exam, student=enrollment.student, online_allowed=False, attempt_number=1,
+        )
+        StudentReminder.objects.filter(pk=saved["id"]).update(send_at=timezone.now() - timedelta(seconds=1))
+        _run_one(saved["id"], float("inf"))
+        require(provider.call_count == len(targets) and call("get", actor, path)["accepted"] == 0,
+                "An in-person-only student received a push.")
         call("post", student, "/api/v1/student/push/unsubscribe/", device)
         require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
                 "Synthetic subscription was not removed.")

@@ -122,6 +122,21 @@ class StudentReminder(TimestampModel):
     send_at = models.DateTimeField(db_index=True)
     state = models.CharField(max_length=16, choices=State.choices, default=State.SCHEDULED)
     attempts = models.PositiveSmallIntegerField(default=0)
+    selected_count = models.PositiveSmallIntegerField(null=True, editable=False)
+    selection_claimed_at = models.DateTimeField(null=True, editable=False)
+
+    @property
+    def public_state(self):
+        # Preclaim selected reminders: a legacy scheduler must never expand
+        # the audience to the whole activity, or a legacy API replace it.
+        if (
+            self.state in (self.State.RUNNING, self.State.FINISHED)
+            and self.selected_count is not None and self.selection_claimed_at is None
+        ):
+            if self.state == self.State.FINISHED and (self.attempts or self.deliveries.exists()):
+                return self.state
+            return self.State.SCHEDULED
+        return self.state
 
     class Meta:
         constraints = [
@@ -133,6 +148,18 @@ class StudentReminder(TimestampModel):
                 fields=["tenant", "kind", "target_key"], condition=models.Q(state__in=["scheduled", "running"]),
                 name="student_reminder_one_pending",
             ),
+        ]
+
+
+class StudentReminderSelection(models.Model):
+    """Temporary selection. Delete on cancellation, completion or student archival."""
+
+    reminder = models.ForeignKey(StudentReminder, on_delete=models.CASCADE, related_name="selection")
+    student = models.ForeignKey("students.Student", on_delete=models.CASCADE, related_name="reminder_selections")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["reminder", "student"], name="student_reminder_selection_once"),
         ]
 
 

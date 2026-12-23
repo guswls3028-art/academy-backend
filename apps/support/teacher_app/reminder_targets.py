@@ -1,18 +1,27 @@
 """Resolve reminder scope from the actual student-facing assignment and response records."""
 
 import json
+from collections import Counter
 
+from django.db.models import Case, F, When
+from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
 from apps.core.models import Tenant
-from apps.support.attendance.learning_todo_eligibility import eligible_learning_todo_enrollment_ids
+from apps.support.attendance.learning_todo_eligibility import (
+    eligible_learning_todo_enrollment_ids, learning_todo_eligible_pairs,
+)
+from apps.support.exams.online_access import active_exam_targets, sitting_states
 from apps.support.messaging.assignment_not_submitted_dependencies import (
     missing_homework_assignments,
     missing_homework_target,
 )
 from apps.support.results.school_reports import SchoolReportTerm, SchoolReportTermSerializer, outstanding_requests
-from apps.support.student_app.exam_dependencies import student_exam_queryset, submission_status_map_for_student_exams
+from apps.support.student_app.exam_dependencies import (
+    StudentExamSubmitError, student_exam_queryset, submission_status_map_for_student_exams,
+    validate_online_exam_readiness,
+)
 from apps.support.student_app.learning_todo_policy import lecture_has_current_learning_todos, ongoing_lecture_filter
 
 
@@ -68,19 +77,94 @@ def validate_time(kind, target, send_at):
             raise ValidationError({"detail": "설문 응답 기간 안의 시각을 선택해 주세요."})
 
 
+def exam_ready(exam):
+    from apps.domains.exams.models import Exam
+
+    if exam.template_exam_id and not Exam.objects.filter(pk=exam.template_exam_id, tenant_id=exam.tenant_id).exists():
+        return False
+    try:
+        validate_online_exam_readiness(exam)
+    except (StudentExamSubmitError, Http404):
+        return False
+    return True
+
+
+def _exam_ids(tenant, exam, student_ids=None):
+    from apps.domains.exams.models import ExamOnlineAccess
+
+    if exam.close_at and timezone.now() >= exam.close_at:
+        return set()
+    roster = active_exam_targets(tenant=tenant, exam=exam).filter(
+        ongoing_lecture_filter(today=timezone.localdate(), prefix="enrollment__lecture"),
+    )
+    if student_ids is not None:
+        roster = roster.filter(enrollment__student_id__in=student_ids)
+    paired = {
+        (eid, sid): student_id for eid, sid, student_id in roster.values_list(
+            "enrollment_id", "enrollment__session_enrollments__session_id", "enrollment__student_id",
+        )
+    }
+    eligible = learning_todo_eligible_pairs(tenant=tenant, enrollment_session_pairs=paired)
+    ids = {paired[pair] for pair in eligible}
+    if not ids:
+        return set()
+    counts, pending = sitting_states(tenant=tenant, exam_ids=[exam.pk], student_ids=ids)
+    # These are first-sitting reminders, never prompts for a retake.
+    blocked = set(ExamOnlineAccess.objects.filter(
+        exam=exam, exam__tenant=tenant, student__tenant=tenant, student_id__in=ids,
+        online_allowed=False, attempt_number=1,
+    ).values_list("student_id", flat=True))
+    return {pk for pk in ids - blocked if (exam.pk, pk) not in counts and (exam.pk, pk) not in pending}
+
+
+def _homework_ids(tenant, homework, student_ids=None):
+    if not homework or not lecture_has_current_learning_todos(homework.session.lecture, today=timezone.localdate()):
+        return set()
+    eligible = eligible_learning_todo_enrollment_ids(tenant=tenant, session=homework.session)
+    missing = missing_homework_assignments(tenant=tenant, homework=homework, student_ids=student_ids)
+    return {row.enrollment.student_id for row in missing if row.enrollment_id in eligible}
+
+
+def reminder_candidates(tenant, kind, target, *, student_ids=None, lock=False):
+    """Never reveal which browsers are subscribed."""
+    from apps.domains.students.selectors import students_for_tenant
+
+    if kind == "exam":
+        ids = _exam_ids(tenant, target, student_ids)
+    elif kind == "homework":
+        ids = _homework_ids(tenant, target, student_ids)
+    else:
+        raise ValidationError({"detail": "시험과 과제의 미제출 명단만 조회할 수 있습니다."})
+    students = students_for_tenant(tenant, deleted="active").filter(
+        pk__in=ids, user__is_active=True, user__tenant_memberships__tenant=tenant,
+        user__tenant_memberships__is_active=True, user__tenant_memberships__role="student",
+    )
+    if lock:
+        students = students.select_for_update(of=("self",)).order_by("pk")
+    else:
+        students = students.order_by("name", "pk")
+    rows = list(students.annotate(school=Case(
+        When(school_type="HIGH", then=F("high_school")),
+        When(school_type="ELEMENTARY", then=F("elementary_school")), default=F("middle_school"),
+    )).values_list("id", "name", "school", "grade"))
+    counts = Counter(row[1] for row in rows)
+    return [
+        {"student_id": pk, "student_name": name,
+         **({"school": school, "grade": grade} if counts[name] > 1 else {})}
+        for pk, name, school, grade in rows
+    ]
+
+
 def _pending_exam(tenant, pk, devices, *, before_send):
-    from apps.domains.exams.models import ExamEnrollment
 
     exam = _exam(tenant, pk)
     now = timezone.now()
     if not exam or (exam.open_at and now < exam.open_at) or (exam.close_at and now >= exam.close_at):
         return devices.none()
-    roster = ExamEnrollment.objects.filter(
-        ongoing_lecture_filter(today=timezone.localdate(now), prefix="enrollment__lecture"),
-        exam=exam, enrollment__tenant=tenant, enrollment__status="ACTIVE",
-        enrollment__lecture__tenant=tenant, enrollment__lecture__sessions__exams=exam,
-    )
-    devices = devices.filter(student_id__in=roster.values("enrollment__student_id"))
+    if not exam_ready(exam):
+        return devices.none()
+    ids = _exam_ids(tenant, exam, devices.values("student_id"))
+    devices = devices.filter(student_id__in=ids)
     if not before_send:
         return devices
     device = devices.select_related("student").first()
@@ -96,7 +180,8 @@ def _pending_exam(tenant, pk, devices, *, before_send):
     status = submission_status_map_for_student_exams(
         tenant=tenant, student=device.student, exams=[row], current_courses_only=True,
     ).get(pk, {})
-    if status.get("has_result") or status.get("submission_pending") or status.get("attempt_count"):
+    if (status.get("online_allowed") is False or status.get("has_result")
+            or status.get("submission_pending") or status.get("attempt_count")):
         return devices.none()
     return devices
 
@@ -118,6 +203,10 @@ def _unanswered(tenant, pk, devices):
 def pending_devices(reminder, devices, *, before_send):
     tenant = reminder.tenant
     key = reminder.target_key
+    if reminder.selected_count is not None:
+        devices = devices.filter(student_id__in=reminder.selection.filter(
+            student__tenant=tenant, student__deleted_at__isnull=True,
+        ).values("student_id"))
     if reminder.kind == "school-report":
         from apps.support.results.school_reports import outstanding_student_ids
 
@@ -137,15 +226,7 @@ def pending_devices(reminder, devices, *, before_send):
     if reminder.kind != "homework":
         return devices.none()
     homework = missing_homework_target(tenant, int(key))
-    if not homework or not lecture_has_current_learning_todos(
-        homework.session.lecture, today=timezone.localdate(),
-    ):
-        return devices.none()
     student_ids = list(devices.values_list("student_id", flat=True))
     if not student_ids:
         return devices.none()
-    eligible = eligible_learning_todo_enrollment_ids(tenant=tenant, session=homework.session)
-    missing = missing_homework_assignments(tenant=tenant, homework=homework, student_ids=student_ids)
-    return devices.filter(student_id__in=[
-        row.enrollment.student_id for row in missing if row.enrollment_id in eligible
-    ])
+    return devices.filter(student_id__in=_homework_ids(tenant, homework, student_ids))

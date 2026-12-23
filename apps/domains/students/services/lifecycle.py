@@ -53,6 +53,7 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("video_inactivevideoentitlement", "student_id"),
     ("video_directvideoentitlement", "student_id"),
     ("teacher_app_studentpushdevice", "student_id"),
+    ("teacher_app_studentreminderselection", "student_id"),
     ("video_videoreviewwatchusage", "student_id"),
     ("video_videolike", "student_id"),
     ("video_videocomment", "author_student_id"),
@@ -325,6 +326,13 @@ def _apply_restore_profile(student: Student, profile_data: dict[str, Any] | None
     return changed
 
 
+def _clear_student_reminder_selection(tenant, student_ids):
+    selected = apps.get_model("teacher_app", "StudentReminderSelection").objects.filter(student_id__in=student_ids)
+    if selected.exclude(reminder__tenant=tenant, student__tenant=tenant).exists():
+        raise StudentLifecycleError("cross_tenant_reference", "예약 알림의 소속 학원이 일치하지 않습니다.")
+    selected.filter(reminder__tenant=tenant, student__tenant=tenant).delete()
+
+
 def soft_delete_student(
     student: Student,
     *,
@@ -408,6 +416,7 @@ def soft_delete_student(
         )
         if not release_student_counsel_slots(tenant=tenant, student_ids=[student.pk], deleted_at=deleted_at):
             raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
+        _clear_student_reminder_selection(tenant, [student.pk])
 
         return StudentSoftDeleteResult(
             student=student,
@@ -1008,6 +1017,7 @@ def _permanently_delete_selected_students(
         )
 
         _assert_no_cross_tenant_student_refs(student_id_clause, student_id_params)
+        _clear_student_reminder_selection(tenant, student_ids)
         if not release_student_counsel_slots(tenant=tenant, student_ids=student_ids):
             raise StudentLifecycleError("cross_tenant_reference", "상담 예약의 소속 학원이 일치하지 않습니다.")
         exam_access = apps.get_model("exams", "ExamOnlineAccess").objects.filter(student_id__in=student_ids)

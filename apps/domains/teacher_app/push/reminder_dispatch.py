@@ -10,14 +10,16 @@ import time
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, F, When
+from django.db.models import Case, Exists, F, OuterRef, Q, Value, When
 from django.utils import timezone
 
 from apps.core.models import TenantMembership
 from apps.core.services.tenant_access import STAFF_ROLES
 from apps.support.teacher_app.reminder_targets import pending_devices
 
-from .models import StudentReminder, StudentReminderDelivery, PushSubscription, StudentPushDevice
+from .models import (
+    StudentReminder, StudentReminderDelivery, StudentReminderSelection, PushSubscription, StudentPushDevice,
+)
 from .security import is_allowed_web_push_endpoint
 
 logger = logging.getLogger(__name__)
@@ -87,20 +89,50 @@ def _deliver(reminder, receipt):
         return Delivery.FAILED
 
 
+def _due():
+    # A legacy worker sees the preclaim as running with no deliveries.
+    # Its empty completion is recoverable only with no evidence of any attempt.
+    return StudentReminder.objects.filter(
+        Q(state__in=[State.SCHEDULED, State.RUNNING])
+        | (Q(state=State.FINISHED, selected_count__gt=0, selection_claimed_at__isnull=True, attempts=0)
+           & ~Exists(StudentReminderDelivery.objects.filter(reminder_id=OuterRef("pk")))),
+        send_at__lte=timezone.now(),
+    )
+
+
 @transaction.atomic
 def _claim(pk):
     reminder = StudentReminder.objects.select_for_update(of=("self",)).select_related(
         "tenant",
-    ).filter(pk=pk, state__in=[State.SCHEDULED, State.RUNNING], send_at__lte=timezone.now()).first()
+    ).filter(pk=pk, pk__in=_due().values("pk")).first()
     if not reminder:
         return None
-    if reminder.state == State.SCHEDULED:
+    if reminder.state == State.FINISHED:
+        if (
+            reminder.attempts or reminder.selection_claimed_at or reminder.deliveries.exists()
+            or StudentReminder.objects.filter(
+                tenant_id=reminder.tenant_id, kind=reminder.kind, target_key=reminder.target_key,
+            ).filter(Q(pk__gt=pk) | Q(state__in=[State.SCHEDULED, State.RUNNING])).exists()
+        ):
+            reminder.selection.all().delete()
+            reminder.state = State.CANCELLED
+            reminder.save(update_fields=["state", "updated_at"])
+            return None
+    if reminder.public_state == State.SCHEDULED:
+        if reminder.selected_count is not None:
+            if reminder.deliveries.exists():
+                # Inconsistent prior claim: never generate a second receipt.
+                reminder.state = State.FAILED
+                reminder.save(update_fields=["state", "updated_at"])
+                reminder.selection.all().delete()
+                return None
+            reminder.selection_claimed_at = timezone.now()
         StudentReminderDelivery.objects.bulk_create([
             StudentReminderDelivery(reminder=reminder, device_id=device_id)
             for device_id in _eligible_devices(reminder).values_list("pk", flat=True)
         ])
         reminder.state = State.RUNNING
-        reminder.save(update_fields=["state", "updated_at"])
+        reminder.save(update_fields=["state", "selection_claimed_at", "updated_at"])
     else:
         # A previous process exited between reservation and the provider response.
         reminder.deliveries.filter(state=Delivery.SENDING).update(state=Delivery.FAILED)
@@ -122,17 +154,34 @@ def _run_one(pk, deadline):
         return False
     failures = reminder.deliveries.filter(state=Delivery.FAILED).exists()
     reminder.state = State.FAILED if failures else State.FINISHED
-    reminder.save(update_fields=["state", "updated_at"])
+    with transaction.atomic():
+        reminder.save(update_fields=["state", "updated_at"])
+        if reminder.selected_count is not None:
+            reminder.selection.all().delete()
     return failures
 
 
 def run_due_student_reminders():
     deadline = time.monotonic() + 35
     failures = 0
-    due = StudentReminder.objects.filter(
-        state__in=[State.SCHEDULED, State.RUNNING], send_at__lte=timezone.now(),
-    ).order_by(
-        Case(When(state=State.SCHEDULED, then="send_at"), default="updated_at"), "pk",
+    # Terminal jobs left by a rolled-back scheduler may predate selection
+    # cleanup. Retain only the never-claimed records eligible for recovery.
+    terminal = StudentReminderSelection.objects.filter(
+        reminder__state__in=[State.FINISHED, State.FAILED, State.CANCELLED],
+    ).filter(
+        ~Q(reminder__state=State.FINISHED) | Q(reminder__selection_claimed_at__isnull=False)
+        | Q(reminder__attempts__gt=0) | Exists(StudentReminderDelivery.objects.filter(
+            reminder_id=OuterRef("reminder_id"),
+        )),
+    )
+    expired_ids = list(terminal.values_list("pk", flat=True)[:500])
+    if expired_ids:
+        StudentReminderSelection.objects.filter(pk__in=expired_ids).delete()
+    due = _due().order_by(
+        Case(When(
+            Q(state=State.SCHEDULED) | Q(selected_count__isnull=False, selection_claimed_at__isnull=True),
+            then="send_at",
+        ), default="updated_at"), "pk",
     ).values_list("pk", flat=True)[:50]
     ids = list(due)
     for index, pk in enumerate(ids):
@@ -146,8 +195,13 @@ def run_due_student_reminders():
         except Exception as exc:
             # Never log provider payloads, URLs, device secrets or student data.
             logger.error("Student push processing failed: reminder=%s error=%s", pk, type(exc).__name__)
-            pending = StudentReminder.objects.filter(pk=pk, state__in=[State.SCHEDULED, State.RUNNING])
-            pending.update(attempts=F("attempts") + 1)
-            pending.filter(attempts__gte=MAX_ATTEMPTS).update(state=State.FAILED)
+            pending = StudentReminder.objects.filter(pk=pk, pk__in=_due().values("pk"))
+            with transaction.atomic():
+                pending.update(
+                    attempts=F("attempts") + 1,
+                    state=Case(When(state=State.FINISHED, then=Value(State.RUNNING)), default=F("state")),
+                )
+                if pending.filter(attempts__gte=MAX_ATTEMPTS).update(state=State.FAILED):
+                    StudentReminderSelection.objects.filter(reminder_id=pk).delete()
             failures += 1
     return failures
