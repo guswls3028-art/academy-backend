@@ -55,6 +55,8 @@ def _current_category_code(template: dict) -> str:
         return "001001"
     if variables == {"학원명", "학생이름2"}:
         return "004002"
+    if variables == {"학원명", "시험명", "사이트링크"} and template.get("categoryCode") == "004001":
+        return "004001"
 
     titles = _item_titles(template)
     if "기존일정" in titles and "변동사항" in titles:

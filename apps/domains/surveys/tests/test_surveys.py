@@ -1,3 +1,4 @@
+import csv
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -186,10 +187,49 @@ class SurveyJourneyTests(TestCase):
         pending = self.call(views.SurveyResponsesView, data={"response_status": "unanswered"}, survey_id=survey.id)
         self.assertEqual([row["student_id"] for row in pending.data["results"]], [self.second.id])
         export = self.call(views.SurveyExportView, survey_id=survey.id)
+        self.assertEqual(self.submit(survey, self.second, answers={"time": "일요일"}).status_code, 200)
         content = b"".join(export.streaming_content).decode("utf-8-sig")
         self.assertIn("'=HYPERLINK(1)", content)
         self.assertIn("미응답", content)
         self.assertIn("토요일", content)
+        self.assertNotIn("일요일", content)
+        self.assertNotIn(self.foreign.name, content)
+
+    def export_rows(self, survey, **filters):
+        export = self.call(views.SurveyExportView, data=filters, survey_id=survey.id)
+        self.assertEqual(export.status_code, 200)
+        chunks = iter(export.streaming_content)
+        self.assertEqual(next(chunks), "\ufeff".encode())
+        rows = csv.reader(chunk.decode() for chunk in chunks)
+        self.assertEqual(next(rows)[0], "학생")
+        return rows
+
+    def test_csv_unanswered_does_not_skip_or_include_late_responses(self):
+        students = [self.make_student(f"row{i:03}") for i in range(103)]
+        survey = self.publish(self.draft())
+        rows = self.export_rows(survey, response_status="unanswered", search="row")
+        first = next(rows)
+        # Change eligibility both before and after the next 100-row boundary.
+        for student in (students[0], students[100]):
+            self.assertEqual(self.submit(survey, student).status_code, 200)
+        Student.objects.filter(tenant=self.tenant, pk=students[101].pk).update(deleted_at=timezone.now())
+        result = [first, *rows]
+        self.assertEqual([row[0] for row in result], [student.name for student in students if student != students[101]])
+        self.assertTrue(all(row[1:4] == ["미응답", "", ""] for row in result))
+
+    def test_csv_answered_does_not_duplicate_rows_when_a_student_responds(self):
+        students = [self.make_student(f"row{i:03}") for i in range(101)]
+        survey = self.publish(self.draft())
+        SurveyResponse.objects.bulk_create([
+            SurveyResponse(tenant=self.tenant, survey=survey, student=student, answers={"time": "토요일"})
+            for student in students[1:]
+        ])
+        rows = self.export_rows(survey, response_status="answered")
+        first = next(rows)
+        self.assertEqual(self.submit(survey, students[0]).status_code, 200)
+        result = [first, *rows]
+        self.assertEqual([row[0] for row in result], [student.name for student in students[1:]])
+        self.assertTrue(all(row[1] == "응답 완료" and row[3] == "토요일" for row in result))
 
     def test_schedule_required_answers_and_incompatible_score_defaults(self):
         future = timezone.now() + timedelta(days=1)

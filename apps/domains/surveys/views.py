@@ -225,7 +225,9 @@ class SurveyExportView(StaffSurveyView):
 
     def get(self, request, survey_id):
         survey = staff_survey(request, survey_id)
-        recipients = recipient_queryset(request, survey)
+        # A new answer can move every later OFFSET. Freeze only the ordered IDs
+        # and their eligibility (at most 10,000), never the full answer payloads.
+        recipients = list(recipient_queryset(request, survey).values_list("student_id", "answered"))
 
         def generate():
             yield "\ufeff"
@@ -239,18 +241,29 @@ class SurveyExportView(StaffSurveyView):
                 return buffer.getvalue()
 
             yield row(["학생", "응답 상태", "수정 시각", *[question["label"] for question in survey.questions], "첨부 자료", "성적 확인 상태"])
-            # Bounded chunks keep long free-text answers out of whole-export memory.
-            offset = 0
-            while True:
-                batch = list(recipients[offset:offset + 100])
-                if not batch:
-                    break
-                responses = {value.student_id: value for value in response_queryset(request.tenant).filter(survey=survey, student_id__in=[item.student_id for item in batch])}
-                for recipient in batch:
-                    response = responses.get(recipient.student_id)
+            for offset in range(0, len(recipients), 100):
+                batch = recipients[offset:offset + 100]
+                # Recheck active membership before reading each batch of personal data.
+                names = {item["id"]: item["name"] for item in selected_student_names(
+                    tenant=request.tenant, student_ids=[student_id for student_id, _ in batch],
+                )}
+                answered_ids = [student_id for student_id, answered in batch if answered and student_id in names]
+                responses = {value.student_id: value for value in response_queryset(request.tenant).filter(
+                    survey=survey, student_id__in=answered_ids,
+                )}
+                for student_id, answered in batch:
+                    response = responses.get(student_id)
+                    if student_id not in names or (answered and response is None):
+                        continue
                     material = serialize_response_materials(response) if response else {"attachments": [], "score_submissions": []}
-                    yield row([recipient.student.name, "응답 완료" if response else "미응답", timezone.localtime(response.updated_at).isoformat() if response else "", *[(response.answers.get(question["id"], "") if response else "") for question in survey.questions], [item["name"] for item in material["attachments"]], [f"{item['subject']}: {item['status']}" for item in material["score_submissions"]]])
-                offset += len(batch)
+                    yield row([
+                        names[student_id],
+                        "응답 완료" if response else "미응답",
+                        timezone.localtime(response.updated_at).isoformat() if response else "",
+                        *(response.answers.get(question["id"], "") if response else "" for question in survey.questions),
+                        [item["name"] for item in material["attachments"]],
+                        [f"{item['subject']}: {item['status']}" for item in material["score_submissions"]],
+                    ])
 
         result = StreamingHttpResponse(generate(), content_type="text/csv; charset=utf-8")
         result["Content-Disposition"] = f'attachment; filename="survey-{survey.id}.csv"'
