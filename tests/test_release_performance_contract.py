@@ -147,7 +147,16 @@ def test_runtime_images_remove_unused_perl_after_their_final_apt_layer() -> None
     video_dockerfile = _read(PRODUCTION_DOCKERFILES["video"])
     assert [
         line for line in video_dockerfile.splitlines() if line.startswith("COPY --from=")
-    ] == ["COPY --from=ffmpeg-builder /opt/academy-ffmpeg /opt/academy-ffmpeg"]
+    ] == [
+        "COPY --from=ffmpeg-builder /opt/academy-ffmpeg /opt/academy-ffmpeg",
+        "COPY --from=captions-builder /opt/academy-captions /opt/academy-captions",
+    ]
+    captions = video_dockerfile.split(" AS captions-builder", 1)[1].split(" AS ffmpeg-builder", 1)[0]
+    assert "cmake --build /tmp/build --target whisper-cli" in captions
+    assert "base.bin' | sha256sum -c -" in captions
+    assert video_dockerfile.index("COPY --from=captions-builder") < video_dockerfile.index(
+        'RUN --network=none PYTHONPATH="$PWD" python -B -m academy.adapters.video.lesson_speech'
+    )
 
     tools_dockerfile = _read(PRODUCTION_DOCKERFILES["tools"])
     assert [
