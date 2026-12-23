@@ -1214,7 +1214,12 @@ class SubmissionViewSet(ModelViewSet):
         if (representative_scan_replaced or active_scan_replaced) and not decision.graded:
             return _reject_unready_replacement(submission.id, decision.readiness)
         submission.refresh_from_db(fields=["status", "enrollment_id", "updated_at"])
-        if pending:
+        missing = set(decision.readiness.missing)
+        configuration = {"answer_key", "sheet", "grading_configuration"}
+        configuration_required = bool(missing & configuration)
+        # A clear multi-mark may be expected once the key is saved. Route to
+        # setup first without approving any pending marks on student selection.
+        if pending and not configuration_required:
             return Response({
                 "submission_id": submission.id,
                 "status": submission.status,
@@ -1227,8 +1232,6 @@ class SubmissionViewSet(ModelViewSet):
                 "detail": "저장했습니다. 원본과 판독 결과를 확인한 뒤 채점을 확정해 주세요.",
             })
         if not decision.graded:
-            missing = set(decision.readiness.missing)
-            configuration = {"answer_key", "sheet", "grading_configuration"}
             if confirming_answers and missing - configuration:
                 transaction.set_rollback(True)
                 return Response({
@@ -1236,7 +1239,6 @@ class SubmissionViewSet(ModelViewSet):
                     "detail": "확정할 수 없습니다. 학생 연결과 스캔 문항 수를 확인한 뒤 다시 시도해 주세요.",
                     "missing": decision.readiness.missing,
                 }, status=status.HTTP_409_CONFLICT)
-            configuration_required = bool(missing & configuration)
             return Response(
                 {
                     "submission_id": submission.id,
