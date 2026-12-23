@@ -86,8 +86,22 @@ def check_zero(case, keys, identities):
     require(not checked_storage(case)[1], "storage_not_empty")
 
 
+def reviewed_exam_link(keys):
+    # Django skips pre/post_delete for its implicit many-to-many tables.
+    through = apps.get_model("exams.Exam").sessions.through
+    label = through._meta.label
+    link_ids = keys.get(label, [])
+    require(through._meta.auto_created and len(link_ids) == 1, "unexpected_exam_link_count")
+    links = through._base_manager.filter(pk__in=link_ids)
+    require(links.filter(exam_id__in=keys["exams.Exam"], exam__tenant_id=1859,
+                         session_id__in=keys["lectures.Session"], session__lecture__tenant_id=1859).exists(),
+            "foreign_exam_link")
+    return label, links
+
+
 def remove_rows(keys, identities):
     seen = defaultdict(set)
+    link_label, links = reviewed_exam_link(keys)
 
     def observe(sender, instance, **kwargs):
         label = sender._meta.label
@@ -103,6 +117,8 @@ def remove_rows(keys, identities):
             Command._delete_scenario_tenant(tenant)
     finally:
         post_delete.disconnect(observe)
+    require(not links.exists(), "exam_link_remaining")
+    seen[link_label].update(keys[link_label])
     require({k: sorted(v) for k, v in seen.items()} == keys, "deleted_keys_changed")
 
 
@@ -146,6 +162,7 @@ def execute(action, binding, case, plan_id, document_id, review):
         plan = plan_for(binding, case, keys, ids)
         planned = sum(len(pks) for pks in keys.values())
         require(planned == EXPECTED_ROWS, "wrong_count")
+        reviewed_exam_link(keys)
         if not writing:
             return {"stage": action, "plan": plan, "run": RUN, "targets": list(SCOPES),
                     "delete_rows": planned, "users": 48, "jobs": 45, "retained": 25,

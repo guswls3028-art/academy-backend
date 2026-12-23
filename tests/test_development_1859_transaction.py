@@ -8,6 +8,8 @@ import pytest
 from django.db import connection
 
 from apps.core.models import OpsAuditLog, Tenant
+from apps.domains.exams.models import Exam
+from apps.domains.lectures.models import Lecture, Session
 from infra.operations.development_1628.census import census
 from infra.operations.development_1859 import operation
 from infra.operations.development_1859.admission import RecoveryError
@@ -44,6 +46,12 @@ def test_dual_recovery_requires_exact_review_rolls_back_and_can_be_inspected(mon
     assert "test" in connection.settings_dict["NAME"]
     targets = [Tenant.objects.create(id=tid, code=f"qa-test-{tid}", name=f"Target {tid}") for tid in (1859, 1860)]
     control = Tenant.objects.create(name="Control", code="qa-different-academy")
+    lecture = Lecture.objects.create(tenant=targets[0], title="Math", name="Math", subject="MATH")
+    session = Session.objects.create(lecture=lecture, order=1, title="Session")
+    exam = Exam.objects.create(tenant=targets[0], title="Exam")
+    exam.sessions.add(session)
+    through = Exam.sessions.through
+    link = through.objects.get(exam=exam, session=session)
     for tid in (1859, 1860):
         with pytest.raises(Tenant.DoesNotExist):
             operation.inventory(tid)
@@ -52,6 +60,11 @@ def test_dual_recovery_requires_exact_review_rolls_back_and_can_be_inspected(mon
     ids = {str(t.pk): {"jobs": [], "users": [], "retained": []} for t in targets}
     deleted, modified, facts = census([("test", Tenant.objects.filter(pk__in=scopes))])
     keys = {m._meta.label: sorted(map(str, pks)) for m, pks in deleted.items()}
+    assert keys[through._meta.label] == [str(link.pk)]
+    with pytest.raises(RecoveryError, match="foreign_exam_link"):
+        operation.reviewed_exam_link({**keys, "lectures.Session": []})
+    with pytest.raises(RecoveryError, match="unexpected_exam_link_count"):
+        operation.reviewed_exam_link({**keys, through._meta.label: []})
     tables = set(deleted) | set(modified)
     mock_targets = (tables, keys, ids)
     doc = "d" * 64
@@ -71,6 +84,7 @@ def test_dual_recovery_requires_exact_review_rolls_back_and_can_be_inspected(mon
 
     def intact():
         assert Tenant.objects.filter(pk__in=[1859, 1860, control.pk]).count() == 3
+        assert through.objects.filter(pk=link.pk).exists()
         assert not OpsAuditLog.objects.filter(action=operation.ACTION).exists()
 
     plan = invoke("Plan")["plan"]
@@ -93,6 +107,7 @@ def test_dual_recovery_requires_exact_review_rolls_back_and_can_be_inspected(mon
 
     def readback(*args):
         assert not Tenant.objects.filter(pk__in=[1859, 1860]).exists()
+        assert not through.objects.filter(pk=link.pk).exists()
         assert Tenant.objects.filter(pk=control.pk).exists()
 
     def fail_readback(*args):
