@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test.client import closing_iterator_wrapper
 from django.urls import resolve
 from django.utils import timezone
 
@@ -61,10 +62,10 @@ class TestResourceLibrary(CommunityHardeningFixture):
         if response.streaming:
             self.assertIn("no-store", response["Cache-Control"])
             self.assertEqual(response["X-Content-Type-Options"], "nosniff")
-            try:
-                return b"".join(response.streaming_content)
-            finally:
-                response.close()
+            # Direct view dispatch bypasses Django's test client. Restore its
+            # streaming finalizer so request_finished cannot close the outer
+            # PostgreSQL TestCase transaction between two downloads.
+            return b"".join(closing_iterator_wrapper(response.streaming_content, response.close))
         return response.data
 
     def configure(self, level, *, status=200, version=None, **kwargs):
