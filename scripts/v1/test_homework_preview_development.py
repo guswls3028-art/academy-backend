@@ -255,6 +255,9 @@ class HomeworkCanaryBoundaryTests(unittest.TestCase):
         from botocore.exceptions import ClientError
         expected = self.canary.failure_record(RuntimeError("production_database_denial_unproven"))
         self.assertEqual(expected["failure_code"], "production_database_denial_unproven")
+        for code in ("caption_fixture_mismatch", "caption_decoder_failed", "caption_claim_failed",
+                     "caption_publication_boundary_failed", "caption_fixture_cleanup_failed"):
+            self.assertEqual(self.canary.failure_record(RuntimeError(code))["failure_code"], code)
         for error in (RuntimeError("secret-connection-url"),
                       ValueError("production_database_denial_unproven"),
                       ClientError({"Error": {"Code": "Denied", "Message": "secret-connection-url"}}, "Read")):

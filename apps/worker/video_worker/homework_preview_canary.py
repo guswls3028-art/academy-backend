@@ -19,6 +19,8 @@ FAILURE_CODES = frozenset({
     "invalid_batch_identity", "synthetic_source_roundtrip_mismatch",
     "compatible_frame_decode_failed", "compatible_upload_size_mismatch",
     "synthetic_objects_remain", "playback_export_codec_mismatch",
+    "caption_fixture_mismatch", "caption_decoder_failed", "caption_claim_failed",
+    "caption_publication_boundary_failed", "caption_fixture_cleanup_failed",
 })
 
 
@@ -56,7 +58,7 @@ def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path
     if captions:
         from academy.adapters.video.lesson_speech import ROOT
 
-        audio = ["-i", str(ROOT / "example.wav"), "-shortest", "-t", "6"]
+        audio = ["-i", str(ROOT / "example-ko.wav"), "-shortest", "-t", "6"]
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=15",
         *audio,
@@ -82,6 +84,10 @@ def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path
         ], check=True, capture_output=True, timeout=15)
         if {stream["codec_name"] for stream in json.loads(measured.stdout)["streams"]} != {"h264", "aac"}:
             raise RuntimeError("playback_export_codec_mismatch")
+        if captions:
+            from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
+
+            verify_caption_processing(storage, bucket, keys)
         keys.append(prefix + "playback.mp4")
         storage.put_object(Bucket=bucket, Key=keys[-1], Body=output.read_bytes(), ContentType="video/mp4",
                            CacheControl="private, no-store")
@@ -170,15 +176,12 @@ def run(*, release_id: str, production_database: str, captions=False) -> dict:
                 raise RuntimeError("compatible_upload_size_mismatch")
             result.update(source_codec=probe_video(downloaded)["codec_name"], preview_codec=probe["codec_name"],
                           decoded_frame_sha256=hashlib.sha256(frame).hexdigest())
-            playback = verify_playback_export(
+            verify_playback_export(
                 storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
                 prefix=prefix, directory=Path(directory), captions=captions,
             )
             result["playback_export_codec_verified"] = True
             if captions:
-                from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
-
-                verify_caption_processing(playback)
                 result["caption_review_verified"] = True
     finally:
         for key in keys:

@@ -115,6 +115,56 @@ class CaptionTests(APITestCase):
         self.assertEqual(submit.call_count, 3)
         self.assertFalse(LessonCaptions.objects.get().published)
 
+    @patch.dict("os.environ", {
+        "AWS_BATCH_JOB_ID": "12345678-1234-1234-1234-123456789abc",
+        "ACADEMY_RUNTIME_ENV": "development",
+        "DJANGO_SETTINGS_MODULE": "apps.api.config.settings.test",
+    })
+    @override_settings(R2_VIDEO_BUCKET="academy-development-artifacts")
+    def test_isolated_caption_cli_and_cleanup(self):
+        from unittest.mock import Mock
+
+        from django.db import connection
+
+        from apps.core.models import Tenant, User
+        from apps.worker.video_worker.lesson_caption_canary import _FixtureReader, verify_caption_processing
+
+        bucket = "academy-development-artifacts"
+        prefix = "qa-homework-preview/12345678-1234-1234-1234-123456789abc/hls/"
+        names = ("master.m3u8", "v0/index.m3u8", "v0/index0.ts")
+        keys = [prefix + name for name in names]
+        storage = Mock()
+        master = self.video.hls_path
+        reader = _FixtureReader(storage, bucket, master, keys)
+        for other, key in ((bucket, master + ".bak"), (bucket, master + "/../master.m3u8"), ("other", master)):
+            with self.assertRaisesRegex(RuntimeError, "caption_fixture_mismatch"):
+                reader.get_object(Bucket=other, Key=key)
+        for bad in (keys + ["qa-homework-preview/foreign/hls/master.m3u8"], [], keys + [prefix + "../extra"]):
+            with self.assertRaisesRegex(RuntimeError, "caption_fixture_mismatch"):
+                _FixtureReader(storage, bucket, master, bad)
+        storage.get_object.assert_not_called()
+
+        def read_fixture(*, client, bucket, master_key, output):
+            for name in names:
+                client.get_object(Bucket=bucket, Key=master_key.removesuffix("master.m3u8") + name)
+            output.write_bytes(b"synthetic")
+
+        def counts():
+            return [model.objects.count() for model in (Tenant, User, CaptionJob, LessonCaptions)]
+
+        before = counts()
+        with patch.dict(connection.settings_dict, NAME="academy_api_development"), patch(
+            "academy.adapters.video.playback_export._remux_stored_rendition", side_effect=read_fixture,
+        ), patch("academy.adapters.video.lesson_speech.decode", return_value=ROWS) as decode:
+            verify_caption_processing(storage, bucket, keys)
+            self.assertEqual(counts(), before)
+            decode.assert_called_once()
+            self.assertEqual([call.kwargs["Key"] for call in storage.get_object.call_args_list], keys)
+            decode.return_value = [dict(ROWS[0], text="wrong language")]
+            with self.assertRaisesRegex(RuntimeError, "caption_publication_boundary_failed"):
+                verify_caption_processing(storage, bucket, keys)
+            self.assertEqual(counts(), before)
+
     def test_question_chapters_and_bounded_offsets(self):
         cues = []
         collect([{"offsets": {"from": 0, "to": 3200}, "text": "  7번을 봅시다. "}],

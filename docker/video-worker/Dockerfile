@@ -23,7 +23,8 @@ RUN set -eux; \
     mkdir /opt/academy-captions; \
     install -m 0755 /tmp/build/bin/whisper-cli /opt/academy-captions/; \
     cp /tmp/whisper/LICENSE /opt/academy-captions/LICENSE.whisper-cpp; \
-    espeak-ng -v en-us -s 145 -w /opt/academy-captions/example.wav "Please open your book. Today we will study mathematics."
+    espeak-ng -v en-us -s 145 -w /opt/academy-captions/example.wav "Please open your book. Today we will study mathematics."; \
+    espeak-ng -v ko -s 145 -w /opt/academy-captions/example-ko.wav "안녕하세요. 오늘은 수학 공부를 하겠습니다. 책을 펴 주세요."
 RUN set -eux; cd /opt/academy-captions; \
     curl --fail --location --proto '=https' --proto-redir '=https' --retry 4 -o LICENSE.whisper \
       https://raw.githubusercontent.com/openai/whisper/86098128c0b4f24f0e2aa2994de830614b474227/LICENSE; \
