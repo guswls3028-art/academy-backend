@@ -1,6 +1,17 @@
 {
   "components": {
     "schemas": {
+      "AccentEnum": {
+        "description": "* `default` - default\n* `blue` - blue\n* `green` - green\n* `plum` - plum\n* `brick` - brick",
+        "enum": [
+          "default",
+          "blue",
+          "green",
+          "plum",
+          "brick"
+        ],
+        "type": "string"
+      },
       "AccountPasswordModeEnum": {
         "description": "* `phone_last4` - phone_last4\n* `fixed` - fixed\n* `random` - random",
         "enum": [
@@ -6325,6 +6336,15 @@
           "online",
           "paper",
           "unknown"
+        ],
+        "type": "string"
+      },
+      "FontFamilyEnum": {
+        "description": "* `default` - default\n* `sans` - sans\n* `serif` - serif",
+        "enum": [
+          "default",
+          "sans",
+          "serif"
         ],
         "type": "string"
       },
@@ -23792,6 +23812,15 @@
         },
         "type": "object"
       },
+      "ShortcutsEnum": {
+        "description": "* `default` - default\n* `grid` - grid\n* `list` - list",
+        "enum": [
+          "default",
+          "grid",
+          "list"
+        ],
+        "type": "string"
+      },
       "SignalEnum": {
         "description": "* `up` - up\n* `down` - down",
         "enum": [
@@ -27421,6 +27450,69 @@
         ],
         "type": "object"
       },
+      "StudentHomeChangeRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/StudentHomeChoicesRequest"
+          }
+        },
+        "required": [
+          "expected_version",
+          "settings"
+        ],
+        "type": "object"
+      },
+      "StudentHomeChoices": {
+        "properties": {
+          "accent": {
+            "$ref": "#/components/schemas/AccentEnum"
+          },
+          "font_family": {
+            "$ref": "#/components/schemas/FontFamilyEnum"
+          },
+          "shortcuts": {
+            "$ref": "#/components/schemas/ShortcutsEnum"
+          },
+          "text_size": {
+            "$ref": "#/components/schemas/TextSizeEnum"
+          }
+        },
+        "required": [
+          "accent",
+          "font_family",
+          "shortcuts",
+          "text_size"
+        ],
+        "type": "object"
+      },
+      "StudentHomeChoicesRequest": {
+        "properties": {
+          "accent": {
+            "$ref": "#/components/schemas/AccentEnum"
+          },
+          "font_family": {
+            "$ref": "#/components/schemas/FontFamilyEnum"
+          },
+          "shortcuts": {
+            "$ref": "#/components/schemas/ShortcutsEnum"
+          },
+          "text_size": {
+            "$ref": "#/components/schemas/TextSizeEnum"
+          }
+        },
+        "required": [
+          "accent",
+          "font_family",
+          "shortcuts",
+          "text_size"
+        ],
+        "type": "object"
+      },
       "StudentHomeSchedule": {
         "properties": {
           "has_any_sessions": {
@@ -27436,6 +27528,21 @@
         "required": [
           "has_any_sessions",
           "items"
+        ],
+        "type": "object"
+      },
+      "StudentHomeSettings": {
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/StudentHomeChoices"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "settings",
+          "version"
         ],
         "type": "object"
       },
@@ -30567,6 +30674,15 @@
           "userId"
         ],
         "type": "object"
+      },
+      "TextSizeEnum": {
+        "description": "* `default` - default\n* `large` - large\n* `extra_large` - extra_large",
+        "enum": [
+          "default",
+          "large",
+          "extra_large"
+        ],
+        "type": "string"
       },
       "TotalConfigRequest": {
         "properties": {
@@ -40990,6 +41106,80 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProgramPublic"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "core"
+        ]
+      }
+    },
+    "/api/v1/core/program/student-home/": {
+      "get": {
+        "operationId": "core_program_student_home_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentHomeSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "core"
+        ]
+      },
+      "put": {
+        "operationId": "core_program_student_home_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentHomeChangeRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentHomeChangeRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentHomeChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentHomeSettings"
                 }
               }
             },

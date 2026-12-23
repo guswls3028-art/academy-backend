@@ -39,3 +39,31 @@ reload와 학생 홈에 같은 결과가 표시되어야 한다.
 검증: `apps/core/tests/test_program_update_integrity.py`에서 오래된 표시 설정 수정
 뒤 해지 예약·다른 설정 보존, 응답·reload 일치, 잘못된 JSON의 무변경 및 정상 재시도를
 확인한다. 관련 구독 전이와 테넌트·역할 경계는 billing/core 회귀로 함께 확인한다.
+
+## 학생·보호자 홈 설정
+
+설정 → 테마 → 학생 홈에서 현재 학원의 활성 교직원만
+`GET /api/v1/core/program/student-home/`으로 `version`과 `settings`를 읽고
+같은 경로에 `PUT`으로 `expected_version`과 네 선택값을 함께 보낸다.
+사용자나 학원 번호는 입력받지 않는다. 다른 학원 버전이나 오래된 설정은 409로 거절한다.
+최신 설정을 다시 확인해 차이를 반영한 뒤 저장한다. 기존 Program이 없으면 404이며 읽기나
+저장 요청으로 새 프로그램을 만들지 않는다.
+
+| 설정 | 선택값 |
+|---|---|
+| 강조색 `accent` | `default`, `blue`, `green`, `plum`, `brick` |
+| 기기 글꼴 `font_family` | `default`, `sans`, `serif` |
+| 글자 크기 `text_size` | `default`, `large`, `extra_large` |
+| 바로가기 배치 `shortcuts` | `default`, `grid`, `list` |
+
+지정된 값 외의 임의 CSS·HTML·레이아웃·메뉴·기능 설정은 400으로 거절한다.
+잠근 Program의 최신 `ui_config.student_home`만 바꾸고 로고·제목·구독·기능 설정은 유지한다.
+일반 Program PATCH에서 이 키를 생략해도 보존하며 다른 값으로 바꾸려면 전용 경로를 사용해야 한다.
+네 값이 모두 `default`이면 이 키를 없애 기본 화면으로 복구한다. 공개 Program 응답에는
+유효한 선택값만 들어간다. 버전, 계정 정보, 미리보기 내용은 배포하지 않는다.
+기존 데이터 변환이나 마이그레이션은 없다. 학생·보호자 홈은 다음 프로그램 로드에서
+설정을 읽으며 누락 또는 손상된 경우 기존 표시 방식을 유지한다. 역할·기능별 노출과
+설치 안내 공유 방식은 프런트엔드 `docs/TENANT-BRANDING.md`가 설명한다.
+
+`apps/core/tests/test_student_home.py`에서 최초 상태, 일반 설정과 동시 변경,
+역할과 학원 격리, 잘못된 입력 거절, 저장 후 공개 조회와 초기화를 검증한다.
