@@ -315,6 +315,18 @@ def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
     result = Result.objects.get(target_type="exam", target_id=exam.pk, enrollment=enrollment)
     require(result.attempt.meta["initial_snapshot"]["total_score"] == exam.max_score,
             "Corrected first grade not retained")
+    publication = f"results/admin/exams/{exam.pk}/choice-analysis/?lecture_id={enrollment.lecture_id}"
+    state = api(http, "GET", publication)
+    require(not state["published"] and state["items"][0]["respondents"] == 1,
+            "Unexpected first-sitting choice counts or publication")
+    enabled = api(http, "PUT", publication, json={
+        "published": True, "grade_boundaries": [], "expected_version": state["version"],
+    })
+    require(api(http, "GET", publication)["published"], "Choice publication did not persist")
+    withdrawn = api(http, "PUT", publication, json={"published": False, "expected_version": enabled["version"]})
+    require(not withdrawn["published"] and withdrawn["items"] == state["items"],
+            "Choice withdrawal changed the distribution")
+    require(Result.objects.get(pk=result.pk).updated_at == result.updated_at, "Publication modified a grade")
 
 
 def verify_manual_grades(http, tenant, enrollment, lesson):

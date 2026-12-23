@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 
 from apps.api.common.query_params import parse_query_bool
 from rest_framework import status
@@ -28,7 +28,10 @@ from apps.support.student_app.exam_dependencies import (
     student_exam_questions,
     submission_status_map_for_student_exams,
 )
-from .serializers import StudentExamSerializer, StudentExamSubmitReceiptSerializer, StudentExamSubmitRequestSerializer
+from .serializers import (
+    StudentExamQuestionSerializer, StudentExamSerializer, StudentExamSubmitReceiptSerializer,
+    StudentExamSubmitRequestSerializer,
+)
 
 
 def _exam_queryset_for_student(student, tenant, *, include_upcoming_days: int = 0):
@@ -115,6 +118,7 @@ class StudentExamListView(APIView):
 class StudentExamDetailView(APIView):
     permission_classes = [IsAuthenticated, IsStudentOrParent]
 
+    @extend_schema(responses=StudentExamSerializer)
     def get(self, request, pk):
         tenant = getattr(request, "tenant", None)
         if not tenant:
@@ -147,6 +151,10 @@ class StudentExamQuestionsView(APIView):
     """학생용 시험 문항 목록 (번호/배점). 접근 권한 검사 후 템플릿 기준 문항 반환."""
     permission_classes = [IsAuthenticated, IsStudentOrParent]
 
+    @extend_schema(
+        parameters=[OpenApiParameter("photo_layout", str, enum=["1"], description="현재 A4 양식의 객관식 중심 좌표(mm) 포함")],
+        responses=StudentExamQuestionSerializer(many=True),
+    )
     def get(self, request, pk):
         tenant = getattr(request, "tenant", None)
         if not tenant:
@@ -179,6 +187,9 @@ class StudentExamQuestionsView(APIView):
                 {"detail": "시험 문항 정보를 불러올 수 없습니다."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if request.query_params.get("photo_layout") == "1":
+            from apps.support.student_app.photo_choices import add_photo_choices
+            add_photo_choices(questions)
         return Response(questions)
 
 

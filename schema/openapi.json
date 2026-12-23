@@ -1274,6 +1274,46 @@
         ],
         "type": "string"
       },
+      "ChoiceDistribution": {
+        "properties": {
+          "blank": {
+            "type": "integer"
+          },
+          "marks": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 5,
+            "minItems": 5,
+            "type": "array"
+          },
+          "multiple": {
+            "type": "integer"
+          },
+          "other": {
+            "type": "integer"
+          },
+          "question_id": {
+            "type": "integer"
+          },
+          "question_number": {
+            "type": "integer"
+          },
+          "respondents": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blank",
+          "marks",
+          "multiple",
+          "other",
+          "question_id",
+          "question_number",
+          "respondents"
+        ],
+        "type": "object"
+      },
       "ClinicAvailabilityResponse": {
         "properties": {
           "booking_mode": {
@@ -4108,6 +4148,71 @@
         ],
         "type": "string"
       },
+      "ExamChoiceAnalysis": {
+        "properties": {
+          "grade_boundaries": {
+            "items": {
+              "$ref": "#/components/schemas/ExamGradeBoundary"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChoiceDistribution"
+            },
+            "type": "array"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "max_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "needs_review": {
+            "type": "boolean"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "grade_boundaries",
+          "items",
+          "lecture_id",
+          "max_score",
+          "needs_review",
+          "published",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ExamChoiceAnalysisUpdateRequest": {
+        "properties": {
+          "expected_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "grade_boundaries": {
+            "items": {
+              "$ref": "#/components/schemas/ExamGradeBoundaryRequest"
+            },
+            "type": "array"
+          },
+          "published": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_version",
+          "published"
+        ],
+        "type": "object"
+      },
       "ExamCreate": {
         "description": "생성 전용 serializer (Production Grade)\n\n정책:\n- template:\n    - subject 필수\n- regular:\n    - subject 입력 금지 (template 또는 강의 과목에서 자동 반영)",
         "properties": {
@@ -4287,6 +4392,43 @@
         "required": [
           "exam_type",
           "title"
+        ],
+        "type": "object"
+      },
+      "ExamGradeBoundary": {
+        "properties": {
+          "label": {
+            "pattern": "^(?:[\\uac00-\\ud7a3\\u3131-\\u314e\\u314f-\\u3163A-Za-z0-9 +\\u2212-]{1,12}|[\\u2605\\u2606\\u2b50]{1,10})$",
+            "type": "string"
+          },
+          "min_score": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "min_score"
+        ],
+        "type": "object"
+      },
+      "ExamGradeBoundaryRequest": {
+        "properties": {
+          "label": {
+            "minLength": 1,
+            "pattern": "^(?:[\\uac00-\\ud7a3\\u3131-\\u314e\\u314f-\\u3163A-Za-z0-9 +\\u2212-]{1,12}|[\\u2605\\u2606\\u2b50]{1,10})$",
+            "type": "string"
+          },
+          "min_score": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "min_score"
         ],
         "type": "object"
       },
@@ -14301,6 +14443,23 @@
         },
         "required": [
           "url"
+        ],
+        "type": "object"
+      },
+      "PhotoChoiceCenter": {
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
         ],
         "type": "object"
       },
@@ -24965,6 +25124,129 @@
         "required": [
           "lecture",
           "student"
+        ],
+        "type": "object"
+      },
+      "StudentExam": {
+        "properties": {
+          "allow_retake": {
+            "type": "boolean"
+          },
+          "attempt_count": {
+            "default": 0,
+            "type": "integer"
+          },
+          "choice_question_count": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "close_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "essay_numbering": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "grading_mode": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "has_result": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "learning_todo_eligible": {
+            "default": true,
+            "type": "boolean"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "online_allowed": {
+            "type": "boolean"
+          },
+          "open_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "pass_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "student_results_published": {
+            "default": true,
+            "type": "boolean"
+          },
+          "submission_pending": {
+            "default": false,
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allow_retake",
+          "choice_question_count",
+          "close_at",
+          "essay_numbering",
+          "grading_mode",
+          "id",
+          "max_attempts",
+          "online_allowed",
+          "open_at",
+          "pass_score",
+          "title"
+        ],
+        "type": "object"
+      },
+      "StudentExamQuestion": {
+        "properties": {
+          "answer_format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "photo_choices": {
+            "items": {
+              "$ref": "#/components/schemas/PhotoChoiceCenter"
+            },
+            "type": "array"
+          },
+          "question_kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "answer_format",
+          "id",
+          "number",
+          "question_kind",
+          "score"
         ],
         "type": "object"
       },
@@ -56175,6 +56457,116 @@
         ]
       }
     },
+    "/api/v1/results/admin/exams/{exam_id}/choice-analysis/": {
+      "get": {
+        "operationId": "results_admin_exams_choice_analysis_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamChoiceAnalysis"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_admin_exams_choice_analysis_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lecture_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamChoiceAnalysisUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamChoiceAnalysisUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamChoiceAnalysisUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamChoiceAnalysis"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/": {
       "get": {
         "operationId": "results_admin_exams_enrollments_retrieve",
@@ -63330,7 +63722,14 @@
         ],
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentExam"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
@@ -63349,7 +63748,7 @@
     "/api/v1/student/exams/{id}/questions/": {
       "get": {
         "description": "학생용 시험 문항 목록 (번호/배점). 접근 권한 검사 후 템플릿 기준 문항 반환.",
-        "operationId": "student_exams_questions_retrieve",
+        "operationId": "student_exams_questions_list",
         "parameters": [
           {
             "in": "path",
@@ -63358,11 +63757,32 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "description": "현재 A4 양식의 객관식 중심 좌표(mm) 포함",
+            "in": "query",
+            "name": "photo_layout",
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "No response body"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StudentExamQuestion"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

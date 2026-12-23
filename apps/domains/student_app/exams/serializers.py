@@ -2,6 +2,20 @@
 from rest_framework import serializers
 
 
+class PhotoChoiceCenterSerializer(serializers.Serializer):
+    x = serializers.FloatField()
+    y = serializers.FloatField()
+
+
+class StudentExamQuestionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    number = serializers.IntegerField()
+    score = serializers.FloatField(allow_null=True)
+    question_kind = serializers.CharField(allow_null=True)
+    answer_format = serializers.CharField()
+    photo_choices = PhotoChoiceCenterSerializer(many=True, required=False)
+
+
 class StudentExamSubmitRequestSerializer(serializers.Serializer):
     answers = serializers.JSONField(help_text="문항 ID별 답안 객체 또는 문항·답안 목록")
     client_request_id = serializers.UUIDField(required=False, allow_null=True)
