@@ -59,6 +59,7 @@ from apps.domains.results.views.school_report_views import (
 )
 
 from apps.domains.results.views.choice_analysis import ExamChoiceAnalysisView
+from apps.domains.results.views.scan_publication import AdminScanDecisionView, AdminScanPageView, StudentScanPageView
 from apps.domains.results.views.question_types import (
     ExamQuestionTypesView,
     QuestionTypeDetailView,
@@ -184,6 +185,9 @@ urlpatterns = [
         name="admin-exam-attempts",
     ),
     path("admin/exams/<int:exam_id>/questions/", AdminExamQuestionStatsView.as_view(), name="admin-exam-question-stats"),
+    path("me/exams/<int:exam_id>/scan/<int:page>/", StudentScanPageView.as_view()),
+    path("admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/scan/", AdminScanDecisionView.as_view()),
+    path("admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/scan/<int:page>/", AdminScanPageView.as_view()),
     path("admin/exams/<int:exam_id>/choice-analysis/", ExamChoiceAnalysisView.as_view()),
     path("admin/question-types/", QuestionTypesView.as_view()),
     path("admin/question-types/<int:type_id>/", QuestionTypeDetailView.as_view()),

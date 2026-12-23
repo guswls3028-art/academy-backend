@@ -40,6 +40,36 @@ def get_omr_submission_for_tenant(*, submission_id: int, tenant: Any) -> Any | N
     )
 
 
+def verified_rotation_source(scan, result, tenant):
+    from apps.domains.submissions.models import Submission
+
+    # Reprocessing reuses the original immutable object. Follow only server-written lineage.
+    for _ in range(12):
+        if scan.file_key.startswith(f"tenants/{tenant.pk}/ai/submissions/{scan.pk}/"):
+            return True
+        rotation = scan.meta.get("rotation_rescan") if isinstance(scan.meta, dict) else None
+        source_id = rotation.get("source_submission_id") if isinstance(rotation, dict) else None
+        if type(source_id) is not int or not 0 < source_id < scan.pk:
+            return False
+        scan = Submission.objects.filter(
+            pk=source_id, tenant=tenant, file_key=scan.file_key, target_id=result.target_id,
+            source=Submission.Source.OMR_SCAN, target_type=Submission.TargetType.EXAM,
+        ).only("file_key", "meta").first()
+        if not scan:
+            return False
+    return False
+
+
+def completed_exam_scan(*, tenant_id, submission_id, exam_id, enrollment_id):
+    from apps.domains.submissions.models import Submission
+
+    return Submission.objects.filter(
+        tenant_id=tenant_id, pk=submission_id, enrollment_id=enrollment_id,
+        target_type=Submission.TargetType.EXAM, target_id=exam_id, source=Submission.Source.OMR_SCAN,
+        status=Submission.Status.DONE,
+    ).only("file_key", "payload", "meta", "updated_at").first()
+
+
 def is_omr_scan_submission(submission: Any) -> bool:
     from apps.domains.submissions.models import Submission
 
