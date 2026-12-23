@@ -88,7 +88,7 @@ def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path
             storage.delete_object(Bucket=bucket, Key=key)
 
 
-def run(*, release_id: str, production_database: str) -> dict:
+def run(*, release_id: str, production_database: str, captions=False) -> dict:
     from django.conf import settings
     from django.db import connections
     from botocore.exceptions import ClientError
@@ -167,10 +167,11 @@ def run(*, release_id: str, production_database: str) -> dict:
             verify_playback_export(storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
                                    prefix=prefix, directory=Path(directory))
             result["playback_export_codec_verified"] = True
-            from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
+            if captions:
+                from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
 
-            verify_caption_processing()
-            result["caption_review_verified"] = True
+                verify_caption_processing()
+                result["caption_review_verified"] = True
     finally:
         for key in keys:
             storage.delete_object(Bucket=settings.R2_AI_BUCKET, Key=key)
@@ -182,12 +183,12 @@ def run(*, release_id: str, production_database: str) -> dict:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] == "--captions"):
         return 2
     import django
     try:
         django.setup()
-        result = run(release_id=sys.argv[1], production_database=sys.argv[2])
+        result = run(release_id=sys.argv[1], production_database=sys.argv[2], captions=len(sys.argv) == 4)
     except Exception as error:
         print(json.dumps(failure_record(error)))
         return 1

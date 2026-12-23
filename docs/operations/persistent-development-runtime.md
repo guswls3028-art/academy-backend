@@ -1007,7 +1007,15 @@ CI artifact `homework-preview-development-canary`에 보존한다. success, 실�
 R2 cleanup0 없이는 후보 API 활성화와 preprod로 진행하지 않는다. 기존 XLSX/PPTX/R2,
 preprod 종료, migration/rolling/health, same-artifact frontend QA 게이트는 유지한다.
 앱의 제출→교직원 재생/검수→reload는 별도 disposable tenant의 실제 API journey에서
-확인한다. 일반 Video/Redis canary의 상태는 아래와 같다.
+확인한다.
+
+자막 후보 저장 검사는 새 테이블이 필요한 관계로 개발 DB 마이그레이션과 API 활성화 뒤에
+같은 작업 정의로 한 번 더 실행한다. 앞선 코덱 증거의 이미지, 릴리스, 환경 버전,
+큐, 작업 정의, 성공 상태와 정리 결과를 대조하며 IAM이나 큐를 다시 만들지 않는다.
+영상 작업에서 합성 음성을 처리하고 동일 작업의 중복 소비 거부와 후보만 저장되는지
+확인한다. 전용 임시 학원과 계정은 트랜잭션 롤백 후 작업과 API에서 각각 잔여 0을 확인한다.
+`lesson-caption-development-canary` 증거의 검증이나 정리가 실패하면 preprod로 진행하지 않는다.
+일반 Video/Redis canary의 상태는 아래와 같다.
 
 ## Video Batch 개발 canary 준비 계약 [PROPOSED]
 

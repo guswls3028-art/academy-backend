@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory = $true)][int]$WorkersEnvVersion,
     [Parameter(Mandatory = $true)][string]$ProductionDatabaseName,
     [Parameter(Mandatory = $true)][string]$OutputPath,
+    [string]$VerifiedCodecPath,
     [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,7 @@ $arguments = @((Join-Path $PSScriptRoot 'homework_preview_development.py'),
     '--image', $VideoImageUri, '--release', $ReleaseId,
     '--workers-version', [string]$WorkersEnvVersion, '--production-database', $ProductionDatabaseName,
     '--output', $OutputPath)
+if ($VerifiedCodecPath) { $arguments += @('--verified-codec', $VerifiedCodecPath) }
 if ($Apply) { $arguments += '--apply' }
 $configuration | & python @arguments
 if ($LASTEXITCODE -ne 0) { throw 'Isolated homework preview runtime/canary failed; candidate must not advance.' }

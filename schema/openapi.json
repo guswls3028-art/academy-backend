@@ -1267,6 +1267,124 @@
         ],
         "type": "string"
       },
+      "CaptionCue": {
+        "properties": {
+          "chapter": {
+            "default": "",
+            "maxLength": 80,
+            "type": "string"
+          },
+          "end": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "question": {
+            "maximum": 999,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "start": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "required": [
+          "end",
+          "start",
+          "text"
+        ],
+        "type": "object"
+      },
+      "CaptionCueRequest": {
+        "properties": {
+          "chapter": {
+            "default": "",
+            "maxLength": 80,
+            "type": "string"
+          },
+          "end": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "question": {
+            "maximum": 999,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "start": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "end",
+          "start",
+          "text"
+        ],
+        "type": "object"
+      },
+      "CaptionEditActionEnum": {
+        "description": "* `generate` - generate\n* `save` - save\n* `publish` - publish\n* `withdraw` - withdraw",
+        "enum": [
+          "generate",
+          "save",
+          "publish",
+          "withdraw"
+        ],
+        "type": "string"
+      },
+      "CaptionEditRequest": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/CaptionEditActionEnum"
+          },
+          "confirmed": {
+            "default": false,
+            "type": "boolean"
+          },
+          "cues": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionCueRequest"
+            },
+            "type": "array"
+          },
+          "expected_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expected_version"
+        ],
+        "type": "object"
+      },
+      "CaptionReader": {
+        "properties": {
+          "cues": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionCue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cues"
+        ],
+        "type": "object"
+      },
       "CategoryEccEnum": {
         "description": "* `free` - 자유\n* `tip` - 공부 팁\n* `story` - 수강 이야기\n* `question` - 질문\n* `other` - 기타",
         "enum": [
@@ -1551,6 +1669,196 @@
             "writeOnly": true
           }
         },
+        "type": "object"
+      },
+      "ClinicCommandConfirmationRequest": {
+        "properties": {
+          "command": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          },
+          "confirm_count": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "confirm_operation": {
+            "maxLength": 10,
+            "minLength": 1,
+            "type": "string"
+          },
+          "proof": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "confirm_count",
+          "confirm_operation",
+          "proof"
+        ],
+        "type": "object"
+      },
+      "ClinicCommandInputRequest": {
+        "properties": {
+          "command": {
+            "maxLength": 400,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
+      },
+      "ClinicCommandOutcome": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "first_date": {
+            "format": "date",
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "count",
+          "first_date",
+          "operation",
+          "replayed"
+        ],
+        "type": "object"
+      },
+      "ClinicCommandParticipant": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ClinicCommandPreview": {
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "proof": {
+            "nullable": true,
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicCommandRow"
+            },
+            "type": "array"
+          },
+          "valid_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation",
+          "proof",
+          "rows",
+          "valid_seconds"
+        ],
+        "type": "object"
+      },
+      "ClinicCommandRow": {
+        "properties": {
+          "after": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClinicCommandWindow"
+              }
+            ],
+            "nullable": true
+          },
+          "before": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClinicCommandWindow"
+              }
+            ],
+            "nullable": true
+          },
+          "blocked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "booking_mode": {
+            "type": "string"
+          },
+          "capacity": {
+            "type": "integer"
+          },
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "notification_teacher": {
+            "nullable": true,
+            "type": "string"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicCommandParticipant"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "after",
+          "before",
+          "blocked",
+          "booking_mode",
+          "capacity",
+          "date",
+          "location",
+          "notification_teacher",
+          "participants",
+          "title"
+        ],
+        "type": "object"
+      },
+      "ClinicCommandWindow": {
+        "properties": {
+          "end": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "end",
+          "start"
+        ],
         "type": "object"
       },
       "ClinicLectureAvailability": {
@@ -9492,6 +9800,59 @@
           "status",
           "thumbnail_url",
           "title"
+        ],
+        "type": "object"
+      },
+      "LessonCaptionEditor": {
+        "properties": {
+          "draft": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionCue"
+            },
+            "type": "array"
+          },
+          "duration": {
+            "type": "integer"
+          },
+          "failure": {
+            "type": "string"
+          },
+          "media_changed": {
+            "type": "boolean"
+          },
+          "proposal": {
+            "items": {
+              "$ref": "#/components/schemas/CaptionCue"
+            },
+            "type": "array"
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "published_matches": {
+            "type": "boolean"
+          },
+          "review_limited": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft",
+          "duration",
+          "failure",
+          "media_changed",
+          "proposal",
+          "published",
+          "published_matches",
+          "review_limited",
+          "state",
+          "version"
         ],
         "type": "object"
       },
@@ -29947,6 +30308,9 @@
             "nullable": true,
             "type": "string"
           },
+          "lesson_captions": {
+            "type": "boolean"
+          },
           "mp4_url": {
             "nullable": true,
             "type": "string"
@@ -35093,6 +35457,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ClinicSessionParticipant"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "clinic"
+        ]
+      }
+    },
+    "/api/v1/clinic/schedule-commands/confirm/": {
+      "post": {
+        "operationId": "clinic_schedule_commands_confirm_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicCommandConfirmationRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicCommandConfirmationRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicCommandConfirmationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicCommandOutcome"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "clinic"
+        ]
+      }
+    },
+    "/api/v1/clinic/schedule-commands/preview/": {
+      "post": {
+        "operationId": "clinic_schedule_commands_preview_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicCommandInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicCommandInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ClinicCommandInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicCommandPreview"
                 }
               }
             },
@@ -57743,6 +58203,147 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VideoDelivery"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/api/v1/media/videos/{video_id}/captions/": {
+      "get": {
+        "operationId": "media_videos_captions_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonCaptionEditor"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "media"
+        ]
+      },
+      "put": {
+        "operationId": "media_videos_captions_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptionEditRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptionEditRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptionEditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonCaptionEditor"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "media"
+        ]
+      }
+    },
+    "/api/v1/media/videos/{video_id}/captions/viewer/": {
+      "get": {
+        "description": "재생 권한 / 정책 / 공통 로직\n\nAccess Mode 정의:\n- FREE_REVIEW: 복습 모드 (제한 없음)\n- PROCTORED_CLASS: 온라인 수업 대체 (제한 적용)\n- BLOCKED: 접근 차단",
+        "operationId": "media_videos_captions_viewer_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptionReader"
                 }
               }
             },

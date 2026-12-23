@@ -1,7 +1,6 @@
 """Run only after the homework canary proves its isolated Batch, DB and storage identities."""
 
 import os
-from uuid import uuid4
 
 
 def verify_caption_processing():
@@ -21,7 +20,7 @@ def verify_caption_processing():
     # Exercise packaged CPU recognition against the image's synthetic voice only.
     # The caller separately round-trips HLS on its owned QA storage prefix.
     cues = packaged_smoke()
-    code = "qa-cc-" + uuid4().hex[:14]
+    code = "qa-cc-" + os.environ["AWS_BATCH_JOB_ID"].replace("-", "")[:14]
     with transaction.atomic():
         tenant = Tenant.objects.create(code=code, name="QA Captions", is_active=True)
         teacher = User.objects.create_user(username=code, tenant=tenant)
