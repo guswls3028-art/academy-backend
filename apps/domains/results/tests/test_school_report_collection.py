@@ -508,14 +508,19 @@ class SchoolReportCollectionTests(TestCase):
         SOLAPI_API_SECRET="test-secret", SOLAPI_SENDER="01000000000",
     )
     def test_owner_report_card_button_uses_current_student_tenant_address(self):
-        from apps.domains.messaging.school_report_card import BODY, BUTTON_NAME, SUBTITLE
-
         trigger = "school_report_request"
+        # Match the registered provider fixture independently of the renderer.
+        body = (
+            "#{학생이름}님, #{학원명}에서 #{시험명} 성적표 제출을 요청했습니다.\n\n"
+            "제출 방법\n"
+            "① 아래 버튼을 눌러 학생 계정으로 로그인해 주세요.\n"
+            "② 점수를 직접 입력하거나 성적표 파일을 첨부해 주세요."
+        )
         configs = apps.get_model("messaging", "AutoSendConfig").objects
         outboxes = apps.get_model("messaging", "ScheduledNotification").objects.filter(trigger=trigger)
         template = apps.get_model("messaging", "MessageTemplate").objects.create(
-            tenant=self.other, name="QA school report card", category="grades", subject=SUBTITLE,
-            body=BODY, is_system=True, solapi_status="APPROVED", solapi_template_id="QA-SCHOOL-BUTTON",
+            tenant=self.other, name="QA school report card", category="grades", subject="내신 성적표 제출 안내",
+            body=body, is_system=True, solapi_status="APPROVED", solapi_template_id="QA-SCHOOL-BUTTON",
         )
         configs.create(tenant=self.other, trigger=trigger, template=template, enabled=False)
         self.tenant.domains.update_or_create(is_primary=True, defaults={"host": "old.example.test"})
@@ -540,7 +545,7 @@ class SchoolReportCollectionTests(TestCase):
             for value in (self.tenant.name, self.student.name, exam):
                 self.assertIn(value, recipient["message_body"])
             self.assertNotIn("school.example.test", recipient["message_body"])
-            for value in (exam, BUTTON_NAME, f"https://{address}"):
+            for value in (exam, "성적표 제출하기", f"https://{address}"):
                 self.assertIn(value, recipient["full_message_body"])
 
             token = preview.data["preview_token"]
