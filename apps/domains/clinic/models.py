@@ -485,3 +485,14 @@ class Submission(TimestampModel):
 
     def __str__(self):
         return f"{self.student.name} - {self.test.title}"
+
+
+class ClinicScheduleReceipt(models.Model):
+    """Success-only replay record. No command text, names or participant data."""
+
+    tenant = models.ForeignKey("core.Tenant", on_delete=models.CASCADE, related_name="+")
+    proof_digest = models.CharField(max_length=64, unique=True)
+    operation = models.CharField(max_length=10)
+    count = models.PositiveSmallIntegerField()
+    first_date = models.DateField()
+    created_at = models.DateTimeField(auto_now_add=True)
