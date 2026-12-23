@@ -786,6 +786,47 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
     return {"weekly": True, "mock_exam": True, "private_chat": True}
 
 
+def verify_wrong_note_reports(staff, tenant, password, scope, materials, enrollment, selection):
+    """Use one student report and one manual row in the same real Tools print run."""
+    root = "results/wrong-notes/"
+    for source in selection["sources"]:
+        item = materials[source["type"], source["id"]]
+        require(item["collection_available"] and not item["collection_enabled"],
+                "New course must start with collection closed")
+        api(staff, "PUT", root + "collection/", json={
+            "lecture_id": scope["lecture_id"], "type": item["type"], "id": item["id"],
+            "enabled": True, "expected_version": item["collection_version"],
+        })
+    with requests.Session() as student:
+        login(student, tenant, user_display_username(enrollment.student.user), password)
+        path = root + "my-reports/"
+        rows = api(student, "GET", path)
+        require(rows["can_edit"] and len(rows["results"]) == 2, "Student materials are incomplete")
+        for item in rows["results"]:
+            require(item["enrollment_id"] == enrollment.pk and item["numbers"] is None
+                    and "correct_answer" not in item, "Student saw an unexpected row")
+            source = next(s for s in selection["sources"] if (s["type"], s["id"]) == (item["type"], item["id"]))
+            body = {"enrollment_id": enrollment.pk, "type": item["type"], "id": item["id"],
+                    "numbers": source["numbers"], "expected_version": item["version"]}
+            saved = api(student, "PUT", path, json=body)
+            api(student, "PUT", path, 409, json={**body, "numbers": []})
+            require(saved["numbers"] == source["numbers"], "Student selection changed on save")
+        reloaded = api(student, "GET", path)["results"]
+        require(len(reloaded) == 2 and all(item["numbers"] for item in reloaded),
+                "Student submissions did not survive reload")
+    updated = api(staff, "GET", root + "range/", params=scope)
+    for source in selection["sources"]:
+        item = next(r for r in updated["sources"] if (r["type"], r["id"]) == (source["type"], source["id"]))
+        reports = item["reports"]
+        require(len(reports) == 1 and reports[0]["enrollment_id"] == enrollment.pk
+                and reports[0]["numbers"] == source["numbers"], "Staff report selection differs")
+        source["report_version"] = reports[0]["version"]
+        api(staff, "PUT", root + "collection/", json={
+            "lecture_id": scope["lecture_id"], "type": item["type"], "id": item["id"],
+            "enabled": False, "expected_version": item["collection_version"],
+        })
+
+
 def run(tenant, password):
     lecture = Lecture.objects.filter(tenant=tenant).order_by("pk").first()
     lessons = list(Session.objects.filter(lecture=lecture, session_type="REGULAR").order_by("regular_order"))
@@ -825,6 +866,7 @@ def run(tenant, password):
                 list(AnswerKey.objects.filter(exam_id__in=[exam.pk, homework.source_exam_id]).order_by("pk").values()),
             )
         before = grading_state()
+        verify_wrong_note_reports(http, tenant, password, scope, materials, enrollments[0], selection[0])
         batch = api(http, "POST", root + "batches/", 202, json=payload)
         duplicate = api(http, "POST", root + "batches/", 202, json=payload)
         require(duplicate["id"] == batch["id"], "Repeating an identical print request created another batch")

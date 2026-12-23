@@ -9,6 +9,8 @@ from rest_framework.views import APIView
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.results.models import WrongNoteBatch, WrongNotePDF
 from apps.domains.results.services.range_wrong_note_service import RangeSelectionError, WrongNoteRange
+from apps.domains.results.services.wrong_note_reports import add_collection_info
+from apps.domains.results.views.wrong_note_reports import CollectedReport, CollectionState
 from apps.domains.results.services.wrong_note_batch_archive import (
     HWPX_CONTENT_TYPE, batch_archive_key, student_filename,
 )
@@ -34,6 +36,7 @@ class RangeParams(serializers.Serializer):
 
 
 class SourceSelection(serializers.Serializer):
+    report_version = serializers.RegexField("^[a-f0-9]{64}$", required=False)
     type = serializers.ChoiceField(choices=["exam", "homework"])
     id = serializers.IntegerField(min_value=1)
     numbers = serializers.ListField(
@@ -58,7 +61,10 @@ class RangeStudent(serializers.Serializer):
     name = serializers.CharField()
 
 
-class RangeSource(serializers.Serializer):
+class RangeSource(CollectionState):
+    reports = CollectedReport(many=True)
+    collection_available = serializers.BooleanField()
+    collection_enrollment_ids = serializers.ListField(child=serializers.IntegerField())
     type = serializers.ChoiceField(choices=["exam", "homework"])
     id = serializers.IntegerField()
     title = serializers.CharField()
@@ -112,11 +118,12 @@ class WrongNoteRangeView(APIView):
         form = RangeParams(data=request.query_params)
         form.is_valid(raise_exception=True)
         scope = get_range(request, form.validated_data)
+        add_collection_info(scope=scope, tenant=request.tenant, lecture_id=form.validated_data["lecture_id"])
         return Response({
             **form.validated_data, "sources": [s.info for s in scope.sources.values()],
             "students": [{"enrollment_id": e.pk, "student_id": e.student_id, "name": e.student.name}
                          for e in scope.students.values()],
-        })
+        }, headers={"Cache-Control": "private, no-store"})
 
 
 class WrongNoteBatchCreateView(APIView):

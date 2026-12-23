@@ -65,6 +65,7 @@ from apps.domains.results.views.question_stats_views import (
 )
 
 from apps.domains.results.views.wrong_note_view import WrongNoteView
+from apps.domains.results.views.wrong_note_reports import MyWrongNoteReportsView, WrongNoteCollectionView
 from apps.domains.results.views.wrong_note_templates import (
     WrongNoteForms, WrongNoteFormDetail, WrongNoteFormSample, WrongNotePreview,
 )
@@ -231,6 +232,8 @@ urlpatterns = [
     path("wrong-notes/forms/preview/", WrongNotePreview.as_view(), name="wrong-note-form-preview"),
     path("wrong-notes/forms/<int:pk>/", WrongNoteFormDetail.as_view(), name="wrong-note-form"),
     path("wrong-notes/range/", WrongNoteRangeView.as_view(), name="wrong-note-range"),
+    path("wrong-notes/collection/", WrongNoteCollectionView.as_view(), name="wrong-note-collection"),
+    path("wrong-notes/my-reports/", MyWrongNoteReportsView.as_view(), name="my-wrong-note-reports"),
     path("wrong-notes/batches/", WrongNoteBatchCreateView.as_view(), name="wrong-note-batch-create"),
     path("wrong-notes/batches/<int:batch_id>/", WrongNoteBatchDetailView.as_view(), name="wrong-note-batch"),
     path("wrong-notes/batches/<int:batch_id>/retry/", WrongNoteBatchRetryView.as_view(), name="wrong-note-batch-retry"),

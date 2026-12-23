@@ -3083,6 +3083,74 @@
         ],
         "type": "string"
       },
+      "CollectedReport": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "numbers",
+          "version"
+        ],
+        "type": "object"
+      },
+      "CollectionState": {
+        "properties": {
+          "collection_enabled": {
+            "type": "boolean"
+          },
+          "collection_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection_enabled",
+          "collection_version"
+        ],
+        "type": "object"
+      },
+      "CollectionUpdateRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "expected_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TypeEnum"
+          }
+        },
+        "required": [
+          "enabled",
+          "expected_version",
+          "id",
+          "lecture_id",
+          "type"
+        ],
+        "type": "object"
+      },
       "CommentWriteRequest": {
         "properties": {
           "text": {
@@ -16595,6 +16663,21 @@
       },
       "RangeSource": {
         "properties": {
+          "collection_available": {
+            "type": "boolean"
+          },
+          "collection_enabled": {
+            "type": "boolean"
+          },
+          "collection_enrollment_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "collection_version": {
+            "type": "string"
+          },
           "enrollment_ids": {
             "items": {
               "type": "integer"
@@ -16613,6 +16696,12 @@
           "ready": {
             "type": "boolean"
           },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/CollectedReport"
+            },
+            "type": "array"
+          },
           "session_order": {
             "type": "integer"
           },
@@ -16630,10 +16719,15 @@
           }
         },
         "required": [
+          "collection_available",
+          "collection_enabled",
+          "collection_enrollment_ids",
+          "collection_version",
           "enrollment_ids",
           "id",
           "question_numbers",
           "ready",
+          "reports",
           "session_order",
           "title",
           "type",
@@ -17183,6 +17277,42 @@
         },
         "required": [
           "auto_approve"
+        ],
+        "type": "object"
+      },
+      "ReportUpdateRequest": {
+        "properties": {
+          "enrollment_id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expected_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "numbers": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TypeEnum"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "expected_version",
+          "id",
+          "numbers",
+          "type"
         ],
         "type": "object"
       },
@@ -18371,6 +18501,24 @@
         },
         "required": [
           "enabled",
+          "version"
+        ],
+        "type": "object"
+      },
+      "SavedReport": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "numbers",
           "version"
         ],
         "type": "object"
@@ -21372,6 +21520,11 @@
             "maxItems": 100,
             "minItems": 1,
             "type": "array"
+          },
+          "report_version": {
+            "minLength": 1,
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
           },
           "type": {
             "$ref": "#/components/schemas/TypeEnum"
@@ -25452,6 +25605,79 @@
           "id",
           "send_at",
           "state"
+        ],
+        "type": "object"
+      },
+      "StudentReportList": {
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/StudentReportRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "can_edit",
+          "results"
+        ],
+        "type": "object"
+      },
+      "StudentReportRow": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "question_numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "session_order": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TypeEnum"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "id",
+          "lecture_id",
+          "lecture_title",
+          "numbers",
+          "question_numbers",
+          "session_order",
+          "title",
+          "type",
+          "version"
         ],
         "type": "object"
       },
@@ -58751,6 +58977,54 @@
         ]
       }
     },
+    "/api/v1/results/wrong-notes/collection/": {
+      "put": {
+        "operationId": "results_wrong_notes_collection_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionState"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
     "/api/v1/results/wrong-notes/documents/": {
       "post": {
         "description": "오답노트 PDF/HWPX 생성 요청.\n\nAPI 요청에서는 job을 내구성 있게 기록하고 tools worker 큐에 발행한다.\n실제 문서 생성과 R2 저장은 ALB 요청 제한 밖에서 비동기로 처리한다.\n\n응답:\n{\n  \"job_id\": 1,\n  \"status\": \"PENDING\",\n  \"status_url\": \"https://.../results/wrong-notes/documents/1/\",\n  \"output_format\": \"pdf\"\n}",
@@ -59013,6 +59287,97 @@
         "responses": {
           "204": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/wrong-notes/my-reports/": {
+      "get": {
+        "operationId": "results_wrong_notes_my_reports_retrieve",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Student-Id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentReportList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "put": {
+        "operationId": "results_wrong_notes_my_reports_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdateRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedReport"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

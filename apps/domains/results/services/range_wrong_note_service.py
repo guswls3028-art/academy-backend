@@ -16,6 +16,7 @@ class PrintSource:
     info: dict
     items: dict
     enrolled: set
+    material: object
 
 
 class WrongNoteRange:
@@ -67,7 +68,7 @@ class WrongNoteRange:
                 "type": kind, "id": source_id, "title": title, "session_order": order,
                 "question_numbers": numbers, "unavailable_numbers": [n for n in numbers if n not in items],
                 "enrollment_ids": sorted(enrolled), "ready": bool(items),
-            }, items, enrolled)
+            }, items, enrolled, exam)
 
     def select(self, enrollment_id, sources):
         if enrollment_id not in self.students:
