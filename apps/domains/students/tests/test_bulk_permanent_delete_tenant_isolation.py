@@ -2235,6 +2235,46 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertTrue(SubmissionMedia.objects.filter(pk=foreign_photo.pk).exists())
         self.assertTrue(SubmissionMedia.objects.filter(pk=peer_photo.pk).exists())
 
+    def test_private_question_and_homework_decisions_are_scoped_before_enrollment_purge(self):
+        Post = django_apps.get_model("community", "PostEntity")
+        Route = django_apps.get_model("community", "QnaPostEnrollment")
+        Decision = django_apps.get_model("progress", "HomeworkFileAcceptance")
+        Session = django_apps.get_model("lectures", "Session")
+        Homework = django_apps.get_model("homework_results", "Homework")
+        post = Post.objects.create(
+            tenant=self.tenant_a, post_type="qna", title="질문", created_by=self.student_a, author_role="student",
+        )
+        route = Route.objects.create(post=post, enrollment=self.enrollment_a)
+        session = Session.objects.create(lecture=self.lecture_a, order=1, title="과제")
+        second = Session.objects.create(lecture=self.lecture_a, order=2, title="다른 차시")
+        homework = Homework.objects.create(tenant=self.tenant_a, session=session, title="파일 과제")
+        decision = Decision.objects.create(
+            tenant=self.tenant_a, enrollment=self.enrollment_a, session=session, homework=homework,
+        )
+        peer = self._booklet_peer(self.tenant_a, self.lecture_a, "QA-PEER")
+        for obj, field, invalid, valid in (
+            (post, "tenant", self.tenant_b, self.tenant_a),
+            (post, "created_by", peer.student, self.student_a),
+            (decision, "tenant", self.tenant_b, self.tenant_a),
+            (decision, "session", second, session),
+            (homework, "tenant", self.tenant_b, self.tenant_a),
+        ):
+            setattr(obj, field, invalid)
+            obj.save(update_fields=[field])
+            with self.assertRaises(StudentLifecycleError) as error:
+                permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+            self.assertEqual(error.exception.code, "cross_tenant_reference")
+            self.assertTrue(Route.objects.filter(pk=route.pk).exists())
+            self.assertTrue(Decision.objects.filter(pk=decision.pk).exists())
+            setattr(obj, field, valid)
+            obj.save(update_fields=[field])
+        permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+        self.assertFalse(Route.objects.filter(pk=route.pk).exists())
+        self.assertFalse(Decision.objects.filter(pk=decision.pk).exists())
+        self.assertTrue(Post.objects.filter(pk=post.pk, created_by=None).exists())
+        self.assertTrue(Homework.objects.filter(pk=homework.pk).exists())
+        self.assertTrue(Enrollment.objects.filter(pk=peer.pk).exists())
+
     def test_permanent_delete_relation_contract_matches_model_graph(self):
         """신규 Student/Submission FK가 수동 삭제 그래프에서 누락되지 않게 한다."""
         student_relations = {
@@ -2250,7 +2290,8 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertEqual(submission_relations, PERMANENT_DELETE_SUBMISSION_RELATIONS)
         enrollment_relation_labels = {
             relation.related_model._meta.label
-            for relation in Enrollment._meta.related_objects
+            for relation in Enrollment._meta.get_fields(include_hidden=True)
+            if relation.auto_created and relation.is_relation and not relation.related_model._meta.auto_created
         }
         self.assertEqual(
             enrollment_relation_labels,
