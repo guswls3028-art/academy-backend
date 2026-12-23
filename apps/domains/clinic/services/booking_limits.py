@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from apps.domains.clinic.booking_cutoff import booking_window_state
+from apps.domains.clinic.booking_cutoff import booking_cutoff_at, booking_window_state
 from apps.domains.clinic.models import SessionParticipant
 from apps.domains.clinic.time_ranges import booking_window, ranges_overlap, session_window
 from apps.support.clinic.session_dependencies import clinic_seat_enrollments, lectures_for_tenant
@@ -16,6 +16,45 @@ class Conflict(APIException):
     status_code = 409
     default_detail = "요청이 현재 데이터 상태와 충돌합니다."
     default_code = "conflict"
+
+
+def _validate_opening(attrs, instance, tenant, opens):
+    timed_fields = (
+        "date", "start_time", "duration_minutes", "booking_mode",
+        "booking_interval_minutes", "booking_opens_at",
+    )
+    if instance and not any(
+        key in attrs and attrs[key] != getattr(instance, key) for key in timed_fields
+    ):
+        # A changed academy policy must not freeze edits to existing staff records.
+        return
+
+    def value(key, fallback):
+        return attrs.get(key, getattr(instance, key, fallback))
+
+    dates = attrs.get("dates") or [value("date", None)]
+    start = value("start_time", None)
+    duration = value("duration_minutes", 60)
+    mode = value("booking_mode", getattr(tenant, "clinic_booking_mode", "fixed_slot"))
+    step = value("booking_interval_minutes", getattr(tenant, "clinic_booking_interval_minutes", 60))
+    zone = timezone.get_default_timezone()
+    for date in dates:
+        if not date or not start:
+            continue
+        first = datetime.combine(date, start)
+        end = first + timedelta(minutes=duration)
+        last = end - timedelta(minutes=step) if mode == "time_range" else first
+        deadline = timezone.make_aware(end, zone)
+        if tenant and tenant.clinic_booking_cutoff_mode != "none":
+            deadline = (
+                timezone.make_aware(last, zone) if tenant.clinic_allow_late_requests
+                else booking_cutoff_at(tenant, last)
+            )
+        if opens >= deadline:
+            raise ValidationError({"booking_opens_at": (
+                f"{date:%m/%d} 회차에 학생이 신청할 수 있는 시간이 없습니다. "
+                f"접수 시작을 {deadline:%Y-%m-%d %H:%M} 전으로 앞당기거나 비워 주세요."
+            )})
 
 
 def validate_booking_limits(attrs, *, instance=None, tenant=None):
@@ -34,14 +73,7 @@ def validate_booking_limits(attrs, *, instance=None, tenant=None):
     if opens and closes and opens >= closes:
         raise ValidationError({"booking_closes_at": "접수 마감은 접수 시작보다 늦어야 합니다."})
     if opens:
-        dates = attrs.get("dates") or [attrs.get("date", getattr(instance, "date", None))]
-        start = attrs.get("start_time", getattr(instance, "start_time", None))
-        duration = attrs.get("duration_minutes", getattr(instance, "duration_minutes", 60))
-        for date in dates:
-            if date and start:
-                end = datetime.combine(date, start) + timedelta(minutes=duration)
-                if opens >= timezone.make_aware(end, timezone.get_default_timezone()):
-                    raise ValidationError({"booking_opens_at": "운영 종료 전으로 접수 시작을 설정해 주세요."})
+        _validate_opening(attrs, instance, tenant, opens)
     limits = attrs.get("lecture_limits", getattr(instance, "lecture_limits", None))
     if not limits:
         return

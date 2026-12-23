@@ -228,6 +228,53 @@ class ClinicSessionLimitsTest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(cleared["available_slots"], 6)
         self.assertEqual(SessionParticipant.objects.filter(session=session, status="booked").count(), 2)
 
+    def test_opening_intersects_last_student_booking_and_respects_staff_policy(self):
+        self.tenant.clinic_booking_cutoff_mode = "before_start"
+        self.tenant.clinic_booking_cutoff_minutes = 60
+        self.tenant.save()
+        before = Session.objects.filter(tenant=self.tenant).count()
+
+        def opening(hhmm, day=None):
+            return f"{day or self.date}T{hhmm}:00+09:00"
+
+        invalid = self._payload(start_time="18:00", booking_opens_at=opening("17:30"))
+        error = self._request("sessions/", invalid, 400)
+        self.assertIn("17:00", str(error["booking_opens_at"]))
+        invalid["dates"] = [str(self.date + timedelta(days=1)), invalid.pop("date")]
+        self._request("sessions/bulk-create/", invalid, 400)
+        self.assertEqual(Session.objects.filter(tenant=self.tenant).count(), before)
+        # Staff operations without a custom opening are independent of the student cutoff.
+        staff = self._create(start_time="18:00")
+        path = f"sessions/{staff['id']}/"
+        self._request(path, {
+            "booking_opens_at": opening("17:00"), "expected_updated_at": staff["updated_at"],
+        }, 400, method="patch")
+        self._request(path, {
+            "booking_opens_at": opening("16:59"), "expected_updated_at": staff["updated_at"],
+        }, method="patch")
+        self._request(path, {"start_time": "17:50"}, 400, method="patch")
+
+    def test_range_previous_day_late_and_no_cutoff_boundaries(self):
+        self.tenant.clinic_booking_cutoff_minutes = 60
+        previous = self.date - timedelta(days=1)
+        for index, (mode, late, day, allowed, denied) in enumerate((
+            ("before_start", False, self.date, "17:29", "17:30"),
+            ("before_start", True, self.date, "18:29", "18:30"),
+            ("previous_day", False, previous, "20:59", "21:00"),
+            ("previous_day", True, self.date, "18:29", "18:30"),
+            ("none", False, self.date, "18:59", "19:00"),
+        )):
+            with self.subTest(mode=mode, late=late):
+                self.tenant.clinic_booking_cutoff_mode = mode
+                self.tenant.clinic_allow_late_requests = late
+                self.tenant.save()
+                payload = self._payload(
+                    start_time="18:00", booking_mode="time_range", booking_interval_minutes=30,
+                    location=f"자유 {index}",
+                )
+                self._request("sessions/", dict(payload, booking_opens_at=f"{day}T{denied}:00+09:00"), 400)
+                self._request("sessions/", dict(payload, booking_opens_at=f"{day}T{allowed}:00+09:00"), 201)
+
     def test_rejects_invalid_window_quota_and_lecture_scope_on_single_and_bulk(self):
         opens = (timezone.now() + timedelta(days=1)).isoformat()
         foreign_pk = self.foreign["lecture"].pk
