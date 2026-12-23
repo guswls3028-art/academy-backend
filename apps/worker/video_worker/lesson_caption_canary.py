@@ -3,7 +3,7 @@
 import os
 
 
-def verify_caption_processing():
+def verify_caption_processing(playback):
     from django.apps import apps
     from django.db import connection, transaction
 
@@ -17,9 +17,8 @@ def verify_caption_processing():
     if (not os.environ.get("AWS_BATCH_JOB_ID") or os.environ.get("ACADEMY_RUNTIME_ENV") != "development"
             or connection.settings_dict["NAME"] != "academy_api_development"):
         raise RuntimeError("development_batch_required")
-    # Exercise packaged CPU recognition against the image's synthetic voice only.
-    # The caller separately round-trips HLS on its owned QA storage prefix.
-    cues = packaged_smoke()
+    # Decode the actual MP4 remuxed from the synthetic HLS in the isolated QA bucket.
+    cues = packaged_smoke(playback)
     code = "qa-cc-" + os.environ["AWS_BATCH_JOB_ID"].replace("-", "")[:14]
     with transaction.atomic():
         tenant = Tenant.objects.create(code=code, name="QA Captions", is_active=True)

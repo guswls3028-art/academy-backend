@@ -46,15 +46,20 @@ def failure_record(error: Exception) -> dict:
             "failure_code": code if isinstance(code, str) and code in FAILURE_CODES else "unexpected_error"}
 
 
-def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path) -> None:
+def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path, captions=False) -> Path:
     from academy.adapters.video.playback_export import _remux_stored_rendition
 
     source = directory / "hls"
     variant = source / "v0"
     variant.mkdir(parents=True)
+    audio = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3"]
+    if captions:
+        from academy.adapters.video.lesson_speech import ROOT
+
+        audio = ["-i", str(ROOT / "example.wav"), "-shortest", "-t", "6"]
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=15",
-        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "3",
+        *audio,
         "-c:v", "libx264", "-threads", "2", "-g", "15", "-c:a", "aac",
         "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
         "-hls_segment_filename", str(variant / "index%d.ts"), str(variant / "index.m3u8"),
@@ -86,6 +91,7 @@ def verify_playback_export(*, storage, bucket: str, prefix: str, directory: Path
     finally:
         for key in keys:
             storage.delete_object(Bucket=bucket, Key=key)
+    return output
 
 
 def run(*, release_id: str, production_database: str, captions=False) -> dict:
@@ -164,13 +170,15 @@ def run(*, release_id: str, production_database: str, captions=False) -> dict:
                 raise RuntimeError("compatible_upload_size_mismatch")
             result.update(source_codec=probe_video(downloaded)["codec_name"], preview_codec=probe["codec_name"],
                           decoded_frame_sha256=hashlib.sha256(frame).hexdigest())
-            verify_playback_export(storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
-                                   prefix=prefix, directory=Path(directory))
+            playback = verify_playback_export(
+                storage=video_bucket_client(), bucket=settings.R2_VIDEO_BUCKET,
+                prefix=prefix, directory=Path(directory), captions=captions,
+            )
             result["playback_export_codec_verified"] = True
             if captions:
                 from apps.worker.video_worker.lesson_caption_canary import verify_caption_processing
 
-                verify_caption_processing()
+                verify_caption_processing(playback)
                 result["caption_review_verified"] = True
     finally:
         for key in keys:

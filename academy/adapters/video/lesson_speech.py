@@ -80,9 +80,9 @@ def decode(path: Path, *, duration: int, work: Path, language="ko", threads=2):
     return propose_chapters(cues)
 
 
-def packaged_smoke():
+def packaged_smoke(audio=ROOT / "example.wav"):
     with tempfile.TemporaryDirectory() as temp:
-        rows = decode(ROOT / "example.wav", duration=12, work=Path(temp), language="en", threads=1)
+        rows = decode(audio, duration=12, work=Path(temp), language="en", threads=1)
         if not rows[0]["chapter"] or not any(
             re.search(r"book|today|mathematics|study", row["text"], re.IGNORECASE) for row in rows
         ):
