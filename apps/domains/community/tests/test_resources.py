@@ -296,7 +296,12 @@ class TestResourceLibrary(CommunityHardeningFixture):
         })
         self.assertIsNone(send()["download_url"])
         upload.assert_called_once()
-        self.call(path, data={"status": "published"}, method="patch")
+        self.call(settings_path, data={"publish": True, "expected_version": settings["version"]}, method="put", status=409)
+        self.call(path, self.student_user, status=404)
+        reviewed = self.call(settings_path)
+        self.assertTrue(reviewed["draft"])
+        result = self.call(settings_path, data={"publish": True, "expected_version": reviewed["version"]}, method="put")
+        self.assertFalse(result["draft"])
         row = self.call(LIBRARY, self.student_user, {"post_type": "notice"})["results"][0]
         self.assertEqual(row["attachments"][0]["id"], uploaded["id"])
         file_route = path + f"attachments/{uploaded['id']}/"

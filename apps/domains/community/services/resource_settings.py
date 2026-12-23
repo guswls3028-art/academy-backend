@@ -65,8 +65,10 @@ def _settings(post, attachments):
     return {
         "version": _version(
             post.tenant, post.pk, post.post_type, post.resource_folder_id, folder and folder.updated_at, files,
+            post.status, post.title, post.content, post.published_at,
+            list(post.mappings.order_by("node_id").values_list("node_id", flat=True)),
         ),
-        "folder_id": post.resource_folder_id, "attachments": files,
+        "draft": post.status == "draft", "folder_id": post.resource_folder_id, "attachments": files,
     }
 
 
@@ -85,6 +87,11 @@ def update_settings(tenant, post_id, data):
     }
     if data["expected_version"] != _settings(post, files.values())["version"]:
         raise ResourceConflict()
+    if data.get("publish"):
+        if post.status != "draft" or post.mappings.exclude(node__tenant=tenant).exists():
+            raise ResourceConflict()
+        post.status = "published"
+        post.save(update_fields=["status"])
     if "folder_id" in data:
         post.resource_folder = get_object_or_404(
             ResourceFolder, tenant=tenant, pk=data["folder_id"],

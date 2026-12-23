@@ -19754,6 +19754,9 @@
             },
             "type": "array"
           },
+          "draft": {
+            "type": "boolean"
+          },
           "folder_id": {
             "format": "int64",
             "maximum": 9223372036854775807,
@@ -19767,6 +19770,7 @@
         },
         "required": [
           "attachments",
+          "draft",
           "folder_id",
           "version"
         ],
@@ -19791,6 +19795,9 @@
             "minimum": 1,
             "nullable": true,
             "type": "integer"
+          },
+          "publish": {
+            "type": "boolean"
           }
         },
         "required": [

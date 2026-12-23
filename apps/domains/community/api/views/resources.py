@@ -58,17 +58,23 @@ class ResourceFileSettings(ResourceLevel):
 
 
 class ResourceSettings(serializers.Serializer):
+    draft = serializers.BooleanField()
     version = serializers.CharField()
     folder_id = ResourceId(allow_null=True)
     attachments = ResourceFileSettings(many=True)
 
 
 class ResourceSettingsWrite(serializers.Serializer):
+    publish = serializers.BooleanField(required=False)
     expected_version = serializers.CharField(max_length=64)
     folder_id = ResourceId(allow_null=True, required=False)
     attachments = ResourceLevel(many=True, max_length=10, allow_empty=False, required=False)
 
     def validate(self, attrs):
+        if "publish" in attrs:
+            if self.initial_data.get("publish") is not True or "folder_id" in attrs or "attachments" in attrs:
+                raise serializers.ValidationError("현재 초안의 설정을 확인한 뒤 따로 게시해 주세요.")
+            return attrs
         if not {"folder_id", "attachments"}.intersection(attrs):
             raise serializers.ValidationError("바꿀 폴더 또는 첨부 설정을 지정해 주세요.")
         return attrs
