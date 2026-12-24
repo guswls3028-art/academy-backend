@@ -73,6 +73,76 @@ class RegistrationPasswordSafetyTests(TestCase):
         )
         self.assertNotIn("pending_account_notice_since", fields)
 
+    def _public_submit(self, tenant=None, **changes):
+        request = self.factory.post(
+            "/api/v1/students/registration_requests/",
+            {**self._registration_payload(), **changes},
+            format="json",
+        )
+        request.tenant = tenant or self.tenant
+        return RegistrationRequestViewSet.as_view({"post": "create"})(request)
+
+    def test_pending_retry_keeps_first_choice_and_is_not_an_approval(self):
+        first = self._public_submit(username="010-7676-7575")
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(first.data["status"], "pending")
+        reg = StudentRegistrationRequest.objects.get(pk=first.data["id"])
+        original = reg.initial_password_ciphertext
+        with patch("django.contrib.auth.hashers.make_password") as hasher:
+            for change in (
+                {"username": "changed-id", "phone": "01077778880"},
+                {"name": "다른신청", "username": "other-id", "parent_phone": "01077778881"},
+                {"name": "다른신청", "username": "01076767575", "phone": "01077778882"},
+            ):
+                response = self._public_submit(
+                    **change, initial_password="new-value", password_confirmation="new-value",
+                )
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(set(response.data), {"code", "detail"})
+                self.assertEqual(response.data["code"], "registration_pending")
+            hasher.assert_not_called()
+        reg.refresh_from_db()
+        self.assertEqual(reg.initial_password_ciphertext, original)
+        self.assertEqual(StudentRegistrationRequest.objects.count(), 1)
+        self.assertFalse(Student.objects.exists())
+
+    def test_submissions_scope_to_tenant_allow_siblings_and_retry_after_rejection(self):
+        first = self._public_submit()
+        self.assertEqual(first.status_code, 201)
+        other = Tenant.objects.create(name="다른학원", code="signup-other", is_active=True)
+        self.assertEqual(self._public_submit(tenant=other).status_code, 201)
+        sibling = self._public_submit(name="다른자녀", phone="01077778899", username="other-child")
+        self.assertEqual(sibling.status_code, 201)
+        reg = StudentRegistrationRequest.objects.get(pk=first.data["id"])
+        self.assertEqual(self._parent_choice_action(reg, "reject").status_code, 200)
+        self.assertEqual(self._public_submit().status_code, 201)
+
+    @patch("apps.domains.messaging.policy.send_alimtalk_via_owner")
+    def test_auto_approval_retries_never_return_existing_student_or_dispatch(self, send):
+        self.tenant.student_registration_auto_approve = True
+        self.assertEqual(self._public_submit().status_code, 200)
+        for change in (
+            {},
+            {"name": "다른신청", "parent_phone": "01077778881", "phone": "01077778882"},
+            {"name": "다른신청", "username": "another", "parent_phone": "01077778881"},
+            {"username": "another", "phone": "01077778882"},
+        ):
+            duplicate = self._public_submit(**change)
+            self.assertEqual(duplicate.status_code, 409)
+            self.assertEqual(duplicate.data, {"code": "already_registered", "detail": "이미 가입된 아이디입니다."})
+        self.assertEqual(StudentRegistrationRequest.objects.count(), 1)
+        self.assertEqual(Student.objects.count(), 1)
+        send.assert_not_called()
+
+    def test_transient_auto_approval_failure_can_be_retried(self):
+        self.tenant.student_registration_auto_approve = True
+        with patch("apps.domains.students.views.registration_views.approve_registration_request",
+                   side_effect=RuntimeError("transient")):
+            self.assertEqual(self._public_submit().status_code, 500)
+        self.assertFalse(StudentRegistrationRequest.objects.exists())
+        self.assertEqual(self._public_submit().status_code, 200)
+        self.assertEqual(StudentRegistrationRequest.objects.count(), 1)
+
     def test_registration_create_does_not_persist_plain_password(self):
         request = self.factory.post(
             "/api/v1/students/registration-requests/",

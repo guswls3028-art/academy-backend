@@ -398,6 +398,28 @@ class StudentPasswordResetSafetyTests(TestCase):
         self.assertFalse(PendingPasswordReset.objects.filter(user=self.user).exists())
 
     @patch("apps.domains.messaging.policy.send_alimtalk_via_owner", return_value=True)
+    def test_signup_recovery_never_substitutes_a_different_contact(self, send_mock):
+        self.student.phone = None
+        self.student.uses_identifier = True
+        self.student.save(update_fields=["phone", "uses_identifier"])
+        for name, phone in (("다른학생", self.student.parent_phone), (self.student.name, "01099998888")):
+            response = self._post(
+                SendExistingCredentialsView, "/api/v1/students/send_existing_credentials/",
+                {"name": name, "phone": phone},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(set(response.data), {"message"})
+        send_mock.assert_not_called()
+        self.assertFalse(PendingPasswordReset.objects.filter(user=self.user).exists())
+        matched = self._post(
+            SendExistingCredentialsView, "/api/v1/students/send_existing_credentials/",
+            {"name": self.student.name, "phone": self.student.parent_phone},
+        )
+        self.assertEqual(matched.data, response.data)
+        send_mock.assert_called_once()
+        self.assertEqual(send_mock.call_args.kwargs["to"], self.student.parent_phone)
+
+    @patch("apps.domains.messaging.policy.send_alimtalk_via_owner", return_value=True)
     def test_existing_credentials_sends_to_verified_parent_phone(self, send_mock):
         response = self._post(
             SendExistingCredentialsView,

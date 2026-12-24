@@ -1,7 +1,6 @@
 # PATH: apps/domains/students/views/registration_views.py
 
 import logging
-import traceback
 
 from django.db import transaction, IntegrityError
 from django.db.models import Q
@@ -15,6 +14,8 @@ from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_sche
 
 from apps.core.parsing import parse_bool
 from apps.core.permissions import TenantResolvedAndStaff, TenantResolved
+from apps.core.services.login_identifier import normalize_login_identifier
+from apps.support.students.namespace_lock import lock_student_creation_tenant_reference
 from apps.api.common.throttles import AlimtalkEndpointThrottle, SignupCheckThrottle
 
 from academy.adapters.db.django import repositories_students as student_repo
@@ -42,6 +43,7 @@ from ..services import (
     resolve_deleted_registration_request,
 )
 from ..services.registration_policy import is_student_self_registration_enabled
+from ..services.registration_approval import lock_registration_request, registration_identity_query
 from .student_views import StudentListPagination
 
 from apps.core.services.account_credentials import protect_password
@@ -238,7 +240,7 @@ class RegistrationRequestViewSet(ModelViewSet):
         if disabled is not None:
             return disabled
 
-        username = (request.data.get("username") or "").strip()
+        username = normalize_login_identifier(request.data.get("username"))
         phone = (request.data.get("phone") or "").strip().replace("-", "")
 
         result = {}
@@ -273,7 +275,7 @@ class RegistrationRequestViewSet(ModelViewSet):
                 deleted_at__isnull=True,
             ).filter(
                 Q(phone=phone) | Q(parent_phone=phone)
-            ).first()
+            ).exists()
             # 2) 승인 대기 중인 신청
             pending_exists = StudentRegistrationRequest.objects.filter(
                 tenant=tenant,
@@ -313,42 +315,40 @@ class RegistrationRequestViewSet(ModelViewSet):
         serializer = self.get_serializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
 
-        # 중복 가입 체크: 전화번호 또는 username이 이미 활성 학생으로 존재하는 경우
-        data_check = serializer.validated_data
-        phone_check = (data_check.get("phone") or "").strip()
-        username_check = (data_check.get("username") or "").strip()
+        return self._submit_registration(request, serializer.validated_data.copy())
+
+    @transaction.atomic
+    def _submit_registration(self, request, data):
         tenant = request.tenant
-
-        existing_student = None
-        if phone_check:
-            existing_student = Student.objects.filter(
-                tenant=tenant,
-                deleted_at__isnull=True,
-            ).filter(
-                Q(phone=phone_check) | Q(parent_phone=phone_check)
-            ).select_related("user").first()
-        if not existing_student and username_check:
-            from apps.core.models.user import user_internal_username
-            internal_check = user_internal_username(tenant, username_check)
-            existing_student = Student.objects.filter(
-                tenant=tenant,
-                deleted_at__isnull=True,
-                user__username=internal_check,
-            ).select_related("user").first()
-
-        if existing_student:
+        identity = StudentRegistrationRequest(
+            name=data["name"], parent_phone=data["parent_phone"],
+            phone=data["phone"], username=data["username"],
+        )
+        # The public availability check is advisory. Check again after waiting
+        # for any matching create/approval, before hashing or inserting a row.
+        lock_student_creation_tenant_reference(tenant_id=tenant.pk)
+        lock_registration_request(tenant, identity)
+        active = registration_identity_query(tenant, identity) | Q(parent_phone=identity.phone)
+        if Student.objects.filter(active, tenant=tenant, deleted_at__isnull=True).exists():
             return Response(
-                {
-                    "code": "already_registered",
-                    "detail": "이미 가입된 아이디입니다.",
-                    "student_name": existing_student.name,
-                    "student_phone": existing_student.phone or existing_student.parent_phone or "",
-                },
+                {"code": "already_registered", "detail": "이미 가입된 아이디입니다."},
+                status=409,
+            )
+
+        pending = Q(name=identity.name, parent_phone=identity.parent_phone)
+        if identity.username:
+            pending |= Q(username=identity.username)
+        if identity.phone and identity.phone != identity.parent_phone:
+            pending |= Q(phone=identity.phone)
+        if StudentRegistrationRequest.objects.filter(
+            pending, tenant=tenant, status=StudentRegistrationRequest.PENDING,
+        ).exists():
+            return Response(
+                {"code": "registration_pending", "detail": "승인 대기 중인 신청이 있습니다. 선생님의 승인을 기다려 주세요."},
                 status=409,
             )
 
         from django.contrib.auth.hashers import make_password
-        data = serializer.validated_data.copy()
         raw_password = data.pop("initial_password")
         password = make_password(raw_password)
         # grade: model은 PositiveSmallIntegerField(null=True) → int 또는 None만 허용
@@ -388,24 +388,23 @@ class RegistrationRequestViewSet(ModelViewSet):
                 address=(data.get("address") or "").strip() or None,
                 origin_middle_school=(data.get("origin_middle_school") or "").strip() or None,
             )
-        except IntegrityError as e:
-            logger.warning("RegistrationRequest create IntegrityError: %s", e)
-            payload = {"detail": "저장 중 제약 조건 오류가 발생했습니다. 입력값(이름·전화번호 등)을 확인해 주세요."}
-            if settings.DEBUG:
-                payload["error"] = str(e)
-            return Response(payload, status=400)
-        except Exception as e:
-            logger.exception("RegistrationRequest create error: %s", e)
-            payload = {"detail": "가입 신청 저장 중 오류가 발생했습니다."}
-            if settings.DEBUG:
-                payload["error"] = str(e)
-                payload["traceback"] = traceback.format_exc()
-            return Response(payload, status=500)
+        except IntegrityError:
+            transaction.set_rollback(True)
+            logger.warning("Registration constraint failure tenant_id=%s", tenant.pk)
+            return Response({"detail": "가입 신청 정보를 확인해 주세요."}, status=400)
+        except Exception:
+            transaction.set_rollback(True)
+            logger.error("Registration persistence failed tenant_id=%s", tenant.pk)
+            return Response({"detail": "가입 신청 저장 중 오류가 발생했습니다."}, status=500)
 
         # 자동 승인 설정 시 즉시 승인 처리
         if getattr(request.tenant, "student_registration_auto_approve", False):
             err, result = _approve_registration_request_with_result(request, req)
             if err is not None:
+                # Preserve conflicts that need a staff decision (e.g. deleted
+                # students), but do not strand a failed server-side attempt.
+                if err.status_code >= 500:
+                    transaction.set_rollback(True)
                 return err
             return Response(
                 StudentDetailSerializer(result.student, context={"request": request}).data,
@@ -415,12 +414,10 @@ class RegistrationRequestViewSet(ModelViewSet):
         try:
             out = RegistrationRequestListSerializer(req, context={"request": request})
             return Response(out.data, status=201)
-        except Exception as e:
-            logger.exception("RegistrationRequest response serialize error: %s", e)
-            payload = {"detail": "가입 신청이 저장되었으나 응답 생성 중 오류가 발생했습니다."}
-            if settings.DEBUG:
-                payload["error"] = str(e)
-            return Response(payload, status=500)
+        except Exception:
+            transaction.set_rollback(True)
+            logger.error("Registration response failed tenant_id=%s", tenant.pk)
+            return Response({"detail": "신청을 저장하지 못했습니다. 다시 시도해 주세요."}, status=500)
 
     @extend_schema(
         request=RegistrationRequestBulkIdsSerializer,
