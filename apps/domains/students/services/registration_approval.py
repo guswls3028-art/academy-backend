@@ -99,13 +99,13 @@ def _resolve_login_id(
         raise RegistrationApprovalError(str(exc.detail), status_code=400) from exc
 
 
-def _registration_identity_query(tenant, reg: StudentRegistrationRequest) -> Q:
+def registration_identity_query(tenant, reg: StudentRegistrationRequest) -> Q:
     query = Q(
         name=str(reg.name or "").strip(),
         parent_phone=phone_digits(reg.parent_phone),
     )
     student_phone = phone_digits(reg.phone)
-    if student_phone:
+    if student_phone and student_phone != phone_digits(reg.parent_phone):
         query |= Q(phone=student_phone) | Q(user__phone=student_phone)
     requested_id = normalize_login_identifier(reg.username)
     if requested_id:
@@ -259,29 +259,39 @@ def _lock_deleted_recovery_graph(
     return student
 
 
-def _registration_identity_lock_keys(tenant, reg: StudentRegistrationRequest) -> tuple[str, ...]:
+def lock_registration_identity(*, tenant, name, parent_phone, phone, username) -> None:
+    """Serialize matching submissions, staff creates and approvals, in the same order."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Registration identity locks require an atomic transaction")
+    if connection.vendor != "postgresql":
+        return
     prefix = f"student-registration-approval:{tenant.id}:"
-    name = str(reg.name or "").strip()
-    parent_phone = phone_digits(reg.parent_phone)
-    student_phone = phone_digits(reg.phone)
-    requested_id = normalize_login_identifier(reg.username)
+    name = str(name or "").strip()
+    parent_phone = phone_digits(parent_phone)
+    student_phone = phone_digits(phone)
+    requested_id = normalize_login_identifier(username)
     keys = {f"{prefix}name-parent:{name}:{parent_phone}"}
+    if parent_phone:
+        # A different submission can supply this guardian contact as its
+        # student's own phone. Recheck both roles after the first commit.
+        keys.add(f"{prefix}identity-value:{parent_phone}")
     if student_phone:
         keys.add(f"{prefix}identity-value:{student_phone}")
     if requested_id:
         keys.add(f"{prefix}identity-value:{requested_id}")
-    return tuple(sorted(keys))
-
-
-def _acquire_registration_identity_locks(tenant, reg: StudentRegistrationRequest) -> None:
-    if connection.vendor != "postgresql":
-        return
     with connection.cursor() as cursor:
-        for key in _registration_identity_lock_keys(tenant, reg):
+        for key in sorted(keys):
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 [key],
             )
+
+
+def lock_registration_request(tenant, reg: StudentRegistrationRequest) -> None:
+    lock_registration_identity(
+        tenant=tenant, name=reg.name, parent_phone=reg.parent_phone,
+        phone=reg.phone, username=reg.username,
+    )
 
 
 def _validate_active_membership(*, tenant, user, role: str, label: str) -> None:
@@ -424,7 +434,7 @@ def _validate_existing_student_graph(
 
 
 def _resolve_existing_student(*, tenant, reg: StudentRegistrationRequest) -> Student | None:
-    identity_query = _registration_identity_query(tenant, reg)
+    identity_query = registration_identity_query(tenant, reg)
     candidates = list(
         Student.objects.filter(tenant=tenant)
         .filter(identity_query)
@@ -645,7 +655,7 @@ def approve_registration_request(
             if parent_password_mode == "fixed" and not parent_password:
                 raise RegistrationApprovalError("학부모 비밀번호 선택값을 확인하지 못했습니다. 가입 신청을 다시 확인해 주세요.", status_code=400)
 
-        _acquire_registration_identity_locks(tenant, reg)
+        lock_registration_request(tenant, reg)
         existing_student = _resolve_existing_student(tenant=tenant, reg=reg)
         if existing_student is not None:
             return _approve_with_existing_student(reg=reg, student=existing_student)
@@ -744,8 +754,8 @@ def resolve_deleted_registration_request(
             if parent_password_mode == "fixed" and not parent_password:
                 raise RegistrationApprovalError("학부모 비밀번호 선택값을 확인하지 못했습니다. 가입 신청을 다시 확인해 주세요.", status_code=400)
 
-        _acquire_registration_identity_locks(tenant, reg)
-        identity_query = _registration_identity_query(tenant, reg)
+        lock_registration_request(tenant, reg)
+        identity_query = registration_identity_query(tenant, reg)
         candidate = _lock_deleted_recovery_graph(
             tenant=tenant,
             reg=reg,

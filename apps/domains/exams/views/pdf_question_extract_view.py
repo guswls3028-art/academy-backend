@@ -7,6 +7,7 @@ import uuid
 from pathlib import PurePosixPath
 
 from django.conf import settings
+from django.db import transaction
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -14,6 +15,9 @@ from rest_framework.parsers import MultiPartParser
 
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.exams.models import Exam, ExamAsset
+from apps.domains.exams.services.segmentation_sources import (
+    SOURCE_CONFLICT, SourceChanged, lock_unchanged_sources, source_keys,
+)
 from apps.domains.exams.services.source_upload_policy import (
     AUTO_PAIR_PRIMARY_SUFFIXES,
     AUTO_PAIR_SUPPORT_SUFFIXES,
@@ -21,9 +25,14 @@ from apps.domains.exams.services.source_upload_policy import (
     storage_content_type,
     validate_source_upload,
 )
-from apps.support.exams.view_dependencies import dispatch_ai_job, pdf_extract_exam_validation_error
+from apps.support.exams.view_dependencies import (
+    dispatch_ai_job,
+    get_exam_ai_job_model,
+    pdf_extract_exam_validation_error,
+)
 from apps.infrastructure.storage.r2 import (
     delete_object_r2_storage,
+    generate_presigned_get_url as sign_ai_asset,
     upload_fileobj_to_r2_storage,
     generate_presigned_get_url_storage as generate_presigned_download_url,
 )
@@ -44,6 +53,28 @@ def _delete_unreferenced_source_objects(keys) -> None:
                 key,
                 exc_info=True,
             )
+
+
+class _DispatchRejected(Exception):
+    pass
+
+
+def _support_url(key, tenant_id):
+    # Direct attachments live in the AI bucket. PDF extraction stores its
+    # originals in the storage bucket. Never sign a different tenant's key.
+    if key.startswith(f"tenants/{tenant_id}/ai/exams/"):
+        return sign_ai_asset(key=key)
+    if key.startswith(f"tenants/{tenant_id}/exams/pdf-extract/"):
+        return generate_presigned_download_url(key=key)
+    raise SourceChanged
+
+
+def _unavailable():
+    return Response(
+        {"detail": "문항 분리를 시작하지 못했습니다. 잠시 후 자료를 다시 올려 주세요.",
+         "processing_started": False},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
 
 
 class PdfQuestionExtractView(APIView):
@@ -125,6 +156,11 @@ class PdfQuestionExtractView(APIView):
                     {"detail": "이 시험지는 이미 문항을 분리하고 있습니다."},
                     status=status.HTTP_409_CONFLICT,
                 )
+            if validation_error == "template_edited":
+                return Response(
+                    {"detail": "등록한 해설이 있는 템플릿입니다. 문항을 직접 수정하거나 새 템플릿을 만들어 주세요."},
+                    status=status.HTTP_409_CONFLICT,
+                )
             if validation_error == "regular_locked":
                 return Response(
                     {
@@ -145,29 +181,14 @@ class PdfQuestionExtractView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        existing_support_assets = {}
-        if exam is not None:
-            existing_support_assets = {
-                asset.asset_type: asset
-                for asset in ExamAsset.objects.filter(
-                    exam=exam,
-                    asset_type__in=[
-                        ExamAsset.AssetType.ANSWER_SOURCE,
-                        ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE,
-                    ],
-                )
-            }
-        existing_explanation = existing_support_assets.get(
-            ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE
-        )
-        existing_answer = existing_support_assets.get(
-            ExamAsset.AssetType.ANSWER_SOURCE
-        )
+        original = source_keys(exam) if exam else {}
+        existing_explanation = original.get(ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE)
+        existing_answer = original.get(ExamAsset.AssetType.ANSWER_SOURCE)
         if explanation_file is None and existing_explanation is not None:
-            explanation_filename = PurePosixPath(existing_explanation.file_key).name
+            explanation_filename = PurePosixPath(existing_explanation).name
             explanation_suffix = PurePosixPath(explanation_filename).suffix.lower()
         if answer_file is None and existing_answer is not None:
-            answer_filename = PurePosixPath(existing_answer.file_key).name
+            answer_filename = PurePosixPath(existing_answer).name
             answer_suffix = PurePosixPath(answer_filename).suffix.lower()
         explanation_source_requested = bool(
             explanation_file is not None or existing_explanation is not None
@@ -186,8 +207,9 @@ class PdfQuestionExtractView(APIView):
             and answer_suffix in AUTO_PAIR_SUPPORT_SUFFIXES
         )
 
+        initial_version = exam.updated_at if exam else None
         uploaded_keys: set[str] = set()
-        replaced_keys: set[str] = set()
+        replaced_keys = {key for key in original.values() if key.startswith(f"tenants/{tenant.id}/exams/pdf-extract/")}
         try:
             # Upload to R2
             name_hash = hashlib.md5(source_filename.encode()).hexdigest()[:8]
@@ -221,9 +243,7 @@ class PdfQuestionExtractView(APIView):
                         key=explanation_key
                     )
             elif existing_explanation is not None and can_process_explanation:
-                explanation_download_url = generate_presigned_download_url(
-                    key=existing_explanation.file_key
-                )
+                explanation_download_url = _support_url(existing_explanation, tenant.id)
 
             answer_key = ""
             answer_download_url = ""
@@ -242,129 +262,130 @@ class PdfQuestionExtractView(APIView):
                 if can_process_answer:
                     answer_download_url = generate_presigned_download_url(key=answer_key)
             elif existing_answer is not None and can_process_answer:
-                answer_download_url = generate_presigned_download_url(
-                    key=existing_answer.file_key
-                )
+                answer_download_url = _support_url(existing_answer, tenant.id)
 
-            if exam is not None:
-                replacing_types = [
-                    ExamAsset.AssetType.PROBLEM_SOURCE,
-                    ExamAsset.AssetType.PROBLEM_PDF,
-                    ExamAsset.AssetType.ANSWER_SOURCE,
-                    ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE,
-                ]
-                replaced_keys.update(
-                    ExamAsset.objects.filter(
-                        exam=exam,
-                        asset_type__in=replacing_types,
-                    ).values_list("file_key", flat=True)
-                )
-                source_defaults = {
-                    "file_key": r2_key,
-                    "file_type": source_file.content_type or "",
-                    "file_size": int(source_file.size or 0),
-                }
-                ExamAsset.objects.update_or_create(
-                    exam=exam,
-                    asset_type=ExamAsset.AssetType.PROBLEM_SOURCE,
-                    defaults=source_defaults,
-                )
-                if source_suffix == ".pdf":
-                    # Keep the established distribution asset contract without
-                    # requiring the browser to upload the same PDF twice.
+            download_url = generate_presigned_download_url(key=r2_key) if can_auto_segment else None
+
+            # Upload outside the lock. Publish only after the source, processing
+            # state and AI job commit together. Losing requests keep no assets.
+            with transaction.atomic():
+                if exam is not None:
+                    exam = lock_unchanged_sources(exam, original)
+                    if pdf_extract_exam_validation_error(tenant=tenant, exam_id=exam.id):
+                        raise SourceChanged
+                    source_defaults = {
+                        "file_key": r2_key,
+                        "file_type": source_file.content_type or "",
+                        "file_size": int(source_file.size or 0),
+                    }
                     ExamAsset.objects.update_or_create(
                         exam=exam,
-                        asset_type=ExamAsset.AssetType.PROBLEM_PDF,
+                        asset_type=ExamAsset.AssetType.PROBLEM_SOURCE,
                         defaults=source_defaults,
                     )
-                else:
-                    # A previous PDF distribution asset must not masquerade as
-                    # the newly selected non-PDF problem source after reprocess.
-                    ExamAsset.objects.filter(
-                        exam=exam,
-                        asset_type=ExamAsset.AssetType.PROBLEM_PDF,
-                    ).delete()
-                if explanation_file is not None:
-                    ExamAsset.objects.update_or_create(
-                        exam=exam,
-                        asset_type=(ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE),
-                        defaults={
-                            "file_key": explanation_key,
-                            "file_type": explanation_file.content_type or "",
-                            "file_size": int(explanation_file.size or 0),
-                        },
-                    )
-                if answer_file is not None:
-                    ExamAsset.objects.update_or_create(
-                        exam=exam,
-                        asset_type=ExamAsset.AssetType.ANSWER_SOURCE,
-                        defaults={
-                            "file_key": answer_key,
-                            "file_type": answer_file.content_type or "",
-                            "file_size": int(answer_file.size or 0),
-                        },
-                    )
-                exam.source_filename = source_filename[:255]
-                _delete_unreferenced_source_objects(replaced_keys)
+                    if source_suffix == ".pdf":
+                        # Keep the established distribution asset contract without
+                        # requiring the browser to upload the same PDF twice.
+                        ExamAsset.objects.update_or_create(
+                            exam=exam,
+                            asset_type=ExamAsset.AssetType.PROBLEM_PDF,
+                            defaults=source_defaults,
+                        )
+                    else:
+                        # A previous PDF distribution asset must not masquerade as
+                        # the newly selected non-PDF problem source after reprocess.
+                        ExamAsset.objects.filter(
+                            exam=exam,
+                            asset_type=ExamAsset.AssetType.PROBLEM_PDF,
+                        ).delete()
+                    if explanation_file is not None:
+                        ExamAsset.objects.update_or_create(
+                            exam=exam,
+                            asset_type=(ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE),
+                            defaults={
+                                "file_key": explanation_key,
+                                "file_type": explanation_file.content_type or "",
+                                "file_size": int(explanation_file.size or 0),
+                            },
+                        )
+                    if answer_file is not None:
+                        ExamAsset.objects.update_or_create(
+                            exam=exam,
+                            asset_type=ExamAsset.AssetType.ANSWER_SOURCE,
+                            defaults={
+                                "file_key": answer_key,
+                                "file_type": answer_file.content_type or "",
+                                "file_size": int(answer_file.size or 0),
+                            },
+                        )
+                    exam.source_filename = source_filename[:255]
+                    if replaced_keys:
+                        transaction.on_commit(lambda: _delete_unreferenced_source_objects(replaced_keys), robust=True)
 
-            if not can_auto_segment:
-                exam.segmentation_status = Exam.SegmentationStatus.CONVERSION_REQUIRED
-                exam.save(
-                    update_fields=[
-                        "source_filename",
-                        "segmentation_status",
-                        "updated_at",
-                    ]
-                )
-                return Response(
-                    {
-                        "job_id": None,
-                        "status": "source_saved",
-                        "processing_started": False,
-                        "message": (
-                            "원본 형식 그대로 저장했습니다. 이 형식은 자동 문항 "
-                            "분리 대신 시험 상세에서 문항과 해설을 직접 등록해 "
-                            "검수할 수 있습니다. PDF 재업로드는 필수가 아닙니다."
+                if not can_auto_segment:
+                    exam.segmentation_status = Exam.SegmentationStatus.CONVERSION_REQUIRED
+                    exam.save(
+                        update_fields=[
+                            "source_filename",
+                            "segmentation_status",
+                            "updated_at",
+                        ]
+                    )
+                    return Response(
+                        {
+                            "job_id": None,
+                            "status": "source_saved",
+                            "processing_started": False,
+                            "message": (
+                                "원본 형식 그대로 저장했습니다. 이 형식은 자동 문항 "
+                                "분리 대신 시험 상세에서 문항과 해설을 직접 등록해 "
+                                "검수할 수 있습니다. PDF 재업로드는 필수가 아닙니다."
+                            ),
+                        },
+                        status=status.HTTP_202_ACCEPTED,
+                    )
+
+                if exam is not None:
+                    exam.segmentation_status = Exam.SegmentationStatus.PROCESSING
+                    exam.save(
+                        update_fields=[
+                            "source_filename",
+                            "segmentation_status",
+                            "updated_at",
+                        ]
+                    )
+
+                result = dispatch_ai_job(
+                    job_type="question_segmentation",
+                    payload={
+                        "download_url": download_url,
+                        "tenant_id": str(tenant.id),
+                        "exam_id": str(exam_id) if exam_id else None,
+                        "filename": source_filename,
+                        "explanation_download_url": explanation_download_url,
+                        "explanation_filename": (
+                            explanation_filename if can_process_explanation else ""
                         ),
+                        "answer_download_url": answer_download_url,
+                        "answer_filename": answer_filename if can_process_answer else "",
+                        "answer_source_requested": answer_source_requested,
+                        "explanation_source_requested": explanation_source_requested,
                     },
-                    status=status.HTTP_202_ACCEPTED,
+                    tenant_id=str(tenant.id),
+                    source_domain="exams",
+                    source_id=str(exam_id) if exam_id else None,
+                    tier="basic",
                 )
+                if not result or result.get("ok") is False or not result.get("job_id"):
+                    raise _DispatchRejected
 
-            # Generate presigned download URL for worker
-            download_url = generate_presigned_download_url(key=r2_key)
-
-            if exam is not None:
-                exam.segmentation_status = Exam.SegmentationStatus.PROCESSING
-                exam.save(
-                    update_fields=[
-                        "source_filename",
-                        "segmentation_status",
-                        "updated_at",
-                    ]
-                )
-
-            # Submit AI job
-            result = dispatch_ai_job(
-                job_type="question_segmentation",
-                payload={
-                    "download_url": download_url,
-                    "tenant_id": str(tenant.id),
-                    "exam_id": str(exam_id) if exam_id else None,
-                    "filename": source_filename,
-                    "explanation_download_url": explanation_download_url,
-                    "explanation_filename": (
-                        explanation_filename if can_process_explanation else ""
-                    ),
-                    "answer_download_url": answer_download_url,
-                    "answer_filename": answer_filename if can_process_answer else "",
-                    "answer_source_requested": answer_source_requested,
-                    "explanation_source_requested": explanation_source_requested,
-                },
-                tenant_id=str(tenant.id),
-                source_domain="exams",
-                source_id=str(exam_id) if exam_id else None,
-                tier="basic",
-            )
+            # The post-commit publisher may already have failed synchronously.
+            # A surrounding transaction instead completes via the job callback.
+            if get_exam_ai_job_model().objects.filter(
+                job_id=result["job_id"], tenant_id=str(tenant.id), job_type="question_segmentation",
+                status="FAILED",
+            ).exists():
+                return _unavailable()
 
             message = "자료 유형을 확인한 뒤 문항과 원본 해설 분리를 시작합니다."
             if (
@@ -386,13 +407,24 @@ class PdfQuestionExtractView(APIView):
                 status=status.HTTP_202_ACCEPTED,
             )
 
+        except SourceChanged:
+            _delete_unreferenced_source_objects(uploaded_keys)
+            return Response(
+                {"detail": SOURCE_CONFLICT},
+                status=status.HTTP_409_CONFLICT,
+            )
         except Exception as e:
-            logger.exception("Exam source processing failed: %s", e)
+            logger.exception("Exam source processing failed")
             _delete_unreferenced_source_objects(uploaded_keys)
             if exam is not None:
-                Exam.objects.filter(id=exam.id, tenant=tenant).update(
-                    segmentation_status=Exam.SegmentationStatus.FAILED,
-                )
+                # Do not overwrite a concurrent winner or hide an earlier review
+                # if this replacement never made it into the queue.
+                Exam.objects.filter(
+                    id=exam.id, tenant=tenant, updated_at=initial_version,
+                    segmentation_status__in=[Exam.SegmentationStatus.NONE, Exam.SegmentationStatus.FAILED],
+                ).update(segmentation_status=Exam.SegmentationStatus.FAILED)
+            if isinstance(e, _DispatchRejected):
+                return _unavailable()
             detail = f"자료 처리 중 오류: {str(e)}" if settings.DEBUG else "자료 처리 중 오류가 발생했습니다."
             return Response(
                 {"detail": detail},

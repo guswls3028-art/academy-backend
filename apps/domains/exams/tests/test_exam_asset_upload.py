@@ -100,3 +100,37 @@ class ExamAssetUploadTests(TestCase):
         self.assertIn("실행 파일", response.data["detail"])
         upload_fileobj_to_r2.assert_not_called()
         self.assertFalse(ExamAsset.objects.filter(exam=self.exam).exists())
+
+    @patch("apps.domains.exams.views.exam_asset_view.delete_object_r2_ai")
+    @patch("apps.domains.exams.views.exam_asset_view.upload_fileobj_to_r2")
+    def test_source_changed_while_staging_attachment_preserves_winner(self, upload, discard):
+        def submit():
+            paper = SimpleUploadedFile("answers.pdf", b"%PDF-1.4", "application/pdf")
+            return self._post(paper, ExamAsset.AssetType.ANSWER_SOURCE)
+
+        def replacement(**kwargs):
+            ExamAsset.objects.create(
+                exam=self.exam, asset_type=ExamAsset.AssetType.PROBLEM_SOURCE,
+                file_key=f"tenants/{self.tenant.id}/exams/pdf-extract/newer/exam.pdf",
+            )
+
+        upload.side_effect = replacement
+        response = submit()
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.exam.assets.get().asset_type, ExamAsset.AssetType.PROBLEM_SOURCE)
+        discard.assert_called_once_with(key=upload.call_args.kwargs["key"])
+        self.exam.segmentation_status = Exam.SegmentationStatus.PROCESSING
+        self.exam.save(update_fields=["segmentation_status"])
+        self.assertEqual(submit().status_code, 409)
+        upload.assert_called_once()
+
+    @patch("apps.domains.exams.serializers.exam_asset.generate_presigned_get_url", return_value="signed")
+    @patch("apps.domains.exams.views.exam_asset_view.upload_fileobj_to_r2")
+    def test_omr_attachment_is_independent_of_segmentation(self, upload, _sign):
+        self.exam.segmentation_status = Exam.SegmentationStatus.PROCESSING
+        self.exam.save(update_fields=["segmentation_status"])
+        response = self._post(
+            SimpleUploadedFile("omr.pdf", b"%PDF-1.4", "application/pdf"), ExamAsset.AssetType.OMR_SHEET,
+        )
+        self.assertEqual(response.status_code, 201)
+        upload.assert_called_once()

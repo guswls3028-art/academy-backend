@@ -100,15 +100,15 @@ def _cleanup_publish_failure_artifact(job: AIJob) -> None:
 
 
 def _propagate_publish_failure(job_model, error_message: str) -> None:
-    if (
-        getattr(job_model, "source_domain", None) == "tools_problem_studio"
-        and getattr(job_model, "job_type", None) == "problem_studio_transcription"
-    ):
+    if (getattr(job_model, "source_domain", None), getattr(job_model, "job_type", None)) in {
+        ("tools_problem_studio", "problem_studio_transcription"),
+        ("exams", "question_segmentation"),
+    }:
         from apps.domains.ai.callbacks import dispatch_ai_result_to_domain
 
-        # No worker will consume this job. Settle the reservation exactly as for a
-        # terminal worker failure, preserving the source and resumable checkpoint.
-        dispatch_ai_result_to_domain(
+        # No worker will consume this job. Release only the matching request
+        # through its ordinary failure callback, preserving the original files.
+        handled = dispatch_ai_result_to_domain(
             job_id=str(job_model.job_id),
             status="FAILED",
             result_payload={},
@@ -116,6 +116,11 @@ def _propagate_publish_failure(job_model, error_message: str) -> None:
             source_domain=job_model.source_domain,
             source_id=job_model.source_id,
         )
+        if handled is False:
+            logger.error(
+                "AI_PUBLISH_FAILURE_CALLBACK_FAILED | job_id=%s | domain=%s",
+                job_model.job_id, job_model.source_domain,
+            )
         return
     if getattr(job_model, "source_domain", None) != "submissions":
         return

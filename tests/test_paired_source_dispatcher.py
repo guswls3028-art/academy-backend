@@ -371,7 +371,7 @@ def test_legacy_callback_rechecks_printed_numbers_and_replay_preserves_review(mo
 
     exam_model, question_model = Mock(), Mock()
     proposals = Mock(side_effect=SimpleNamespace)
-    exam = Mock(id=31, exam_type=exam_model.ExamType.REGULAR,
+    exam = Mock(id=31, tenant_id=7, exam_type=exam_model.ExamType.REGULAR,
                 segmentation_status=exam_model.SegmentationStatus.PROCESSING)
     exam_model.objects.select_for_update.return_value.get.return_value = exam
     question_model.objects.filter.return_value.exists.return_value = False
@@ -389,9 +389,14 @@ def test_legacy_callback_rechecks_printed_numbers_and_replay_preserves_review(mo
         "explanations": [{"question_number": n, "text": f"풀이 {n}"} for n in (1, 3, 4)],
     }
 
+    scope = Mock()
+    scope.filter.return_value.values_list.return_value.first.return_value = "7"
+    scope.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = "exam-31"
+    monkeypatch.setattr("apps.domains.ai.models.AIJobModel.objects.filter", lambda **_: scope)
+
     def complete():
         callbacks._handle_exam_ai_result(
-            job_id="", source_id="31", status="DONE", result_payload=payload, error=None,
+            job_id="exam-31", source_id="31", status="DONE", result_payload=payload, error=None,
         )
 
     complete()

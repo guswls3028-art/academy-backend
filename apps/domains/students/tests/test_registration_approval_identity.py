@@ -227,6 +227,30 @@ class RegistrationApprovalIdentityTests(TestCase):
             original_counts,
         )
 
+    def test_public_auto_approval_with_signed_in_student_never_shows_staff_candidates(self):
+        from django.core.cache import cache
+        cache.clear()
+        actor = self._student()
+        deleted = self._student(
+            name="가입학생", ps_number="SIGNUP-001", phone="01073334444", parent_phone="01071112222",
+        )
+        soft_delete_student(deleted, tenant=self.tenant)
+        self.tenant.student_registration_auto_approve = True
+        request = self.factory.post(
+            "/api/v1/students/registration_requests/", self._signup_payload(), format="json",
+        )
+        force_authenticate(request, user=actor.user)
+        request.tenant = self.tenant
+        response = RegistrationRequestViewSet.as_view({"post": "create"})(request)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(set(response.data), {"code", "detail"})
+        self.assertEqual(response.data["code"], "registration_pending")
+        self.assertTrue(StudentRegistrationRequest.objects.filter(
+            tenant=self.tenant, status=StudentRegistrationRequest.PENDING,
+        ).exists())
+        deleted.refresh_from_db()
+        self.assertIsNotNone(deleted.deleted_at)
+
     def test_deleted_conflict_exposes_staff_resolution_candidates(self):
         student = self._student()
         soft_delete_student(student, tenant=self.tenant)

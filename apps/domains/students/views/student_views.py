@@ -64,6 +64,8 @@ from ..services import (
     update_student_profile,
 )
 from ..services.account_notifications import send_parent_account_credentials_notice
+from ..services.identity import phone_digits
+from ..services.registration_approval import lock_registration_identity
 from ..services.lifecycle import validate_student_lifecycle_ids
 from ..services.profile import lock_student_profile_for_update
 from ..serializers import (
@@ -256,8 +258,17 @@ class StudentViewSet(ModelViewSet):
         tenant = request.tenant
         raw_data = request.data
         name = str(raw_data.get("name", "")).strip()
-        parent_phone = str(raw_data.get("parent_phone", "")).strip()
-        phone = str(raw_data.get("phone", "")).strip() if raw_data.get("phone") else None
+        parent_phone = phone_digits(raw_data.get("parent_phone"))
+        phone = phone_digits(raw_data.get("phone")) or None
+        if phone == parent_phone:
+            phone = None
+        # Without a student phone the generated login IDs can differ on retries.
+        # Lock the original identity before checking active and deleted records.
+        lock_student_creation_tenant_reference(tenant_id=tenant.pk)
+        lock_registration_identity(
+            tenant=tenant, name=name, parent_phone=parent_phone, phone=phone,
+            username=raw_data.get("ps_number"),
+        )
 
         # 삭제된 학생 체크 (전화번호 또는 이름+학부모전화)
         deleted_student = None

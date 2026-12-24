@@ -378,6 +378,35 @@ per-teacher physical database columns or repurpose core student columns.
 
 ## 3. Signup, ID Recovery, Password Recovery
 
+Public signup and staff single creation share the approval transaction locks
+in PostgreSQL. Only requests for the same academy and overlapping student
+identities wait for one another. The staff path checks active and deleted
+records after locking, including when the server will generate the login ID.
+An existing student or a deleted record keeps its staff-only 409 resolution flow.
+
+Public `POST /students/registration_requests/` rechecks after locking. An active
+match returns 409 `already_registered`. A pending match on login ID, distinct
+student phone, or exact name and parent phone returns 409 `registration_pending`.
+Sharing a parent alone does not identify siblings. Neither response includes
+a record ID, name or phone, and neither sends a message. Only a fresh application
+returns 201 pending or 200 after automatic approval. Rejection permits reapplication.
+Existing pending rows are preserved. A staff-resolvable conflict such as a deleted
+student stays pending. A server failure during automatic approval rolls back
+the new request so the applicant can retry. Public creation always redacts
+staff-only conflicts, even with a signed-in user. Invalid approval input rolls
+back. If a blank login would reuse a number already taken as an ID, the
+applicant can correct the ID without first cancelling a pending request.
+The same student and guardian number is a guardian-only contact. A distinct
+student number cannot claim a guardian number in a pending or active record.
+
+The [signup dialog](../../../frontend/docs/ACCOUNT-CREDENTIAL-FLOWS.md) may
+explicitly request account recovery with the applicant's own name and phone.
+A generic receipt does not confirm delivery. Verify concurrent POSTs in
+`test_registration_submission_concurrency_pg.py`, retries and tenant scope in
+`test_registration_password_safety.py`, and recipients in
+`test_password_reset_safety.py`. Compare public and staff-only conflict
+responses in `test_registration_approval_identity.py`.
+
 Detailed SSOT: `account-recovery.md` and `student-creation.md`.
 
 Current rules:
