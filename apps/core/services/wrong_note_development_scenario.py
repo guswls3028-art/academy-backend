@@ -730,12 +730,22 @@ def verify_jsw_photo_marks(staff, student, homework, target, root, day, first):
         for line, text in enumerate(("1. 1", "2.", "3. 2 3")):
             page.insert_text((12, 22 + line * 25), text)
         image = page.get_pixmap().tobytes("png")
-    media = api(student, "POST", f"submissions/submissions/homework/{homework.pk}/media/", 201,
-                data={**target, "position": 0, "client_file_id": str(uuid.uuid4()), "upload_batch_id": str(uuid.uuid4())},
-                files={"file": ("qa-weekly.png", image, "image/png")})
+    media_url = f"submissions/submissions/homework/{homework.pk}/media/"
+    data = {**target, "position": 0, "client_file_id": str(uuid.uuid4()), "upload_batch_id": str(uuid.uuid4())}
+    files = {"file": ("qa-weekly.png", image, "image/png")}
+    conflict = api(student, "POST", media_url, 409, data={**data, "submission_kind": "ordinary"}, files=files)
+    require(conflict["code"] == "HOMEWORK_MEDIA_KIND_CHANGED", "A stale ordinary submission was accepted")
+    media = api(student, "POST", media_url, 201, data={**data, "submission_kind": "weekly_omr"}, files=files)
+
+    def staff_photos():
+        rows = api(staff, "GET", f"submissions/submissions/homework/{homework.pk}/", params=target)
+        return {str(item["id"]) for row in rows for item in row["files"]}
+
+    require(str(media["id"]) not in staff_photos(), "An unsubmitted photo entered staff review")
     attempt = {**target, "revision": day["revision"], "previous_revision": first["revision"]}
     api(student, "POST", root + "submit/", 400, json={**attempt, "choices": "1-*"})
     photo = api(student, "POST", root + "submit/", 201, json={**attempt, "photo_id": media["id"]})
+    require(str(media["id"]) in staff_photos(), "Submitted photo missing from staff review")
     require(photo["attempt"] == 2 and photo["correct"] is None, "An unreviewed photo was graded")
     marks = {**target, "revision": photo["revision"], "day_revision": day["revision"], "choices": "1-*"}
     api(staff, "PATCH", root, json=marks)

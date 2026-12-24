@@ -26,8 +26,10 @@ from apps.infrastructure.storage.r2 import generate_presigned_get_url
 from apps.support.homework.review_lock import lock_homework_review_target
 from apps.support.submissions.dependencies import (
     enrollment_belongs_to_tenant,
+    homework_media_kind_matches,
     homework_submission_is_teacher_reviewed,
     request_student,
+    reviewable_homework_media,
     student_owns_enrollment,
     target_enrollment_assignment_exists,
     weekly_omr_photo_submitted,
@@ -150,6 +152,13 @@ class HomeworkSubmissionMediaCollectionView(APIView):
             raise ValidationError({"file": "파일을 선택해 주세요."})
         upload_failure = None
         with transaction.atomic():
+            if not homework_media_kind_matches(
+                tenant=tenant, homework_id=int(homework_id), kind=request.data.get("submission_kind"),
+            ):
+                return Response({
+                    "code": "HOMEWORK_MEDIA_KIND_CHANGED",
+                    "detail": "과제 제출 방식이 변경되어 파일을 보내지 않았습니다. 과제를 다시 확인해 주세요.",
+                }, status=status.HTTP_409_CONFLICT)
             assignment = lock_homework_review_target(
                 tenant=tenant,
                 enrollment_id=enrollment_id,
@@ -292,7 +301,7 @@ class HomeworkSubmissionMediaDetailView(APIView):
             return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def _preview_target(*, tenant, homework_id: int, media_id: str):
+def _preview_target(*, tenant, homework_id: int, media_id: str, staff: bool):
     if str(media_id).startswith("legacy-"):
         submission_id = _parse_positive_int(
             str(media_id).removeprefix("legacy-"),
@@ -312,8 +321,9 @@ def _preview_target(*, tenant, homework_id: int, media_id: str):
         return submission, submission.file_key, legacy
 
     parsed_media_id = _parse_positive_int(media_id, field_name="media_id")
+    visible = reviewable_homework_media(tenant=tenant) if staff else SubmissionMedia.objects.filter(tenant=tenant)
     media = (
-        SubmissionMedia.objects.select_related("submission")
+        visible.select_related("submission")
         .filter(
             id=parsed_media_id,
             tenant=tenant,
@@ -335,7 +345,9 @@ class HomeworkSubmissionMediaPreviewView(APIView):
         tenant = getattr(request, "tenant", None)
         if not tenant:
             raise PermissionDenied("학원 정보를 확인할 수 없습니다.")
+        is_staff = is_effective_staff(request.user, tenant)
         target = _preview_target(
+            staff=is_staff,
             tenant=tenant,
             homework_id=int(homework_id),
             media_id=str(media_id),
@@ -343,7 +355,6 @@ class HomeworkSubmissionMediaPreviewView(APIView):
         if not target:
             return Response(status=status.HTTP_404_NOT_FOUND)
         submission, object_key, media_payload = target
-        is_staff = is_effective_staff(request.user, tenant)
         if not is_staff:
             _, student = _require_student_homework_access(
                 request,

@@ -13,9 +13,82 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models.functions import Coalesce
 
 logger = logging.getLogger(__name__)
+
+
+def homework_media_kind_matches(*, tenant, homework_id, kind):
+    """Compare an explicit upload intent with the current assignment type."""
+    if kind is None:  # Older clients use the same media API for both flows.
+        return True
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    if not weekly_omr_enabled(tenant):
+        return kind == "ordinary"
+    from django.db import connection
+
+    from apps.domains.homework_results.models import Homework, WeeklyOmrDay
+
+    # Day setup takes FOR UPDATE on Homework. Use the same lock order before
+    # assignment writes, while allowing students to upload concurrently.
+    if connection.vendor == "postgresql" and kind == "ordinary":
+        table = connection.ops.quote_name(Homework._meta.db_table)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT id FROM {table} WHERE tenant_id = %s AND id = %s FOR KEY SHARE",
+                [tenant.pk, homework_id],
+            )
+            if cursor.fetchone() is None:
+                return False
+    weekly = WeeklyOmrDay.objects.filter(homework__tenant=tenant, homework_id=homework_id).exists()
+    return kind == ("weekly_omr" if weekly else "ordinary")
+
+
+def reviewable_homework_media(*, tenant):
+    """Staff may review ordinary files and photos attached to a saved Day answer."""
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    return _homework_media(tenant, weekly_omr_enabled(tenant))
+
+
+def _homework_media(tenant, weekly):
+    from apps.domains.submissions.models import SubmissionMedia
+
+    media = SubmissionMedia.objects.filter(tenant=tenant)
+    if not weekly:
+        return media
+    from apps.domains.homework_results.models import WeeklyOmrDay, WeeklyOmrResponse
+
+    # A retry can finish after Day setup on a row reserved before it.
+    configured = WeeklyOmrDay.objects.filter(
+        homework__tenant=tenant, homework_id=OuterRef("submission__target_id"),
+        created_at__lte=Coalesce(OuterRef("uploaded_at"), OuterRef("created_at")),
+    )
+    submitted = WeeklyOmrResponse.objects.filter(
+        day__homework__tenant=tenant, day__homework_id=OuterRef("submission__target_id"),
+        enrollment__tenant=tenant, enrollment_id=OuterRef("submission__enrollment_id"),
+        photo_id=OuterRef("pk"), via_photo=True,
+    )
+    return media.filter(~Exists(configured) | Exists(submitted))
+
+
+def staff_homework_submission_rows(*, tenant, rows):
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    weekly = weekly_omr_enabled(tenant)
+    media = _homework_media(tenant, weekly)
+    if weekly:
+        # Exclude draft-only parents before pagination, retaining legacy files.
+        from apps.domains.submissions.models import SubmissionMedia
+
+        rows = rows.filter(
+            ~Exists(SubmissionMedia.objects.filter(tenant=tenant, submission_id=OuterRef("pk")))
+            | Exists(media.filter(submission_id=OuterRef("pk")))
+            | (Q(file_key__isnull=False) & ~Q(file_key__in=["", "pending"]))
+        )
+    return rows.prefetch_related(Prefetch("media_files", queryset=media))
 
 
 @dataclass(frozen=True)
@@ -60,22 +133,19 @@ def homework_submission_snapshot(
     ).values("id")
 
     evidence = {}
-    weekly_since = {}
-    confirmed_photos = set()
+    weekly_ids = None
     weekly = weekly_omr_enabled(tenant)
     if weekly:
         from apps.domains.homework_results.models import WeeklyOmrDay, WeeklyOmrResponse
 
-        weekly_since = dict(WeeklyOmrDay.objects.filter(
+        weekly_ids = frozenset(WeeklyOmrDay.objects.filter(
             homework_id__in=tenant_homework_ids,
-        ).values_list("homework_id", "created_at"))
+        ).values_list("homework_id", flat=True))
         responses = WeeklyOmrResponse.objects.filter(
-            day__homework_id__in=weekly_since, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
-        ).values_list("enrollment_id", "day__homework_id", "pk", "photo_id")
-        for enrollment_id, homework_id, response_id, photo_id in responses:
+            day__homework_id__in=weekly_ids, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
+        ).values_list("enrollment_id", "day__homework_id", "pk")
+        for enrollment_id, homework_id, response_id in responses:
             evidence.setdefault((enrollment_id, homework_id), []).append(("weekly_omr", response_id))
-            if photo_id is not None:
-                confirmed_photos.add((enrollment_id, homework_id, photo_id))
 
     parents = (
         Submission.objects.filter(
@@ -89,11 +159,10 @@ def homework_submission_snapshot(
         .only("id", "enrollment_id", "target_id", "source", "meta", "file_key")
         .prefetch_related(Prefetch(
             "media_files",
-            queryset=SubmissionMedia.objects.filter(
-                tenant=tenant,
+            queryset=_homework_media(tenant, weekly).filter(
                 status=SubmissionMedia.Status.UPLOADED,
                 removed_at__isnull=True,
-            ).exclude(object_key__in=["", "pending"]).only("id", "submission_id", "created_at"),
+            ).exclude(object_key__in=["", "pending"]).only("id", "submission_id"),
             to_attr="uploaded_media_files",
         ))
     )
@@ -108,14 +177,9 @@ def homework_submission_snapshot(
         meta = parent.meta if isinstance(parent.meta, dict) else {}
         if parent.file_key not in (None, "", "pending") and not meta.get("homework_media_legacy_removed_at"):
             parts.append(("legacy", int(parent.id)))
-        # Weekly uploads are drafts until the Day response references the photo.
-        # Retain earlier ordinary files and the identity of previously submitted photos.
-        configured_at = weekly_since.get(key[1])
         parts.extend(
             ("media", int(media.id))
             for media in parent.uploaded_media_files
-            if configured_at is None or media.created_at < configured_at
-            or (*key, media.id) in confirmed_photos
         )
 
     revisions = {
@@ -125,7 +189,7 @@ def homework_submission_snapshot(
         for key, parts in evidence.items()
         if parts
     }
-    return HomeworkSubmissionSnapshot(revisions, frozenset(weekly_since) if weekly else None)
+    return HomeworkSubmissionSnapshot(revisions, weekly_ids)
 
 
 @dataclass(frozen=True)
