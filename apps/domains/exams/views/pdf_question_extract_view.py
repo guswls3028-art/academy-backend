@@ -15,6 +15,9 @@ from rest_framework.parsers import MultiPartParser
 
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.exams.models import Exam, ExamAsset
+from apps.domains.exams.services.segmentation_sources import (
+    SOURCE_CONFLICT, SourceChanged, lock_unchanged_sources, source_keys,
+)
 from apps.domains.exams.services.source_upload_policy import (
     AUTO_PAIR_PRIMARY_SUFFIXES,
     AUTO_PAIR_SUPPORT_SUFFIXES,
@@ -29,6 +32,7 @@ from apps.support.exams.view_dependencies import (
 )
 from apps.infrastructure.storage.r2 import (
     delete_object_r2_storage,
+    generate_presigned_get_url as sign_ai_asset,
     upload_fileobj_to_r2_storage,
     generate_presigned_get_url_storage as generate_presigned_download_url,
 )
@@ -55,8 +59,14 @@ class _DispatchRejected(Exception):
     pass
 
 
-class _SourceChanged(Exception):
-    pass
+def _support_url(key, tenant_id):
+    # Direct attachments live in the AI bucket. PDF extraction stores its
+    # originals in the storage bucket. Never sign a different tenant's key.
+    if key.startswith(f"tenants/{tenant_id}/ai/exams/"):
+        return sign_ai_asset(key=key)
+    if key.startswith(f"tenants/{tenant_id}/exams/pdf-extract/"):
+        return generate_presigned_download_url(key=key)
+    raise SourceChanged
 
 
 def _unavailable():
@@ -146,6 +156,11 @@ class PdfQuestionExtractView(APIView):
                     {"detail": "이 시험지는 이미 문항을 분리하고 있습니다."},
                     status=status.HTTP_409_CONFLICT,
                 )
+            if validation_error == "template_edited":
+                return Response(
+                    {"detail": "등록한 해설이 있는 템플릿입니다. 문항을 직접 수정하거나 새 템플릿을 만들어 주세요."},
+                    status=status.HTTP_409_CONFLICT,
+                )
             if validation_error == "regular_locked":
                 return Response(
                     {
@@ -166,29 +181,14 @@ class PdfQuestionExtractView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        existing_support_assets = {}
-        if exam is not None:
-            existing_support_assets = {
-                asset.asset_type: asset
-                for asset in ExamAsset.objects.filter(
-                    exam=exam,
-                    asset_type__in=[
-                        ExamAsset.AssetType.ANSWER_SOURCE,
-                        ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE,
-                    ],
-                )
-            }
-        existing_explanation = existing_support_assets.get(
-            ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE
-        )
-        existing_answer = existing_support_assets.get(
-            ExamAsset.AssetType.ANSWER_SOURCE
-        )
+        original = source_keys(exam) if exam else {}
+        existing_explanation = original.get(ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE)
+        existing_answer = original.get(ExamAsset.AssetType.ANSWER_SOURCE)
         if explanation_file is None and existing_explanation is not None:
-            explanation_filename = PurePosixPath(existing_explanation.file_key).name
+            explanation_filename = PurePosixPath(existing_explanation).name
             explanation_suffix = PurePosixPath(explanation_filename).suffix.lower()
         if answer_file is None and existing_answer is not None:
-            answer_filename = PurePosixPath(existing_answer.file_key).name
+            answer_filename = PurePosixPath(existing_answer).name
             answer_suffix = PurePosixPath(answer_filename).suffix.lower()
         explanation_source_requested = bool(
             explanation_file is not None or existing_explanation is not None
@@ -209,7 +209,7 @@ class PdfQuestionExtractView(APIView):
 
         initial_version = exam.updated_at if exam else None
         uploaded_keys: set[str] = set()
-        replaced_keys: set[str] = set()
+        replaced_keys = {key for key in original.values() if key.startswith(f"tenants/{tenant.id}/exams/pdf-extract/")}
         try:
             # Upload to R2
             name_hash = hashlib.md5(source_filename.encode()).hexdigest()[:8]
@@ -243,9 +243,7 @@ class PdfQuestionExtractView(APIView):
                         key=explanation_key
                     )
             elif existing_explanation is not None and can_process_explanation:
-                explanation_download_url = generate_presigned_download_url(
-                    key=existing_explanation.file_key
-                )
+                explanation_download_url = _support_url(existing_explanation, tenant.id)
 
             answer_key = ""
             answer_download_url = ""
@@ -264,9 +262,7 @@ class PdfQuestionExtractView(APIView):
                 if can_process_answer:
                     answer_download_url = generate_presigned_download_url(key=answer_key)
             elif existing_answer is not None and can_process_answer:
-                answer_download_url = generate_presigned_download_url(
-                    key=existing_answer.file_key
-                )
+                answer_download_url = _support_url(existing_answer, tenant.id)
 
             download_url = generate_presigned_download_url(key=r2_key) if can_auto_segment else None
 
@@ -274,23 +270,9 @@ class PdfQuestionExtractView(APIView):
             # state and AI job commit together. Losing requests keep no assets.
             with transaction.atomic():
                 if exam is not None:
-                    exam = Exam.objects.select_for_update().get(pk=exam.id, tenant=tenant)
-                    if exam.updated_at != initial_version or pdf_extract_exam_validation_error(
-                        tenant=tenant, exam_id=exam.id,
-                    ):
-                        raise _SourceChanged
-                    replacing_types = [
-                        ExamAsset.AssetType.PROBLEM_SOURCE,
-                        ExamAsset.AssetType.PROBLEM_PDF,
-                        ExamAsset.AssetType.ANSWER_SOURCE,
-                        ExamAsset.AssetType.TEACHER_EXPLANATION_SOURCE,
-                    ]
-                    replaced_keys.update(
-                        ExamAsset.objects.filter(
-                            exam=exam,
-                            asset_type__in=replacing_types,
-                        ).values_list("file_key", flat=True)
-                    )
+                    exam = lock_unchanged_sources(exam, original)
+                    if pdf_extract_exam_validation_error(tenant=tenant, exam_id=exam.id):
+                        raise SourceChanged
                     source_defaults = {
                         "file_key": r2_key,
                         "file_type": source_file.content_type or "",
@@ -425,10 +407,10 @@ class PdfQuestionExtractView(APIView):
                 status=status.HTTP_202_ACCEPTED,
             )
 
-        except _SourceChanged:
+        except SourceChanged:
             _delete_unreferenced_source_objects(uploaded_keys)
             return Response(
-                {"detail": "자료를 올리는 동안 시험이 변경됐습니다. 새로고침 후 다시 확인해 주세요."},
+                {"detail": SOURCE_CONFLICT},
                 status=status.HTTP_409_CONFLICT,
             )
         except Exception as e:

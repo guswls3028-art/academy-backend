@@ -496,6 +496,20 @@ def _handle_exam_ai_result(
                 logger.info("AI_CALLBACK_EXAM_SUPERSEDED | job_id=%s | exam_id=%s", job_id, exam_id)
                 return
 
+            is_guided_regular = exam.exam_type == Exam.ExamType.REGULAR
+            if not is_guided_regular and exam.segmentation_status == Exam.SegmentationStatus.PROCESSING:
+                # Old template workers persisted the sheet but left PROCESSING.
+                # Never replay over their output or a teacher's later edits.
+                registered_at = scope.values_list("created_at", flat=True).get(job_id=job_id)
+                saved = ExamQuestion.objects.filter(sheet__exam=exam)
+                if saved.filter(updated_at__gte=registered_at).exists() or saved.filter(
+                    explanation__source__in=(QuestionExplanation.Source.MANUAL, QuestionExplanation.Source.SOURCE_FILE),
+                ).exists():
+                    exam.segmentation_status = Exam.SegmentationStatus.READY
+                    exam.save(update_fields=["segmentation_status", "updated_at"])
+                    logger.info("AI_CALLBACK_TEMPLATE_PRESERVED | job_id=%s", job_id)
+                    return
+
             failed = _is_failed_terminal(status, error)
             conversion = result_payload.get("conversion_required")
             if failed or conversion or not (boxes or questions_data):
@@ -508,7 +522,6 @@ def _handle_exam_ai_result(
                 logger.info("AI_CALLBACK_EXAM_NO_RESULT | job_id=%s | status=%s", job_id, exam.segmentation_status)
                 return
 
-            is_guided_regular = exam.exam_type == Exam.ExamType.REGULAR
             if exam.segmentation_status != Exam.SegmentationStatus.PROCESSING:
                 logger.info(
                     "AI_CALLBACK_EXAM_NOT_PROCESSING | "

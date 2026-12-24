@@ -168,6 +168,8 @@ def verify_segmentation_retry(exam, seal):
 
     from apps.domains.ai import gateway
     from apps.domains.ai.callbacks import dispatch_ai_result_to_domain
+    from apps.domains.exams.serializers import exam_asset as asset_serializer
+    from apps.domains.exams.views import exam_asset_view as assets
     from apps.domains.exams.views import pdf_question_extract_view as extract
 
     require_learning_scenario(exam.tenant, seal)
@@ -193,14 +195,45 @@ def verify_segmentation_retry(exam, seal):
         exam.refresh_from_db()
         return response
 
+    def attach(asset_type):
+        request = APIRequestFactory().post(f"/api/v1/exams/{exam.pk}/assets/", {
+            "asset_type": asset_type, "file": SimpleUploadedFile("attachment.pdf", paper, "application/pdf"),
+        }, format="multipart")
+        request.tenant = exam.tenant
+        view = assets.ExamAssetView()
+        response = view.post(view.initialize_request(request), exam_id=exam.pk)
+        require(response.status_code == 201 and response.data.get("file_key")
+                and exam.assets.filter(asset_type=asset_type, file_key=response.data["file_key"]).exists(),
+                f"Separate {asset_type} upload did not persist")
+        return response.data["file_key"]
+
     check_empty()
     with (
         transaction.atomic(),
-        patch.object(extract, "upload_fileobj_to_r2_storage"),
-        patch.object(extract, "delete_object_r2_storage"),
+        patch.object(extract, "upload_fileobj_to_r2_storage") as upload,
+        patch.object(extract, "delete_object_r2_storage") as discard,
         patch.object(extract, "generate_presigned_download_url", side_effect=lambda *, key: f"https://qa.invalid/{key}"),
+        patch.object(extract, "sign_ai_asset", return_value="https://qa.invalid/asset"),
+        patch.object(assets, "upload_fileobj_to_r2"),
+        patch.object(assets, "delete_object_r2_ai") as discard_asset,
+        patch.object(asset_serializer, "generate_presigned_get_url", return_value="https://qa.invalid/asset"),
+        patch.object(asset_serializer, "generate_presigned_get_url_storage", return_value="https://qa.invalid/source"),
         patch.object(gateway, "publish_job", side_effect=[False, False, True]) as publish,
     ):
+        # Interleave a teacher's independent save between the source snapshot and its locked recheck.
+        with transaction.atomic():
+            answers = []
+            upload.side_effect = lambda **_: answers.append(attach("answer_source"))
+            conflict = submit()
+            upload.side_effect = None
+            require(conflict.status_code == 409 and len(answers) == 1 and exam.segmentation_status == "none"
+                    and dict(exam.assets.values_list("asset_type", "file_key")) == {"answer_source": answers[0]}
+                    and not discard_asset.called and not jobs.exists() and not publish.called,
+                    "Segmentation did not preserve a concurrently attached answer key")
+            discard.assert_called_once_with(key=upload.call_args.kwargs["key"])
+            transaction.set_rollback(True)
+        check_empty()
+
         for result in ({"ok": False, "job_id": str(uuid.uuid4())}, {"ok": True, "job_id": None}):
             with patch.object(extract, "dispatch_ai_job", return_value=result), patch.object(extract.logger, "exception"):
                 rejected = submit()
@@ -221,6 +254,7 @@ def verify_segmentation_retry(exam, seal):
         require(retry.status_code == 202 and retry.data.get("processing_started") and publish.call_count == 3
                 and jobs.filter(job_id=retry.data["job_id"], status="PENDING").exists()
                 and exam.segmentation_status == "processing", "Failed segmentation could not be retried")
+        attach("omr_sheet")
         handled = dispatch_ai_result_to_domain(
             job_id=failed.data["job_id"], status="FAILED", result_payload={}, error="queue_publish_failed",
             source_domain="exams", source_id=str(exam.pk),

@@ -108,7 +108,7 @@ def _propagate_publish_failure(job_model, error_message: str) -> None:
 
         # No worker will consume this job. Release only the matching request
         # through its ordinary failure callback, preserving the original files.
-        dispatch_ai_result_to_domain(
+        handled = dispatch_ai_result_to_domain(
             job_id=str(job_model.job_id),
             status="FAILED",
             result_payload={},
@@ -116,6 +116,11 @@ def _propagate_publish_failure(job_model, error_message: str) -> None:
             source_domain=job_model.source_domain,
             source_id=job_model.source_id,
         )
+        if handled is False:
+            logger.error(
+                "AI_PUBLISH_FAILURE_CALLBACK_FAILED | job_id=%s | domain=%s",
+                job_model.job_id, job_model.source_domain,
+            )
         return
     if getattr(job_model, "source_domain", None) != "submissions":
         return
