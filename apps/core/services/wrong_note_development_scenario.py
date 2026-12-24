@@ -157,6 +157,82 @@ def verify_pdf(data, name, expected_numbers, *, shared_reference=None):
             "PDF answer key differs")
 
 
+def verify_segmentation_retry(exam, seal):
+    """Exercise deferred dispatch in the QA command only. No synthetic job may reach a worker."""
+    from unittest.mock import patch
+
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from django.db import transaction
+    from django.test import TestCase
+    from rest_framework.test import APIRequestFactory
+
+    from apps.domains.ai import gateway
+    from apps.domains.ai.callbacks import dispatch_ai_result_to_domain
+    from apps.domains.exams.views import pdf_question_extract_view as extract
+
+    require_learning_scenario(exam.tenant, seal)
+    jobs = AIJobModel.objects.filter(tenant_id=str(exam.tenant_id), source_domain="exams",
+                                     source_id=str(exam.pk), job_type="question_segmentation")
+    paper = synthetic_paper(1)
+
+    def check_empty():
+        exam.refresh_from_db()
+        require(exam.segmentation_status == "none" and not exam.source_filename
+                and not exam.assets.exists() and not jobs.exists(),
+                "Segmentation retry requires an empty QA exam before and after rollback")
+
+    def submit():
+        request = APIRequestFactory().post("/api/v1/exams/pdf-extract/", {
+            "exam_id": exam.pk, "file": SimpleUploadedFile("retry.pdf", paper, "application/pdf"),
+        }, format="multipart")
+        request.tenant = exam.tenant
+        view = extract.PdfQuestionExtractView()
+        # The ordinary authenticated HTTP upload follows after rollback.
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = view.post(view.initialize_request(request))
+        exam.refresh_from_db()
+        return response
+
+    check_empty()
+    with (
+        transaction.atomic(),
+        patch.object(extract, "upload_fileobj_to_r2_storage"),
+        patch.object(extract, "delete_object_r2_storage"),
+        patch.object(extract, "generate_presigned_download_url", side_effect=lambda *, key: f"https://qa.invalid/{key}"),
+        patch.object(gateway, "publish_job", side_effect=[False, False, True]) as publish,
+    ):
+        for result in ({"ok": False, "job_id": str(uuid.uuid4())}, {"ok": True, "job_id": None}):
+            with patch.object(extract, "dispatch_ai_job", return_value=result), patch.object(extract.logger, "exception"):
+                rejected = submit()
+            require(rejected.status_code == 503 and rejected.data.get("detail")
+                    and not rejected.data.get("processing_started") and exam.segmentation_status == "failed"
+                    and not exam.assets.exists() and not jobs.exists() and not publish.called,
+                    "Rejected segmentation left a running request or replaced the source")
+
+        # Capture repeated operator signals locally, without reporting a synthetic incident.
+        for attempt in (1, 2):
+            with patch.object(gateway.logger, "exception") as signal:
+                failed = submit()
+            require(failed.status_code == 202 and signal.called and publish.call_count == attempt
+                    and jobs.filter(job_id=failed.data["job_id"], status="FAILED").exists()
+                    and jobs.count() == attempt and exam.segmentation_status == "failed",
+                    "Failed publication was not signalled or left segmentation processing")
+        retry = submit()
+        require(retry.status_code == 202 and retry.data.get("processing_started") and publish.call_count == 3
+                and jobs.filter(job_id=retry.data["job_id"], status="PENDING").exists()
+                and exam.segmentation_status == "processing", "Failed segmentation could not be retried")
+        handled = dispatch_ai_result_to_domain(
+            job_id=failed.data["job_id"], status="FAILED", result_payload={}, error="queue_publish_failed",
+            source_domain="exams", source_id=str(exam.pk),
+        )
+        exam.refresh_from_db()
+        require(handled and exam.segmentation_status == "processing" and not exam.question_proposals.exists(),
+                "A repeated terminal callback overwrote the new segmentation")
+        # Cleanup requires real queue acknowledgements for every committed job.
+        transaction.set_rollback(True)
+    check_empty()
+
+
 def segment_and_approve(http, exam, count, *, attach_answers=False):
     files = {"file": ("synthetic-science.pdf", synthetic_paper(count), "application/pdf")}
     if attach_answers:
@@ -166,11 +242,13 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
             for number in range(1, count + 2):
                 page.insert_text((60, 50 + number * 30), f"{number}. {expected_answer(number)}")
             files["answer_file"] = ("answers.pdf", answers.tobytes(), "application/pdf")
+    submitted_at = time.monotonic()
     uploaded = api(http, "POST", "exams/pdf-extract/", 202, data={"exam_id": exam.pk}, files=files)
     require(uploaded.get("processing_started") and uploaded.get("job_id"), "Segmentation was not queued")
     review_path = f"exams/{exam.pk}/segmentation-review/"
     review = poll(lambda: api(http, "GET", review_path), lambda r: r["status"] == "review_required",
                   lambda r: r["status"] == "failed", "Question segmentation", 420)
+    review_ms = round((time.monotonic() - submitted_at) * 1000)
     items = review["items"]
     require(len(items) == count and {row["number"] for row in items} == set(range(1, count + 1))
             and review["paired_source_status"] == ("partial" if attach_answers else "complete")
@@ -218,7 +296,7 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
             "Approved canonical answers differ")
     keys = api(http, "GET", "exams/answer-keys/", params={"exam": exam.pk})
     require([row["answers"] for row in keys["results"]] == [answers], "Staff answer key readback differs")
-    return uploaded["job_id"]
+    return uploaded["job_id"], review_ms
 
 
 def verify_mixed_review(http, source_exam):
@@ -895,13 +973,15 @@ def run(tenant, password):
                                choice_question_count=25, max_score=99.99, pass_score=50.5)
     exam.sessions.add(lessons[0])
     ExamEnrollment.objects.bulk_create([ExamEnrollment(exam=exam, enrollment=e) for e in enrollments])
+    seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant, result="success")
+    verify_segmentation_retry(exam, seal)
     with requests.Session() as http:
         login(http, tenant, "ymath-qa-teacher", password)
-        exam_job = segment_and_approve(http, exam, 25)
+        exam_job, exam_review_ms = segment_and_approve(http, exam, 25)
         homework = Homework.objects.create(tenant=tenant, session=lessons[1], title="합성 실험 과제")
         api(http, "POST", f"homeworks/{homework.pk}/source-exam/")
         homework.refresh_from_db()
-        hw_job = segment_and_approve(http, homework.source_exam, 5, attach_answers=True)
+        hw_job, hw_review_ms = segment_and_approve(http, homework.source_exam, 5, attach_answers=True)
         for enrollment in enrollments:
             HomeworkAssignment.objects.create(tenant=tenant, session=lessons[1], homework=homework, enrollment=enrollment)
         scope = {"lecture_id": lecture.pk, "from_session_order": 1, "to_session_order": 2}
@@ -960,8 +1040,17 @@ def run(tenant, password):
         tools_ids = sorted(j.job_id for j in completed_jobs if j.job_type == "wrong_note_pdf_generation")
         require(set(ai_ids) == {exam_job, hw_job} and set(tools_ids) == expected_jobs - set(ai_ids),
                 "Completed jobs have unexpected worker types")
-        seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant, result="success")
         require_acks(seal, completed_jobs)
+        # One observation per fixture, without extra uploads or performance gates.
+        timings = {}
+        for job in completed_jobs:
+            if job.job_id not in ai_ids:
+                continue
+            is_exam = job.job_id == exam_job
+            sample = {"upload_to_review": exam_review_ms if is_exam else hw_review_ms}
+            if job.started_at and job.completed_at:
+                sample["worker"] = round((job.completed_at - job.started_at).total_seconds() * 1000)
+            timings["exam" if is_exam else "homework"] = sample
         require(grading_state() == before, "Printing changed the approved keys or student grades")
         checks = verify_domain_lists(http, tenant, enrollments[0])
         verify_roster_and_homework(http, tenant, lessons[0], enrollments[0])
@@ -986,5 +1075,6 @@ def run(tenant, password):
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)
     return {"exam_questions": 25, "homework_questions": 5, "approved_answers": 30, "students": 2, "pdf_members": 2,
-            "student_exam": student_exam, "domain_lists_verified": True, "jsw": custom,
+            "student_exam": student_exam, "domain_lists_verified": True, "segmentation_retry_verified": True, "jsw": custom,
+            "segmentation_ms": timings,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}
