@@ -392,14 +392,20 @@ a record ID, name or phone, and neither sends a message. Only a fresh applicatio
 returns 201 pending or 200 after automatic approval. Rejection permits reapplication.
 Existing pending rows are preserved. A staff-resolvable conflict such as a deleted
 student stays pending. A server failure during automatic approval rolls back
-the new request so the applicant can retry.
+the new request so the applicant can retry. Public creation always redacts
+staff-only conflicts, even with a signed-in user. Invalid approval input rolls
+back. If a blank login would reuse a number already taken as an ID, the
+applicant can correct the ID without first cancelling a pending request.
+The same student and guardian number is a guardian-only contact. A distinct
+student number cannot claim a guardian number in a pending or active record.
 
 The [signup dialog](../../../frontend/docs/ACCOUNT-CREDENTIAL-FLOWS.md) may
 explicitly request account recovery with the applicant's own name and phone.
 A generic receipt does not confirm delivery. Verify concurrent POSTs in
 `test_registration_submission_concurrency_pg.py`, retries and tenant scope in
 `test_registration_password_safety.py`, and recipients in
-`test_password_reset_safety.py`.
+`test_password_reset_safety.py`. Compare public and staff-only conflict
+responses in `test_registration_approval_identity.py`.
 
 Detailed SSOT: `account-recovery.md` and `student-creation.md`.
 

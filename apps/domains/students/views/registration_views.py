@@ -3,7 +3,7 @@
 import logging
 
 from django.db import transaction, IntegrityError
-from django.db.models import Q
+from django.db.models import F, Q
 from django.conf import settings
 
 from rest_framework.viewsets import ModelViewSet
@@ -43,6 +43,7 @@ from ..services import (
     resolve_deleted_registration_request,
 )
 from ..services.registration_policy import is_student_self_registration_enabled
+from ..services.identity import canonical_student_phone, student_login_id_taken
 from ..services.registration_approval import lock_registration_request, registration_identity_query
 from .student_views import StudentListPagination
 
@@ -77,7 +78,7 @@ def _copy_approval_result_to_instance(reg, result: RegistrationApprovalResult) -
     reg._approval_result = result
 
 
-def _approve_registration_request_with_result(request, reg):
+def _approve_registration_request_with_result(request, reg, *, public_submission=False):
     choice = ParentInitialPasswordChoiceSerializer(data=getattr(request, "data", {}))
     if not choice.is_valid():
         return Response(choice.errors, status=400), None
@@ -91,6 +92,8 @@ def _approve_registration_request_with_result(request, reg):
         _copy_approval_result_to_instance(reg, result)
         return None, result
     except RegistrationApprovalError as e:
+        if public_submission:
+            return _public_approval_error(e.status_code), None
         payload = {"detail": e.detail}
         if getattr(getattr(request, "user", None), "is_authenticated", False):
             if e.code:
@@ -98,13 +101,31 @@ def _approve_registration_request_with_result(request, reg):
             payload.update(e.context)
         return Response(payload, status=e.status_code), None
     except ValueError as e:
+        if public_submission:
+            return _public_approval_error(400), None
         return Response({"detail": str(e)}, status=400), None
     except Exception as e:
+        if public_submission:
+            logger.error("Public signup approval failed tenant_id=%s", request.tenant.pk)
+            return _public_approval_error(500), None
         logger.exception("_approve_registration_request error: %s", e)
         return Response(
             {"detail": str(e) if settings.DEBUG else "승인 처리 중 오류가 발생했습니다."},
             status=500,
         ), None
+
+
+def _public_approval_error(status):
+    # A logged-in caller can also reach public create. Never expose the
+    # staff resolution candidates, account graph or internal exception.
+    if status == 409:
+        return Response({
+            "code": "registration_pending",
+            "detail": "선생님의 확인이 필요한 신청입니다. 승인을 기다려 주세요.",
+        }, status=409)
+    message = ("신청을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."
+               if status >= 500 else "신청을 저장하지 못했습니다. 아이디와 연락처를 확인해 주세요.")
+    return Response({"detail": message}, status=status)
 
 
 def _approve_registration_request(request, reg):
@@ -328,18 +349,28 @@ class RegistrationRequestViewSet(ModelViewSet):
         # for any matching create/approval, before hashing or inserting a row.
         lock_student_creation_tenant_reference(tenant_id=tenant.pk)
         lock_registration_request(tenant, identity)
-        active = registration_identity_query(tenant, identity) | Q(parent_phone=identity.phone)
+        student_phone = canonical_student_phone(phone=identity.phone, parent_phone=identity.parent_phone)
+        active = registration_identity_query(tenant, identity)
+        if student_phone:
+            active |= Q(parent_phone=student_phone)
         if Student.objects.filter(active, tenant=tenant, deleted_at__isnull=True).exists():
             return Response(
-                {"code": "already_registered", "detail": "이미 가입된 아이디입니다."},
+                {"code": "already_registered", "detail": "이미 등록된 정보가 있습니다."},
                 status=409,
             )
 
+        if not identity.username and student_phone and student_login_id_taken(
+            tenant=tenant, display_username=student_phone,
+        ):
+            return Response({"username": ["학생 전화번호 대신 다른 로그인 아이디를 입력해 주세요."]}, status=400)
         pending = Q(name=identity.name, parent_phone=identity.parent_phone)
-        if identity.username:
-            pending |= Q(username=identity.username)
-        if identity.phone and identity.phone != identity.parent_phone:
-            pending |= Q(phone=identity.phone)
+        login_id = identity.username or student_phone
+        if login_id:
+            pending |= Q(username=login_id)
+            # Blank IDs on older submissions use the student's own number.
+            pending |= Q(username="", phone=login_id) & ~Q(phone=F("parent_phone"))
+        if student_phone:
+            pending |= Q(phone=student_phone) | Q(parent_phone=student_phone)
         if StudentRegistrationRequest.objects.filter(
             pending, tenant=tenant, status=StudentRegistrationRequest.PENDING,
         ).exists():
@@ -399,11 +430,11 @@ class RegistrationRequestViewSet(ModelViewSet):
 
         # 자동 승인 설정 시 즉시 승인 처리
         if getattr(request.tenant, "student_registration_auto_approve", False):
-            err, result = _approve_registration_request_with_result(request, req)
+            err, result = _approve_registration_request_with_result(request, req, public_submission=True)
             if err is not None:
                 # Preserve conflicts that need a staff decision (e.g. deleted
                 # students), but do not strand a failed server-side attempt.
-                if err.status_code >= 500:
+                if err.status_code != 409:
                     transaction.set_rollback(True)
                 return err
             return Response(

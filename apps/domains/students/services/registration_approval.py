@@ -105,7 +105,7 @@ def registration_identity_query(tenant, reg: StudentRegistrationRequest) -> Q:
         parent_phone=phone_digits(reg.parent_phone),
     )
     student_phone = phone_digits(reg.phone)
-    if student_phone:
+    if student_phone and student_phone != phone_digits(reg.parent_phone):
         query |= Q(phone=student_phone) | Q(user__phone=student_phone)
     requested_id = normalize_login_identifier(reg.username)
     if requested_id:
@@ -271,6 +271,10 @@ def lock_registration_identity(*, tenant, name, parent_phone, phone, username) -
     student_phone = phone_digits(phone)
     requested_id = normalize_login_identifier(username)
     keys = {f"{prefix}name-parent:{name}:{parent_phone}"}
+    if parent_phone:
+        # A different submission can supply this guardian contact as its
+        # student's own phone. Recheck both roles after the first commit.
+        keys.add(f"{prefix}identity-value:{parent_phone}")
     if student_phone:
         keys.add(f"{prefix}identity-value:{student_phone}")
     if requested_id:

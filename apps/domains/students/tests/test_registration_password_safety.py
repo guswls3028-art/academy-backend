@@ -129,7 +129,7 @@ class RegistrationPasswordSafetyTests(TestCase):
         ):
             duplicate = self._public_submit(**change)
             self.assertEqual(duplicate.status_code, 409)
-            self.assertEqual(duplicate.data, {"code": "already_registered", "detail": "이미 가입된 아이디입니다."})
+            self.assertEqual(duplicate.data, {"code": "already_registered", "detail": "이미 등록된 정보가 있습니다."})
         self.assertEqual(StudentRegistrationRequest.objects.count(), 1)
         self.assertEqual(Student.objects.count(), 1)
         send.assert_not_called()
@@ -142,6 +142,49 @@ class RegistrationPasswordSafetyTests(TestCase):
         self.assertFalse(StudentRegistrationRequest.objects.exists())
         self.assertEqual(self._public_submit().status_code, 200)
         self.assertEqual(StudentRegistrationRequest.objects.count(), 1)
+
+    def test_phone_as_default_login_collision_does_not_block_corrected_signup(self):
+        self.tenant.student_registration_auto_approve = True
+        old_number = self._registration_payload()["phone"]
+        self.assertEqual(self._public_submit(
+            name="다른학생", username=old_number, phone="01077778880", parent_phone="01055556665",
+        ).status_code, 200)
+        conflict = self._public_submit(username="")
+        self.assertEqual(conflict.status_code, 400)
+        self.assertEqual(set(conflict.data), {"username"})
+        self.assertFalse(StudentRegistrationRequest.objects.filter(status="pending").exists())
+        self.assertEqual(self._public_submit(username="corrected-id").status_code, 200)
+
+    def test_siblings_share_guardian_but_cannot_claim_another_guardians_phone(self):
+        guardian = self._registration_payload()["parent_phone"]
+        first = self._public_submit(phone=guardian)
+        self.assertEqual(first.status_code, 201)
+        for active in (False, True):
+            if active:
+                reg = StudentRegistrationRequest.objects.get(pk=first.data["id"])
+                self.assertEqual(self._parent_choice_action(reg, "approve").status_code, 200)
+                self.tenant.student_registration_auto_approve = True
+            other = self._public_submit(
+                name="다른가족", username="another-family", phone=guardian, parent_phone="01055556660",
+            )
+            self.assertEqual(other.status_code, 409)
+            self.assertEqual(other.data["code"], "already_registered" if active else "registration_pending")
+            sibling = self._public_submit(
+                name=f"다른자녀{int(active)}", phone=guardian, username=f"sibling-{int(active)}",
+            )
+            self.assertEqual(sibling.status_code, 200 if active else 201)
+        self.assertEqual(Student.objects.filter(parent_phone=guardian, phone__isnull=True).count(), 2)
+        self.assertEqual(Student.objects.values("parent_id").distinct().count(), 1)
+
+    def test_public_auto_approval_validation_error_rolls_back_and_redacts(self):
+        self.tenant.student_registration_auto_approve = True
+        with patch("apps.domains.students.views.registration_views.approve_registration_request",
+                   side_effect=ValueError("internal-account-reference")):
+            error = self._public_submit()
+        self.assertEqual(error.status_code, 400)
+        self.assertNotIn("internal-account-reference", str(error.data))
+        self.assertFalse(StudentRegistrationRequest.objects.exists())
+        self.assertEqual(self._public_submit(username="corrected-id").status_code, 200)
 
     def test_registration_create_does_not_persist_plain_password(self):
         request = self.factory.post(
