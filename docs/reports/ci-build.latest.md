@@ -1,18 +1,18 @@
 ## V1.1.0 CI Build — immutable release candidate (OIDC)
 
-**Generated:** 2026-12-24T12:03:38+00:00
+**Generated:** 2026-12-24T22:40:08+00:00
 **SSOT:** docs/infrastructure/deployment-architecture.md
 **Region:** ap-northeast-2
-**gitSha:** 51ec118d5dd90db02da6d995f35aa78f9d760e3d
-**shortSha:** 51ec118d
-**releaseImageTag:** sha-51ec118d5dd90db02da6d995f35aa78f9d760e3d-run-51579564697-1
+**gitSha:** fd933e82eb7e931b80cf1eddf5a6d681823b6d06
+**shortSha:** fd933e82
+**releaseImageTag:** sha-fd933e82eb7e931b80cf1eddf5a6d681823b6d06-run-51679045011-1
 **Changes:** api=true video=true messaging=true ai=true tools=true force_full=false
 
 | repo | tags | imageDigest |
 |------|------|-------------|
 | academy-base | sha-87c2e079f7daaf2b9feab3fc6d7c251db6030d1c-run-49676859965-1 (prior-success) | sha256:c7d99933c845da1f6577b3785c5c2120399a6b2ebf9ab767315dcd239a74806b |
-| academy-api | sha-51ec118d5dd90db02da6d995f35aa78f9d760e3d-run-51579564697-1 (built) | sha256:385269cbf52af9c943abfc83962a9a116b15d96e9c7aeb17b4ab863c159a52e8 |
-| academy-video-worker | sha-51ec118d5dd90db02da6d995f35aa78f9d760e3d-run-51579564697-1 (built) | sha256:08b6e66aeb755d378c1f69b2a11bfd6af3b8e341c5bf5248cf9c72144089a9c0 |
-| academy-messaging-worker | sha-51ec118d5dd90db02da6d995f35aa78f9d760e3d-run-51579564697-1 (built) | sha256:70e83173a523e36a5720ac329a07375c1a68492b4720bf6ab8649ed8f3bc9450 |
-| academy-ai-worker-cpu | sha-51ec118d5dd90db02da6d995f35aa78f9d760e3d-run-51579564697-1 (built) | sha256:4cc7b718532733bf688bb0f8d4827cb928c18e31dcdb8e51d875983cca0353db |
-| academy-tools-worker | sha-51ec118d5dd90db02da6d995f35aa78f9d760e3d-run-51579564697-1 (built) | sha256:21dadec0d4ecde0fbcc1bdb50a9adb7e581b5cd613a6185f327a313adca5aca6 |
+| academy-api | sha-fd933e82eb7e931b80cf1eddf5a6d681823b6d06-run-51679045011-1 (built) | sha256:cf3b7e40de1d17e7f46ce74ba11502fb96d1796725a94f68d185bb81ec88711f |
+| academy-video-worker | sha-fd933e82eb7e931b80cf1eddf5a6d681823b6d06-run-51679045011-1 (built) | sha256:8e778c1b6aea0e20f74e9c6bcdd44d5ac4e319e7854f305954a4cb7f17678ebd |
+| academy-messaging-worker | sha-fd933e82eb7e931b80cf1eddf5a6d681823b6d06-run-51679045011-1 (built) | sha256:1492d8434215760893dadffdd6ac853dce45ce4f85519c107b4eda17bb538949 |
+| academy-ai-worker-cpu | sha-fd933e82eb7e931b80cf1eddf5a6d681823b6d06-run-51679045011-1 (built) | sha256:cacf565f4a439f569d5c75ec53a0e5b4a7d94c4e154d6be562f1108fb93ce471 |
+| academy-tools-worker | sha-fd933e82eb7e931b80cf1eddf5a6d681823b6d06-run-51679045011-1 (built) | sha256:70d72f75f945aced3b865a7818ac02100564bb8c2641801bc58a16035cd2e82f |
