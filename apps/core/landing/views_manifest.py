@@ -3,6 +3,7 @@
 분리 출처: apps/core/views_landing.py:1037-1081 (2026-05-14 P1 audit 패키지 분리).
 """
 from django.http import JsonResponse
+from django.utils.cache import patch_vary_headers
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
@@ -25,26 +26,20 @@ class LandingManifestView(View):
     """
 
     def get(self, request):
-        brand = "학원플러스"
+        tenant = request.tenant
+        is_hakwonplus = tenant.code == "hakwonplus"
+        brand = "학원플러스" if is_hakwonplus else (tenant.name.strip() or "우리 학원")[:40]
         theme_color = "#D4A04C"
         icon_192 = "/teacher-icons/icon-192.png"
         icon_512 = "/teacher-icons/icon-512.png"
-        tenant = getattr(request, "tenant", None)
-        is_hakwonplus = bool(
-            tenant
-            and (
-                getattr(tenant, "id", None) == 1
-                or getattr(tenant, "code", "") == "hakwonplus"
-            )
-        )
         if is_hakwonplus:
             theme_color = "#293ab0"
             icon_192 = HAKWONPLUS_FRONTEND_ORIGIN + PWA_ICON_192
             icon_512 = HAKWONPLUS_FRONTEND_ORIGIN + PWA_ICON_512
         try:
-            lp = LandingPage.objects.get(tenant=request.tenant, is_published=True)
+            lp = LandingPage.objects.get(tenant=tenant, is_published=True)
             cfg = lp.published_config or {}
-            brand = (cfg.get("brand_name") or brand).strip()[:40]
+            brand = (cfg.get("brand_name") or "").strip()[:40] or brand
             tc = (cfg.get("primary_color") or "").strip()
             if tc.startswith("#") and len(tc) in (4, 7):
                 theme_color = tc
@@ -72,5 +67,6 @@ class LandingManifestView(View):
             ],
         }
         resp = JsonResponse(manifest)
-        resp["Cache-Control"] = "public, max-age=300"
+        resp["Cache-Control"] = "private, max-age=300"
+        patch_vary_headers(resp, ["X-Tenant-Code"])
         return resp

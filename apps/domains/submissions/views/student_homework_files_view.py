@@ -18,6 +18,7 @@ from apps.domains.submissions.services.homework_media import (
     serialize_legacy_homework_media,
 )
 from apps.support.submissions.dependencies import (
+    reviewable_homework_media,
     staff_homework_file_targets,
     staff_submission_student_exists,
 )
@@ -92,8 +93,9 @@ class StudentHomeworkFilesView(APIView):
         )
 
         targets = staff_homework_file_targets(tenant=tenant)
-        visible_media = SubmissionMedia.objects.filter(
-            tenant=tenant, status=SubmissionMedia.Status.UPLOADED, removed_at__isnull=True,
+        review_media = reviewable_homework_media(tenant=tenant)
+        visible_media = review_media.filter(
+            status=SubmissionMedia.Status.UPLOADED, removed_at__isnull=True,
         ).exclude(object_key__in=["", "pending"])
         legacy_file = (
             Q(file_key__isnull=False, meta__homework_media_legacy_removed_at__isnull=True)
@@ -129,7 +131,7 @@ class StudentHomeworkFilesView(APIView):
             target_type=Submission.TargetType.HOMEWORK,
             source__in=[Submission.Source.HOMEWORK_IMAGE, Submission.Source.HOMEWORK_VIDEO],
         ).exclude(status=Submission.Status.SUPERSEDED).prefetch_related(
-            Prefetch("media_files", queryset=SubmissionMedia.objects.filter(tenant=tenant))
+            Prefetch("media_files", queryset=review_media)
         ):
             evidence[row.enrollment_id, row.target_id].append(row)
         fingerprints = {key: homework_media_set_fingerprint_for_submissions(rows) for key, rows in evidence.items()}

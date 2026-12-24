@@ -13,9 +13,88 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models.functions import Coalesce
 
 logger = logging.getLogger(__name__)
+
+
+def homework_media_kind_matches(*, tenant, homework_id, kind):
+    """Compare a known upload intent with the current assignment type."""
+    if kind is None:  # Ambiguous legacy IDs retain the ordinary media API.
+        return True
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    if not weekly_omr_enabled(tenant):
+        return kind == "ordinary"
+    from django.db import connection
+
+    from apps.domains.homework_results.models import Homework, WeeklyOmrDay
+
+    # Day setup takes FOR UPDATE on Homework. Use the same lock order before
+    # assignment writes, while allowing students to upload concurrently.
+    if connection.vendor == "postgresql" and kind == "ordinary":
+        table = connection.ops.quote_name(Homework._meta.db_table)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT id FROM {table} WHERE tenant_id = %s AND id = %s FOR KEY SHARE",
+                [tenant.pk, homework_id],
+            )
+            if cursor.fetchone() is None:
+                return False
+    weekly = WeeklyOmrDay.objects.filter(homework__tenant=tenant, homework_id=homework_id).exists()
+    return kind == ("weekly_omr" if weekly else "ordinary")
+
+
+def reviewable_homework_media(*, tenant):
+    """Staff may review ordinary files and photos attached to a saved Day answer."""
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    return _homework_media(tenant, weekly_omr_enabled(tenant))
+
+
+def _homework_media(tenant, weekly):
+    from apps.domains.submissions.models import SubmissionMedia
+
+    media = SubmissionMedia.objects.filter(tenant=tenant)
+    if not weekly:
+        return media
+    from apps.domains.homework_results.models import WeeklyOmrDay, WeeklyOmrResponse
+
+    # A retry can finish after Day setup on a row reserved before it.
+    configured = WeeklyOmrDay.objects.filter(
+        homework__tenant=tenant, homework_id=OuterRef("submission__target_id"),
+        created_at__lte=Coalesce(OuterRef("uploaded_at"), OuterRef("created_at")),
+    )
+    submitted = WeeklyOmrResponse.objects.filter(
+        day__homework__tenant=tenant, day__homework_id=OuterRef("submission__target_id"),
+        enrollment__tenant=tenant, enrollment_id=OuterRef("submission__enrollment_id"),
+        photo_id=OuterRef("pk"), via_photo=True,
+    )
+    return media.filter(~Exists(configured) | Exists(submitted))
+
+
+def staff_homework_submission_rows(*, tenant, rows):
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
+
+    weekly = weekly_omr_enabled(tenant)
+    media = _homework_media(tenant, weekly)
+    if weekly:
+        # Exclude draft-only parents before pagination, retaining legacy files.
+        from apps.domains.submissions.models import SubmissionMedia
+
+        rows = rows.filter(
+            ~Exists(SubmissionMedia.objects.filter(tenant=tenant, submission_id=OuterRef("pk")))
+            | Exists(media.filter(submission_id=OuterRef("pk")))
+            | (Q(file_key__isnull=False) & ~Q(file_key__in=["", "pending"]))
+        )
+    return rows.prefetch_related(Prefetch("media_files", queryset=media))
+
+
+@dataclass(frozen=True)
+class HomeworkSubmissionSnapshot:
+    revisions: dict[tuple[int, int], str]
+    weekly_ids: frozenset[int] | None
 
 
 def homework_submission_revisions(
@@ -30,10 +109,22 @@ def homework_submission_revisions(
     and avoids treating failed/in-progress uploads as a completed submission.
     Missing keys have no submitted evidence.
     """
+    return homework_submission_snapshot(
+        tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
+    ).revisions
+
+
+def homework_submission_snapshot(
+    *,
+    tenant: Any,
+    enrollment_ids: list[int] | set[int],
+    homework_ids: list[int] | set[int],
+) -> HomeworkSubmissionSnapshot:
     if not enrollment_ids or not homework_ids:
-        return {}
+        return HomeworkSubmissionSnapshot({}, None)
 
     from apps.domains.homework_results.models import Homework
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
     from apps.domains.submissions.models import Submission, SubmissionMedia
 
     tenant_homework_ids = Homework.objects.filter(
@@ -42,6 +133,20 @@ def homework_submission_revisions(
     ).values("id")
 
     evidence = {}
+    weekly_ids = None
+    weekly = weekly_omr_enabled(tenant)
+    if weekly:
+        from apps.domains.homework_results.models import WeeklyOmrDay, WeeklyOmrResponse
+
+        weekly_ids = frozenset(WeeklyOmrDay.objects.filter(
+            homework_id__in=tenant_homework_ids,
+        ).values_list("homework_id", flat=True))
+        responses = WeeklyOmrResponse.objects.filter(
+            day__homework_id__in=weekly_ids, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
+        ).values_list("enrollment_id", "day__homework_id", "pk")
+        for enrollment_id, homework_id, response_id in responses:
+            evidence.setdefault((enrollment_id, homework_id), []).append(("weekly_omr", response_id))
+
     parents = (
         Submission.objects.filter(
             tenant=tenant,
@@ -54,8 +159,7 @@ def homework_submission_revisions(
         .only("id", "enrollment_id", "target_id", "source", "meta", "file_key")
         .prefetch_related(Prefetch(
             "media_files",
-            queryset=SubmissionMedia.objects.filter(
-                tenant=tenant,
+            queryset=_homework_media(tenant, weekly).filter(
                 status=SubmissionMedia.Status.UPLOADED,
                 removed_at__isnull=True,
             ).exclude(object_key__in=["", "pending"]).only("id", "submission_id"),
@@ -78,24 +182,14 @@ def homework_submission_revisions(
             for media in parent.uploaded_media_files
         )
 
-    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
-
-    if weekly_omr_enabled(tenant):
-        from apps.domains.homework_results.models import WeeklyOmrResponse
-
-        responses = WeeklyOmrResponse.objects.filter(
-            day__homework_id__in=tenant_homework_ids, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
-        ).values_list("enrollment_id", "day__homework_id", "pk")
-        for enrollment_id, homework_id, response_id in responses:
-            evidence.setdefault((enrollment_id, homework_id), []).append(("weekly_omr", response_id))
-
-    return {
+    revisions = {
         key: hashlib.sha256(
             json.dumps(sorted(parts), separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         for key, parts in evidence.items()
         if parts
     }
+    return HomeworkSubmissionSnapshot(revisions, weekly_ids)
 
 
 @dataclass(frozen=True)

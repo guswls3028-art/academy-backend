@@ -11,7 +11,7 @@ import unicodedata
 import uuid
 
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db.models import Prefetch, Sum
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -671,6 +671,8 @@ def homework_media_set_fingerprint(
     enrollment_id: int,
     homework_id: int,
 ) -> str:
+    from apps.support.submissions.dependencies import reviewable_homework_media
+
     submissions = list(
         Submission.objects.filter(
             tenant=tenant,
@@ -680,7 +682,7 @@ def homework_media_set_fingerprint(
             source__in=_HOMEWORK_MEDIA_SOURCES,
         )
         .exclude(status=Submission.Status.SUPERSEDED)
-        .prefetch_related("media_files")
+        .prefetch_related(Prefetch("media_files", queryset=reviewable_homework_media(tenant=tenant)))
         .order_by("id")
     )
     return homework_media_set_fingerprint_for_submissions(submissions)

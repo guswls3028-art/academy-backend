@@ -11,7 +11,7 @@ from apps.domains.submissions.services.homework_media import (
     serialize_legacy_homework_media,
 )
 from apps.support.homework.review_lock import lock_homework_review_target
-from apps.support.submissions.dependencies import staff_homework_file_targets
+from apps.support.submissions.dependencies import reviewable_homework_media, staff_homework_file_targets
 from apps.support.submissions.homework_acceptance_queries import (
     homework_acceptance_rows as homework_acceptance_rows,
     homework_accepted_keys as homework_accepted_keys,
@@ -52,7 +52,7 @@ def set_homework_file_acceptance(
         tenant=tenant, enrollment_id=enrollment_id, target_type=Submission.TargetType.HOMEWORK,
         target_id=homework_id, source__in=[Submission.Source.HOMEWORK_IMAGE, Submission.Source.HOMEWORK_VIDEO],
     ).exclude(status=Submission.Status.SUPERSEDED).prefetch_related(Prefetch(
-        "media_files", queryset=SubmissionMedia.objects.filter(tenant=tenant).select_for_update().order_by("id"),
+        "media_files", queryset=reviewable_homework_media(tenant=tenant).select_for_update(of=("self",)).order_by("id"),
     )).order_by("id"))
     fingerprint = homework_media_set_fingerprint_for_submissions(submissions)
     if expected_media_set_fingerprint != fingerprint:

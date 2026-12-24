@@ -99,22 +99,158 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(stats["distribution"], [[1,0,0,0,0]] * 3)
         self.assertEqual(len(stats["rows"]), 1)
 
-    def test_photo_review_ownership_and_regrade(self):
-        rev = self.config().data["day"]["revision"]
-        self.assertEqual(self.submit(rev, photo_id=999).status_code, 400)
+    def grade_row(self):
+        response = self.client_for(self.user).get("/api/v1/student/grades/", {"scope": "rows"})
+        self.assertEqual(response.status_code, 200, response.data)
+        return next(row for row in response.data["homeworks"] if row["homework_id"] == self.homework.pk)
+
+    def upload_photo(self, position=0, *, client_file_id=None, fail=False, kind=None, conflict=False, legacy_day=True):
+        client_file_id = client_file_id or uuid.uuid4()
         media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
         upload = APIRequestFactory().post(media_url, {
-            "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + b"QA", content_type="image/jpeg"),
-            "enrollment_id": self.enrollment.pk, "position": 0, "client_file_id": uuid.uuid4(), "upload_batch_id": uuid.uuid4(),
+            "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + bytes([position]), content_type="image/jpeg"),
+            "enrollment_id": self.enrollment.pk, "position": position,
+            "client_file_id": client_file_id,
+            "upload_batch_id": client_file_id if kind is None and legacy_day else uuid.uuid4(),
+            **({"submission_kind": kind} if kind is not None else {}),
         }, format="multipart")
         upload.tenant = self.tenant
         force_authenticate(upload, user=self.user)
         with patch("apps.domains.submissions.services.homework_media.upload_fileobj_to_r2") as storage:
+            if fail:
+                storage.side_effect = RuntimeError("Storage unavailable")
             route = resolve(media_url)
             saved = route.func(upload, **route.kwargs)
-            self.assertEqual(saved.status_code, 201, saved.data)
+            if conflict:
+                storage.assert_not_called()
+                self.assertEqual(saved.status_code, 409, saved.data)
+                self.assertEqual(saved.data["code"], "HOMEWORK_MEDIA_KIND_CHANGED")
+                return
             storage.assert_called_once()
-        photo_id = int(saved.data["id"])
+            if fail:
+                self.assertEqual(saved.status_code, 503, saved.data)
+                return
+            self.assertEqual(saved.status_code, 201, saved.data)
+        return int(saved.data["id"])
+
+    @patch("apps.domains.submissions.views.homework_submission_media_view.generate_presigned_get_url",
+           return_value="https://preview.invalid/weekly")
+    def test_weekly_photo_staff_visibility_and_acceptance(self, presign):
+        from apps.support.results.assessment_correction_dependencies import homework_media_set_fingerprint
+
+        staff, student = self.client_for(self.staff), self.client_for(self.user)
+        base = "/api/v1/submissions/submissions/"
+        root = f"{base}homework/{self.homework.pk}/"
+        target = {"enrollment_id": self.enrollment.pk}
+
+        def staff_files(expected):
+            pages = (
+                staff.get(f"{base}students/{self.student.pk}/homework/"),
+                staff.get(root, {**target, "page": 1}),
+            )
+            fingerprints = []
+            for page in pages:
+                self.assertEqual(page.status_code, 200, page.data)
+                self.assertEqual(page.data["count"], int(bool(expected)))
+                rows = page.data["results"]
+                self.assertEqual([int(item["id"]) for row in rows for item in row["files"]], expected)
+                if rows:
+                    fingerprints.append(rows[0]["media_set_fingerprint"])
+            if expected:
+                self.assertEqual(fingerprints[0], fingerprints[1])
+                return fingerprints[0]
+
+        def accept(fingerprint):
+            return staff.patch(root + "acceptance/", {
+                **target, "accepted": True, "expected_updated_at": None,
+                "expected_media_set_fingerprint": fingerprint,
+            }, format="json")
+
+        rev = self.config().data["day"]["revision"]
+        empty = homework_media_set_fingerprint(tenant=self.tenant, homework_id=self.homework.pk, **target)
+        photo_id = self.upload_photo()
+        preview = f"{root}media/{photo_id}/preview/"
+        self.assertEqual(self.submit("stale", photo_id=photo_id).status_code, 409)
+        staff_files([])
+        self.assertEqual(staff.get(preview).status_code, 404)
+        self.assertEqual(staff.get(preview + "compatible/").status_code, 404)
+        presign.assert_not_called()
+        self.assertIn(accept(empty).status_code, (400, 409))
+        self.assertFalse(self.grade_row()["submission_media_locked"])
+        files = student.get(root + "media/", target).data["files"]
+        self.assertEqual([int(item["id"]) for item in files], [photo_id])
+        self.assertEqual(student.get(preview).status_code, 200)
+        self.assertEqual(self.submit(rev, photo_id=int(files[0]["id"])).status_code, 201)
+        self.assertEqual(staff.get(preview).data["url"], presign.return_value)
+        fingerprint = staff_files([photo_id])
+        self.assertNotEqual(fingerprint, empty)
+        self.assertEqual(accept(empty).status_code, 409)
+        draft = self.upload_photo(position=1)
+        self.assertEqual(staff_files([photo_id]), fingerprint)
+        self.assertEqual(staff.get(f"{root}media/{draft}/preview/").status_code, 404)
+        accepted = accept(fingerprint)
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertTrue(accepted.data["teacher_accepted"])
+        self.assertTrue(self.grade_row()["submission_media_locked"])
+
+    def test_changed_day_rejects_stale_upload_before_storage(self):
+        self.upload_photo(kind="weekly_omr", conflict=True)
+        self.config()
+        self.upload_photo(kind="ordinary", conflict=True)
+        self.assertFalse(apps.get_model("submissions", "SubmissionMedia").objects.exists())
+        self.upload_photo(kind="weekly_omr")
+        self.assertEqual(self.grade_row()["submission_state"], "needs_submission")
+
+    def test_previous_client_ordinary_picker_cannot_submit_to_new_day(self):
+        ordinary = self.upload_photo(legacy_day=False)
+        self.config()
+        self.upload_photo(position=1, legacy_day=False, conflict=True)
+        media = apps.get_model("submissions", "SubmissionMedia")
+        self.assertEqual(list(media.objects.values_list("pk", flat=True)), [ordinary])
+        self.upload_photo(position=1, legacy_day=True)
+        self.assertEqual(media.objects.count(), 2)
+
+    def test_weekly_upload_retry_uses_completion_time(self):
+        client_file_id = uuid.uuid4()
+        self.upload_photo(client_file_id=client_file_id, fail=True, legacy_day=False)
+        media = apps.get_model("submissions", "SubmissionMedia").objects.get(client_upload_id=client_file_id)
+        self.assertEqual(media.status, "failed")
+        rev = self.config().data["day"]["revision"]
+        self.assertEqual(self.upload_photo(client_file_id=uuid.uuid4(), kind="weekly_omr"), media.pk)
+        self.assertEqual(self.grade_row()["submission_state"], "needs_submission")
+        self.assertEqual(self.submit(rev, photo_id=media.pk).status_code, 201)
+        self.assertEqual(self.grade_row()["submission_state"], "awaiting_review")
+
+    def test_weekly_photo_is_not_submitted_until_the_answer_is_saved(self):
+        self.assertFalse(self.grade_row()["is_weekly_omr"])
+        rev = self.config().data["day"]["revision"]
+        photo_id = self.upload_photo()
+        self.assertEqual(self.submit("stale", photo_id=photo_id).status_code, 409)
+        row = self.grade_row()
+        self.assertTrue(row["is_weekly_omr"])
+        self.assertEqual(row["submission_state"], "needs_submission")
+        self.assertEqual(self.submit(rev, photo_id=photo_id).status_code, 201)
+        self.assertEqual(self.grade_row()["submission_state"], "awaiting_review")
+        scope = dict(tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk])
+        prior = homework_submission_revisions(**scope)
+        self.assertTrue(prior)
+        self.upload_photo(position=1)
+        self.assertEqual(homework_submission_revisions(**scope), prior)
+        self.assertEqual(self.submit(rev, photo_id=photo_id).status_code, 200)
+
+    def test_ordinary_files_saved_before_day_setup_remain_submitted(self):
+        self.upload_photo(kind="ordinary")
+        scope = dict(tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk])
+        prior = homework_submission_revisions(**scope)
+        self.assertTrue(prior)
+        self.config()
+        self.assertEqual(homework_submission_revisions(**scope), prior)
+
+    def test_photo_review_ownership_and_regrade(self):
+        rev = self.config().data["day"]["revision"]
+        self.assertEqual(self.submit(rev, photo_id=999).status_code, 400)
+        media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
+        photo_id = self.upload_photo()
         response = self.submit(rev, photo_id=photo_id)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIsNone(response.data["correct"])
@@ -304,6 +440,8 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(client.get(url, target).status_code, 403)
         self.assertEqual(client.get(url, target, HTTP_X_STUDENT_ID="9999").status_code, 403)
         self.assertEqual(client.get(url, target, HTTP_X_STUDENT_ID=str(self.student.id)).status_code, 200)
+        grades = client.get("/api/v1/student/grades/", HTTP_X_STUDENT_ID=str(self.student.id))
+        self.assertTrue(grades.data["homeworks"][0]["is_weekly_omr"])
 
     def test_same_week_and_student_in_another_lecture_stay_separate(self):
         self.config()
@@ -348,6 +486,7 @@ class WeeklyOmrTests(TestCase):
             tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk],
         ))
         self.assertEqual(WeeklyOmrResponse.objects.count(), 1)
+        self.assertNotIn("is_weekly_omr", self.grade_row())
         same_code = Tenant.objects.create(code=TENANT_CODE, name="Wrong ID")
         self.assertFalse(jsw_enabled(same_code))
 
