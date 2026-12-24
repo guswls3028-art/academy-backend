@@ -785,6 +785,10 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
         answer = {**target, "revision": day["revision"], "choices": "121"}
         first = api(student, "POST", root + "submit/", 201, json=answer)
         require(api(student, "POST", root + "submit/", json=answer)["attempt"] == 1, "Duplicate booklet attempt")
+        grades = api(student, "GET", "student/grades/", params={"scope": "rows"})
+        require(any(row["homework_id"] == homework.pk and row["enrollment_id"] == enrollment.pk
+                    and row.get("is_weekly_omr") is True and row["submission_state"] == "awaiting_review"
+                    for row in grades["homeworks"]), "Weekly submission missing from student grades")
         own = api(student, "GET", report, params=target)
         require(own["comment"] == comment["comment"] and own["days"][0]["correct"] == 2
                 and own["rounds"] == [{"number": 1, "complete": True}]

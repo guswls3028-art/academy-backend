@@ -38,7 +38,7 @@ from apps.support.results.student_grade_history import (
 from apps.support.results.score_total_dependencies import student_exam_session_pairs, student_session_totals
 from apps.support.submissions.dependencies import (
     homework_submission_media_lock_keys,
-    homework_submission_revisions,
+    homework_submission_snapshot,
 )
 from apps.support.attendance.learning_todo_eligibility import ineligible_learning_todo_pairs
 from apps.support.homework.submission_state import homework_submission_state
@@ -443,11 +443,12 @@ def build_student_grades_summary(
     accepted_homework_keys = homework_accepted_keys(
         tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
     )
-    submitted_revisions = homework_submission_revisions(
+    submissions = homework_submission_snapshot(
         tenant=tenant,
         enrollment_ids=enrollment_ids,
         homework_ids=homework_ids,
     )
+    submitted_revisions = submissions.revisions
     submission_media_lock_keys = homework_submission_media_lock_keys(
         tenant=tenant,
         enrollment_ids=enrollment_ids,
@@ -619,6 +620,9 @@ def build_student_grades_summary(
             **session_metadata,
         })
 
+    if submissions.weekly_ids is not None:
+        for row in homework_list:
+            row["is_weekly_omr"] = row["homework_id"] in submissions.weekly_ids
     homework_list.sort(key=_homework_history_sort_key)
 
     if not include_grade_board_details and not include_learning_todo_eligibility:

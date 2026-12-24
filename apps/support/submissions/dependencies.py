@@ -18,6 +18,12 @@ from django.db.models import Prefetch, Q
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class HomeworkSubmissionSnapshot:
+    revisions: dict[tuple[int, int], str]
+    weekly_ids: frozenset[int] | None
+
+
 def homework_submission_revisions(
     *,
     tenant: Any,
@@ -30,10 +36,22 @@ def homework_submission_revisions(
     and avoids treating failed/in-progress uploads as a completed submission.
     Missing keys have no submitted evidence.
     """
+    return homework_submission_snapshot(
+        tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
+    ).revisions
+
+
+def homework_submission_snapshot(
+    *,
+    tenant: Any,
+    enrollment_ids: list[int] | set[int],
+    homework_ids: list[int] | set[int],
+) -> HomeworkSubmissionSnapshot:
     if not enrollment_ids or not homework_ids:
-        return {}
+        return HomeworkSubmissionSnapshot({}, None)
 
     from apps.domains.homework_results.models import Homework
+    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
     from apps.domains.submissions.models import Submission, SubmissionMedia
 
     tenant_homework_ids = Homework.objects.filter(
@@ -42,6 +60,23 @@ def homework_submission_revisions(
     ).values("id")
 
     evidence = {}
+    weekly_since = {}
+    confirmed_photos = set()
+    weekly = weekly_omr_enabled(tenant)
+    if weekly:
+        from apps.domains.homework_results.models import WeeklyOmrDay, WeeklyOmrResponse
+
+        weekly_since = dict(WeeklyOmrDay.objects.filter(
+            homework_id__in=tenant_homework_ids,
+        ).values_list("homework_id", "created_at"))
+        responses = WeeklyOmrResponse.objects.filter(
+            day__homework_id__in=weekly_since, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
+        ).values_list("enrollment_id", "day__homework_id", "pk", "photo_id")
+        for enrollment_id, homework_id, response_id, photo_id in responses:
+            evidence.setdefault((enrollment_id, homework_id), []).append(("weekly_omr", response_id))
+            if photo_id is not None:
+                confirmed_photos.add((enrollment_id, homework_id, photo_id))
+
     parents = (
         Submission.objects.filter(
             tenant=tenant,
@@ -58,7 +93,7 @@ def homework_submission_revisions(
                 tenant=tenant,
                 status=SubmissionMedia.Status.UPLOADED,
                 removed_at__isnull=True,
-            ).exclude(object_key__in=["", "pending"]).only("id", "submission_id"),
+            ).exclude(object_key__in=["", "pending"]).only("id", "submission_id", "created_at"),
             to_attr="uploaded_media_files",
         ))
     )
@@ -73,29 +108,24 @@ def homework_submission_revisions(
         meta = parent.meta if isinstance(parent.meta, dict) else {}
         if parent.file_key not in (None, "", "pending") and not meta.get("homework_media_legacy_removed_at"):
             parts.append(("legacy", int(parent.id)))
+        # Weekly uploads are drafts until the Day response references the photo.
+        # Retain earlier ordinary files and the identity of previously submitted photos.
+        configured_at = weekly_since.get(key[1])
         parts.extend(
             ("media", int(media.id))
             for media in parent.uploaded_media_files
+            if configured_at is None or media.created_at < configured_at
+            or (*key, media.id) in confirmed_photos
         )
 
-    from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
-
-    if weekly_omr_enabled(tenant):
-        from apps.domains.homework_results.models import WeeklyOmrResponse
-
-        responses = WeeklyOmrResponse.objects.filter(
-            day__homework_id__in=tenant_homework_ids, enrollment__tenant=tenant, enrollment_id__in=enrollment_ids,
-        ).values_list("enrollment_id", "day__homework_id", "pk")
-        for enrollment_id, homework_id, response_id in responses:
-            evidence.setdefault((enrollment_id, homework_id), []).append(("weekly_omr", response_id))
-
-    return {
+    revisions = {
         key: hashlib.sha256(
             json.dumps(sorted(parts), separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         for key, parts in evidence.items()
         if parts
     }
+    return HomeworkSubmissionSnapshot(revisions, frozenset(weekly_since) if weekly else None)
 
 
 @dataclass(frozen=True)

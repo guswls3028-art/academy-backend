@@ -99,13 +99,16 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(stats["distribution"], [[1,0,0,0,0]] * 3)
         self.assertEqual(len(stats["rows"]), 1)
 
-    def test_photo_review_ownership_and_regrade(self):
-        rev = self.config().data["day"]["revision"]
-        self.assertEqual(self.submit(rev, photo_id=999).status_code, 400)
+    def grade_row(self):
+        response = self.client_for(self.user).get("/api/v1/student/grades/", {"scope": "rows"})
+        self.assertEqual(response.status_code, 200, response.data)
+        return next(row for row in response.data["homeworks"] if row["homework_id"] == self.homework.pk)
+
+    def upload_photo(self, position=0):
         media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
         upload = APIRequestFactory().post(media_url, {
-            "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + b"QA", content_type="image/jpeg"),
-            "enrollment_id": self.enrollment.pk, "position": 0, "client_file_id": uuid.uuid4(), "upload_batch_id": uuid.uuid4(),
+            "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + bytes([position]), content_type="image/jpeg"),
+            "enrollment_id": self.enrollment.pk, "position": position, "client_file_id": uuid.uuid4(), "upload_batch_id": uuid.uuid4(),
         }, format="multipart")
         upload.tenant = self.tenant
         force_authenticate(upload, user=self.user)
@@ -114,7 +117,38 @@ class WeeklyOmrTests(TestCase):
             saved = route.func(upload, **route.kwargs)
             self.assertEqual(saved.status_code, 201, saved.data)
             storage.assert_called_once()
-        photo_id = int(saved.data["id"])
+        return int(saved.data["id"])
+
+    def test_weekly_photo_is_not_submitted_until_the_answer_is_saved(self):
+        self.assertFalse(self.grade_row()["is_weekly_omr"])
+        rev = self.config().data["day"]["revision"]
+        photo_id = self.upload_photo()
+        self.assertEqual(self.submit("stale", photo_id=photo_id).status_code, 409)
+        row = self.grade_row()
+        self.assertTrue(row["is_weekly_omr"])
+        self.assertEqual(row["submission_state"], "needs_submission")
+        self.assertEqual(self.submit(rev, photo_id=photo_id).status_code, 201)
+        self.assertEqual(self.grade_row()["submission_state"], "awaiting_review")
+        scope = dict(tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk])
+        prior = homework_submission_revisions(**scope)
+        self.assertTrue(prior)
+        self.upload_photo(position=1)
+        self.assertEqual(homework_submission_revisions(**scope), prior)
+        self.assertEqual(self.submit(rev, photo_id=photo_id).status_code, 200)
+
+    def test_ordinary_files_saved_before_day_setup_remain_submitted(self):
+        self.upload_photo()
+        scope = dict(tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk])
+        prior = homework_submission_revisions(**scope)
+        self.assertTrue(prior)
+        self.config()
+        self.assertEqual(homework_submission_revisions(**scope), prior)
+
+    def test_photo_review_ownership_and_regrade(self):
+        rev = self.config().data["day"]["revision"]
+        self.assertEqual(self.submit(rev, photo_id=999).status_code, 400)
+        media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
+        photo_id = self.upload_photo()
         response = self.submit(rev, photo_id=photo_id)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertIsNone(response.data["correct"])
@@ -304,6 +338,8 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(client.get(url, target).status_code, 403)
         self.assertEqual(client.get(url, target, HTTP_X_STUDENT_ID="9999").status_code, 403)
         self.assertEqual(client.get(url, target, HTTP_X_STUDENT_ID=str(self.student.id)).status_code, 200)
+        grades = client.get("/api/v1/student/grades/", HTTP_X_STUDENT_ID=str(self.student.id))
+        self.assertTrue(grades.data["homeworks"][0]["is_weekly_omr"])
 
     def test_same_week_and_student_in_another_lecture_stay_separate(self):
         self.config()
@@ -348,6 +384,7 @@ class WeeklyOmrTests(TestCase):
             tenant=self.tenant, homework_ids=[self.homework.pk], enrollment_ids=[self.enrollment.pk],
         ))
         self.assertEqual(WeeklyOmrResponse.objects.count(), 1)
+        self.assertNotIn("is_weekly_omr", self.grade_row())
         same_code = Tenant.objects.create(code=TENANT_CODE, name="Wrong ID")
         self.assertFalse(jsw_enabled(same_code))
 
