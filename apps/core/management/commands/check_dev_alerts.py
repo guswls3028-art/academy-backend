@@ -273,6 +273,8 @@ def rule_unanswered_inbox(min_age_hours: int = 24):
         {
             "tenant": p.tenant.code if p.tenant else "—",
             "source": "support",
+            "inbox_id": p.pk,
+            "inbox_tenant_id": p.tenant_id,
             "title": (p.title or "")[:60],
             "at": p.created_at.isoformat() if p.created_at else None,
         }
@@ -296,6 +298,8 @@ def rule_unanswered_inbox(min_age_hours: int = 24):
             {
                 "tenant": lead.tenant.code if lead.tenant else "—",
                 "source": lead.source,
+                "inbox_id": lead.pk,
+                "inbox_tenant_id": lead.tenant_id,
                 "title": (lead.interest or "도입 문의")[:60],
                 "at": lead.created_at.isoformat() if lead.created_at else None,
             }

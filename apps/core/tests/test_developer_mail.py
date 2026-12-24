@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 from pathlib import Path
 from datetime import timedelta
 from io import StringIO
@@ -11,7 +13,7 @@ from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from apps.core.management.commands import check_dev_alerts as alerts
-from apps.core.models import DeveloperMailEvent, OpsAuditLog, Tenant
+from apps.core.models import DeveloperMailEvent, LandingConsultRequest, OpsAuditLog, Tenant
 from apps.core.services import developer_mail as mail
 from scripts.v1 import send_developer_mail as sender
 
@@ -74,6 +76,91 @@ class DeveloperMailTests(TestCase):
         self.assertEqual(mail.claim_mail()["counts"], {"feedback": mail.BATCH_SIZE})
         self.assertEqual(mail.claim_mail()["counts"], {"feedback": 1})
 
+    def test_sealed_contact_to_sns_stdin_with_receipt_and_no_command_plaintext(self):
+        tenant = Tenant.objects.create(code="qa-mail", name="hidden")
+        with self.settings(OWNER_TENANT_ID=tenant.pk):
+            LandingConsultRequest.objects.create(
+                tenant=tenant, source="promo-contact", privacy_agreed=True,
+                name="secret-name", phone="01000000000", interest="강의 개설",
+                message="요일별 명단이 달라요. 010-0000-0000",
+            )
+
+            def command(instance, image, operation, *, public_key=None):
+                with patch.dict(os.environ, ACADEMY_MAIL_PUBLIC_KEY=public_key or ""):
+                    result = run_mail(*operation.split())
+                    self.assertNotIn("요일별", str(result))
+                    self.assertLess(len(json.dumps(result)), 22000)
+                    return result
+
+            with (patch.dict(os.environ, ACADEMY_MAIL_SUBSCRIPTION_SHA256="configured"),
+                  patch.object(sender, "run_command", side_effect=command),
+                  patch.object(sender, "aws", return_value={"MessageId": "receipt"}) as aws,
+                  patch.object(sender, "require_operator", side_effect=RuntimeError("wrong recipient")) as check):
+                with self.assertRaisesRegex(RuntimeError, "wrong recipient"):
+                    sender.deliver(*CronMailAdapterTests.target)
+                self.assertIsNone(DeveloperMailEvent.objects.get().sent_at)
+                aws.assert_not_called()
+                DeveloperMailEvent.objects.update(available_at=timezone.now())
+                check.side_effect = None
+                sender.deliver(*CronMailAdapterTests.target)
+                aws.assert_called_once()
+                self.assertNotIn("강의 개설", str(aws.call_args.args))
+                self.assertNotIn("요일별", str(aws.call_args.args))
+                body = aws.call_args.kwargs["stdin"]
+                self.assertIn("제목  강의 개설", body)
+                self.assertIn("│ 요일별 명단이 달라요.", body)
+                self.assertNotIn("secret-name", body)
+                self.assertNotIn("010", body)
+                self.assertIsNotNone(DeveloperMailEvent.objects.get().sent_at)
+
+    def test_size_limit_defers_other_questions_without_losing_their_text(self):
+        owner = Tenant.objects.create(code="qa-size", name="platform")
+        with self.settings(OWNER_TENANT_ID=owner.pk):
+            for i in range(3):
+                LandingConsultRequest.objects.create(
+                    tenant=owner, source="promo-contact", privacy_agreed=True,
+                    name="qa", phone="01000000000", interest=str(i), message="문" * 2000,
+                )
+            private, public = sender.transport_key()
+            received = []
+            for n in (2, 1):
+                batch = mail.claim_mail(public_key=public)
+                self.assertEqual(batch["counts"], {"contact": n})
+                received.extend(sender.open_details(private, batch["claim"], batch["sealed"]))
+                self.assertEqual(mail.acknowledge_mail(batch["claim"]), n)
+            self.assertEqual([entry[2] for entry in received], ["0", "1", "2"])
+            self.assertTrue(all(entry[3] == "문" * 2000 for entry in received))
+
+    def test_alert_measurements_and_reminder_use_only_eligible_source(self):
+        tenant = Tenant.objects.create(code="qa-mail", name="private-name")
+        with self.settings(OWNER_TENANT_ID=tenant.pk):
+            lead = LandingConsultRequest.objects.create(
+                tenant=tenant, source="promo-demo", privacy_agreed=True,
+                name="secret-name", phone="01000000000", interest="데모", message="언제 가능할까요?",
+            )
+            LandingConsultRequest.objects.filter(pk=lead.pk).update(created_at=timezone.now() - timedelta(days=2))
+            rules = {r.key: r for r in alerts.RULES}
+            for balance in ("3200.50", "3000"):
+                mail.queue_alerts([
+                    (rules["messaging_delivery_health"], {"rows": [
+                        {"provider_balance": balance, "alert_threshold": "10000", "error": "private"},
+                    ]}),
+                    (rules["unanswered_inbox"], alerts.rule_unanswered_inbox()),
+                ])
+            private, public = sender.transport_key()
+            batch = mail.claim_mail(public_key=public)
+            self.assertEqual(batch["counts"], {"demo": 1, "unanswered_inbox": 1, "messaging_delivery_health": 1})
+            self.assertNotIn("언제", str(list(DeveloperMailEvent.objects.values())))
+            details = sender.open_details(private, batch["claim"], batch["sealed"])
+            body = sender.render(batch["counts"], details)[1]
+            self.assertIn("3200.50원", body)
+            self.assertEqual(body.count("언제 가능할까요?"), 2)
+            self.assertNotIn("private", body)
+            with self.assertRaises(ValueError):
+                sender.open_details(private, uuid4().hex, batch["sealed"])
+            with self.assertRaises(ValueError):
+                sender.open_details(private, batch["claim"], [batch["sealed"][0], "truncated"])
+
 
 class CronMailAdapterTests(SimpleTestCase):
     target = ("i-1234abcd", "000000000000.dkr.ecr.ap-northeast-2.amazonaws.com/academy-api@sha256:" + "e" * 64)
@@ -105,8 +192,8 @@ class CronMailAdapterTests(SimpleTestCase):
         self.assertEqual(command.call_count, 3)
         self.assertEqual(command.call_args_list[1], command.call_args_list[2])
         aws.assert_called_once()
-        self.assertIn("inbox?view=landing-design", aws.call_args.args[-1])
-        self.assertIn("도입 문의 2건", aws.call_args.args[-1])
+        self.assertIn("inbox?view=landing-design", aws.call_args.kwargs["stdin"])
+        self.assertIn("도입 문의 2건", aws.call_args.kwargs["stdin"])
         self.assertNotIn(self.batch["claim"], str(aws.call_args))
 
     @patch.object(sender, "aws")
@@ -118,6 +205,41 @@ class CronMailAdapterTests(SimpleTestCase):
             with self.assertRaises(RuntimeError):
                 sender.deliver(*self.target)
         self.assertTrue(all(call.args[-1] == "--claim" for call in command.call_args_list))
+
+    def test_probe_uses_no_db_no_publish_and_never_reserves(self):
+        def command(instance, image, operation, *, public_key):
+            self.assertEqual(operation, "--probe")
+            with patch.dict(os.environ, ACADEMY_MAIL_PUBLIC_KEY=public_key):
+                result = run_mail(operation)
+                self.assertNotIn("강의 개설 방법", str(result))
+                return result
+
+        with (patch.dict(os.environ, ACADEMY_MAIL_SUBSCRIPTION_SHA256="configured"),
+              patch.object(sender, "run_command", side_effect=command),
+              patch.object(sender, "require_operator") as check,
+              patch.object(sender, "aws") as aws):
+            sender.deliver(*self.target, probe=True)
+            check.assert_called_once()
+            aws.assert_not_called()
+        with self.assertRaises(ValueError):
+            sender.run_command(*self.target, "--claim", public_key="bad;key")
+
+    def test_subscription_is_pinned_and_only_confirmed_email_allowed(self):
+        topic = "arn:aws:sns:ap-northeast-2:000000000000:academy-ops-alerts"
+        sub = {"TopicArn": topic, "SubscriptionArn": topic + ":unique", "Protocol": "email"}
+        pin = hashlib.sha256(sub["SubscriptionArn"].encode()).hexdigest()
+        with patch.object(sender, "aws") as aws:
+            aws.return_value = {"Subscriptions": [sub]}
+            sender.require_operator(topic, pin)
+            for bad in ([], [sub, sub], [dict(sub, Protocol="https")],
+                        [dict(sub, SubscriptionArn="PendingConfirmation")],
+                        [dict(sub, SubscriptionArn=topic + ":other")]):
+                aws.return_value = {"Subscriptions": bad}
+                with self.assertRaises(RuntimeError):
+                    sender.require_operator(topic, pin)
+            aws.return_value = {"Subscriptions": [sub], "NextToken": "next"}
+            with self.assertRaises(RuntimeError):
+                sender.require_operator(topic, pin)
 
     @patch.object(sender.time, "sleep")
     @patch.object(sender, "aws")

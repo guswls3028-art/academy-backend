@@ -1293,8 +1293,7 @@ def test_exact_workflow_iam_covers_full_contract_without_broad_ssm() -> None:
         "SsmSendDocument", "SsmSendInstances", "SsmSendApiCanary",
         "SsmCommandRead", "ApiPreprodEnvSourceRead", "ApiPreprodEnvPublish",
         "ProductUsagePilotEnvPublish",
-        "DevAlertsAlarmRead", "DevAlertsParameterRead",
-        "DevAlertsTransitionWrite", "BatchRead",
+        "DevAlertsAlarmRead", "DevAlertsState", "BatchRead",
         "BatchJobDefinitionRegister", "BatchJobDefinitionRevisionWrite",
         "BatchPassRoles", "ElbRead",
         "SnsFailureNotify", "StsIdentity", "DeploymentControlLock",
@@ -1311,7 +1310,7 @@ def test_exact_workflow_iam_covers_full_contract_without_broad_ssm() -> None:
         "batch:DeregisterJobDefinition", "batch:TagResource", "iam:PassRole",
         "iam:GetRolePolicy",
         "logs:DescribeLogGroups",
-        "elasticloadbalancing:DescribeTargetHealth", "sns:Publish",
+        "elasticloadbalancing:DescribeTargetHealth", "sns:Publish", "sns:ListSubscriptionsByTopic",
         "dynamodb:UpdateItem",
     ):
         assert action in exact_function
@@ -1322,6 +1321,11 @@ def test_exact_workflow_iam_covers_full_contract_without_broad_ssm() -> None:
 
     policy = json.loads(static)
     by_sid = {statement["Sid"]: statement for statement in policy["Statement"]}
+    assert len(json.dumps(policy, separators=(",", ":"))) <= 10240
+    assert by_sid["SnsFailureNotify"]["Resource"] == "arn:aws:sns:ap-northeast-2:809466760795:academy-ops-alerts"
+    assert set(by_sid["SnsFailureNotify"]["Action"]) == {"sns:Publish", "sns:ListSubscriptionsByTopic"}
+    assert set(by_sid["DevAlertsState"]["Action"]) == {"ssm:GetParameter", "ssm:PutParameter"}
+    assert by_sid["DevAlertsState"]["Resource"].endswith(":parameter/academy/ops/dev-alerts-api-user-impact-state")
     register_resources = by_sid["BatchJobDefinitionRegister"]["Resource"]
     revision_resources = by_sid["BatchJobDefinitionRevisionWrite"]["Resource"]
     assert len(register_resources) == 8
