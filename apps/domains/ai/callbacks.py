@@ -464,32 +464,9 @@ def _handle_exam_ai_result(
     결과에서 문항 박스 추출 → Sheet/ExamQuestion 자동 생성.
     해설이 포함되어 있으면 QuestionExplanation도 생성.
     """
-    if status == "FAILED":
-        try:
-            from apps.domains.ai.models import AIJobModel
-
-            Exam, _, _, _ = get_exam_segmentation_models()
-            ai_job = AIJobModel.objects.filter(job_id=job_id).first()
-            if ai_job and ai_job.tenant_id and source_id:
-                Exam.objects.filter(
-                    id=int(source_id),
-                    tenant_id=int(ai_job.tenant_id),
-                    segmentation_status=Exam.SegmentationStatus.PROCESSING,
-                ).update(segmentation_status=Exam.SegmentationStatus.FAILED)
-        except Exception:
-            logger.exception(
-                "AI_CALLBACK_EXAM_FAILED_STATUS_UPDATE_ERROR | job_id=%s",
-                job_id,
-            )
-        logger.warning(
-            "AI_CALLBACK_EXAM_FAILED_STATUS | job_id=%s | error=%s",
-            job_id, error,
-        )
-        return
-
     exam_id = result_payload.get("exam_id") or source_id
-    if not exam_id:
-        logger.warning("AI_CALLBACK_EXAM_NO_EXAM_ID | job_id=%s", job_id)
+    if not job_id or not source_id or str(exam_id) != str(source_id):
+        logger.warning("AI_CALLBACK_EXAM_INVALID_SOURCE | job_id=%s", job_id)
         return
 
     boxes = result_payload.get("boxes", [])
@@ -498,77 +475,56 @@ def _handle_exam_ai_result(
     answers_data = result_payload.get("answers", [])
     question_image_keys = result_payload.get("question_image_keys") or {}
 
-    if result_payload.get("conversion_required"):
-        try:
-            from apps.domains.ai.models import AIJobModel
+    from django.db import transaction
+    from apps.domains.ai.models import AIJobModel
 
-            Exam, _, _, _ = get_exam_segmentation_models()
-            ai_job = AIJobModel.objects.filter(job_id=job_id).first()
-            if ai_job and ai_job.tenant_id:
-                Exam.objects.filter(
-                    id=int(exam_id),
-                    tenant_id=int(ai_job.tenant_id),
-                    segmentation_status=Exam.SegmentationStatus.PROCESSING,
-                ).update(
-                    segmentation_status=Exam.SegmentationStatus.CONVERSION_REQUIRED,
-                )
-        except Exception:
-            logger.exception(
-                "AI_CALLBACK_EXAM_CONVERSION_STATUS_ERROR | job_id=%s",
-                job_id,
-            )
-        return
-
-    if not boxes and not questions_data:
-        try:
-            from apps.domains.ai.models import AIJobModel
-
-            Exam, _, _, _ = get_exam_segmentation_models()
-            ai_job = AIJobModel.objects.filter(job_id=job_id).first()
-            if ai_job and ai_job.tenant_id:
-                Exam.objects.filter(
-                    id=int(exam_id),
-                    tenant_id=int(ai_job.tenant_id),
-                    segmentation_status=Exam.SegmentationStatus.PROCESSING,
-                ).update(segmentation_status=Exam.SegmentationStatus.FAILED)
-        except Exception:
-            logger.exception(
-                "AI_CALLBACK_EXAM_EMPTY_STATUS_UPDATE_ERROR | job_id=%s",
-                job_id,
-            )
-        logger.info(
-            "AI_CALLBACK_EXAM_NO_BOXES | job_id=%s | exam_id=%s",
-            job_id, exam_id,
-        )
-        return
-
+    Exam, Sheet, ExamQuestion, QuestionExplanation = get_exam_segmentation_models()
     try:
-        from django.db import transaction
-        Exam, Sheet, ExamQuestion, QuestionExplanation = get_exam_segmentation_models()
-
         with transaction.atomic():
-            exam = Exam.objects.select_for_update().get(id=int(exam_id))
-
-            # 🔐 tenant 교차검증: AI job의 tenant_id와 exam의 tenant_id 일치 확인
-            if job_id:
-                from apps.domains.ai.models import AIJobModel
-                ai_job = AIJobModel.objects.filter(job_id=job_id).first()
-                if ai_job and ai_job.tenant_id and hasattr(exam, "tenant_id"):
-                    if str(ai_job.tenant_id) != str(exam.tenant_id):
-                        logger.error(
-                            "AI_CALLBACK_TENANT_MISMATCH | job_id=%s | job_tenant=%s | exam_tenant=%s | exam_id=%s",
-                            job_id, ai_job.tenant_id, exam.tenant_id, exam_id,
-                        )
-                        return
+            # The uploader also holds this lock until its new job is recorded.
+            # A previous terminal message may arrive while a retry is processing.
+            scope = AIJobModel.objects.filter(
+                source_domain="exams", source_id=str(exam_id), job_type="question_segmentation",
+            )
+            tenant_id = scope.filter(job_id=job_id).values_list("tenant_id", flat=True).first()
+            if not tenant_id or not tenant_id.isdecimal():
+                logger.warning("AI_CALLBACK_EXAM_INVALID_JOB | job_id=%s", job_id)
+                return
+            exam = Exam.objects.select_for_update().get(id=int(exam_id), tenant_id=int(tenant_id))
+            latest = scope.filter(tenant_id=tenant_id).order_by("-pk").values_list("job_id", flat=True).first()
+            if latest != job_id:
+                logger.info("AI_CALLBACK_EXAM_SUPERSEDED | job_id=%s | exam_id=%s", job_id, exam_id)
+                return
 
             is_guided_regular = exam.exam_type == Exam.ExamType.REGULAR
-            if (
-                is_guided_regular
-                and exam.segmentation_status
-                != Exam.SegmentationStatus.PROCESSING
-            ):
-                logger.warning(
-                    "AI_CALLBACK_EXAM_REGULAR_NOT_PROCESSING | "
+            if not is_guided_regular and exam.segmentation_status == Exam.SegmentationStatus.PROCESSING:
+                # Old template workers persisted the sheet but left PROCESSING.
+                # Never replay over their output or a teacher's later edits.
+                registered_at = scope.values_list("created_at", flat=True).get(job_id=job_id)
+                saved = ExamQuestion.objects.filter(sheet__exam=exam)
+                if saved.filter(updated_at__gte=registered_at).exists() or saved.filter(
+                    explanation__source__in=(QuestionExplanation.Source.MANUAL, QuestionExplanation.Source.SOURCE_FILE),
+                ).exists():
+                    exam.segmentation_status = Exam.SegmentationStatus.READY
+                    exam.save(update_fields=["segmentation_status", "updated_at"])
+                    logger.info("AI_CALLBACK_TEMPLATE_PRESERVED | job_id=%s", job_id)
+                    return
+
+            failed = _is_failed_terminal(status, error)
+            conversion = result_payload.get("conversion_required")
+            if failed or conversion or not (boxes or questions_data):
+                if exam.segmentation_status == Exam.SegmentationStatus.PROCESSING:
+                    exam.segmentation_status = (
+                        Exam.SegmentationStatus.CONVERSION_REQUIRED
+                        if conversion and not failed else Exam.SegmentationStatus.FAILED
+                    )
+                    exam.save(update_fields=["segmentation_status", "updated_at"])
+                logger.info("AI_CALLBACK_EXAM_NO_RESULT | job_id=%s | status=%s", job_id, exam.segmentation_status)
+                return
+
+            if exam.segmentation_status != Exam.SegmentationStatus.PROCESSING:
+                logger.info(
+                    "AI_CALLBACK_EXAM_NOT_PROCESSING | "
                     "job_id=%s | exam_id=%s | status=%s",
                     job_id,
                     exam_id,
@@ -737,33 +693,10 @@ def _handle_exam_ai_result(
             if total == 0:
                 return
 
+            # Regular exams return proposals above. Only the legacy template
+            # path writes questions directly.
             sheet.total_questions = total
-            if is_guided_regular:
-                if exam.grading_mode == Exam.GradingMode.CHOICE:
-                    choice_count = total
-                elif exam.grading_mode == Exam.GradingMode.WRITTEN:
-                    choice_count = 0
-                else:
-                    choice_count = (
-                        min(
-                            max(int(exam.choice_question_count or 1), 1),
-                            total - 1,
-                        )
-                        if total > 1
-                        else 0
-                    )
-                sheet.choice_count = choice_count
-                sheet.essay_count = max(total - choice_count, 0)
-                if int(exam.choice_question_count or 0) != choice_count:
-                    exam.choice_question_count = choice_count
-            sheet.save(
-                update_fields=[
-                    "total_questions",
-                    "choice_count",
-                    "essay_count",
-                    "updated_at",
-                ]
-            )
+            sheet.save(update_fields=["total_questions", "updated_at"])
 
             # 기존 문항 정리 (범위 밖 삭제)
             existing_numbers = set(
@@ -776,11 +709,6 @@ def _handle_exam_ai_result(
 
             # 문항 생성/갱신
             created_questions = []
-            guided_base_score = (
-                round(float(exam.max_score or 0.0) / total, 2)
-                if is_guided_regular and total > 0
-                else 0.0
-            )
             for idx in range(1, total + 1):
                 # questions_data가 있으면 사용, 없으면 boxes에서 직접
                 if questions_data and idx <= len(questions_data):
@@ -816,21 +744,6 @@ def _handle_exam_ai_result(
                     "region_meta": region_meta,
                     "image_key": q_image_key,
                 }
-                if is_guided_regular:
-                    defaults["question_kind"] = (
-                        ExamQuestion.QuestionKind.CHOICE
-                        if idx <= int(sheet.choice_count or 0)
-                        else ExamQuestion.QuestionKind.ESSAY
-                    )
-                    defaults["score"] = (
-                        round(
-                            float(exam.max_score or 0.0)
-                            - guided_base_score * (total - 1),
-                            2,
-                        )
-                        if idx == total
-                        else guided_base_score
-                    )
 
                 obj, _ = ExamQuestion.objects.update_or_create(
                     sheet=sheet,
@@ -864,15 +777,8 @@ def _handle_exam_ai_result(
                 job_id, exam_id, len(created_questions), len(explanations_data),
             )
 
-            if is_guided_regular:
-                exam.segmentation_status = Exam.SegmentationStatus.READY
-                exam.save(
-                    update_fields=[
-                        "segmentation_status",
-                        "choice_question_count",
-                        "updated_at",
-                    ]
-                )
+            exam.segmentation_status = Exam.SegmentationStatus.READY
+            exam.save(update_fields=["segmentation_status", "updated_at"])
 
             # 매치업 자동 인덱싱: 시험 문제 → MatchupProblem
             try:

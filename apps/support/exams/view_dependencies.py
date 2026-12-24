@@ -128,6 +128,32 @@ def linked_lecture_for_exam_assignment(*, tenant, exam, lecture_id: int):
     )
 
 
+def segmentation_upload_busy(exam) -> bool:
+    """Permit explicit recovery only with scoped evidence, never on a read."""
+    if exam.segmentation_status != exam.SegmentationStatus.PROCESSING:
+        return False
+
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from apps.domains.exams.models import ExamAsset, ExamQuestion
+
+    latest = get_exam_ai_job_model().objects.filter(
+        tenant_id=str(exam.tenant_id), source_domain="exams", source_id=str(exam.pk),
+        job_type="question_segmentation",
+    ).order_by("-pk").values("status", "created_at").first()
+    if latest and latest["status"] == "DONE" and exam.exam_type == exam.ExamType.TEMPLATE:
+        # Older workers stored the template but left it in processing.
+        return not ExamQuestion.objects.filter(sheet__exam=exam, updated_at__gte=latest["created_at"]).exists()
+    if latest and latest["status"] not in {"FAILED", "REJECTED_BAD_INPUT"}:
+        return True
+    # Earlier APIs committed 'processing' before the job. Give legacy
+    # submissions time to register. Never expire a live job on this clock.
+    if not latest and exam.updated_at >= timezone.now() - timedelta(minutes=30):
+        return True
+    return not exam.assets.filter(asset_type=ExamAsset.AssetType.PROBLEM_SOURCE).exists()
+
+
 def pdf_extract_exam_validation_error(*, tenant, exam_id: int) -> str | None:
     from apps.domains.exams.models import Exam, ExamQuestion
     from apps.domains.results.models import Result
@@ -136,9 +162,13 @@ def pdf_extract_exam_validation_error(*, tenant, exam_id: int) -> str | None:
         exam = Exam.objects.get(id=int(exam_id), tenant=tenant)
     except Exam.DoesNotExist:
         return "not_found"
+    if segmentation_upload_busy(exam):
+        return "processing"
+    if exam.exam_type == Exam.ExamType.TEMPLATE and ExamQuestion.objects.filter(
+        sheet__exam=exam, explanation__source__in=("manual", "source_file"),
+    ).exists():
+        return "template_edited"
     if exam.exam_type == Exam.ExamType.REGULAR:
-        if exam.segmentation_status == Exam.SegmentationStatus.PROCESSING:
-            return "processing"
         if (
             ExamQuestion.objects.filter(sheet__exam=exam).exists()
             or Result.objects.filter(

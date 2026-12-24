@@ -54,6 +54,35 @@ class WrongNoteDevelopmentScopeTests(SimpleTestCase):
             verify_pdf(content, "검증학생", [7, 2])
 
 
+class WrongNoteSegmentationRetryTests(TestCase):
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_failed_dispatch_and_replay_leave_no_unacknowledged_jobs(self):
+        from apps.core.models import Program
+        from apps.core.services.wrong_note_development_scenario import verify_segmentation_retry
+        from apps.domains.exams.models import Exam
+
+        tenant = Tenant.objects.create(name="QA", code="qa-ymath-realuse-wn-123-1-abcdef123456")
+        Program.objects.get_or_create(tenant=tenant)
+        seal = OpsAuditLog.objects.create(
+            action="development.wrong-note.setup", target_tenant=tenant, result="success",
+            payload={"schema": WRONG_NOTE_SETUP_SCHEMA, "tenant_code": tenant.code, "tenant_id": tenant.pk},
+        )
+        exam = Exam.objects.create(tenant=tenant, title="합성 시험", exam_type="regular")
+        with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"), self.assertRaises(CommandError):
+            verify_segmentation_retry(exam, seal)
+        with self.captureOnCommitCallbacks() as callbacks:
+            # A failed check must roll back before the next run can start.
+            with patch("apps.domains.ai.callbacks.dispatch_ai_result_to_domain", return_value=False), \
+                    self.assertRaisesRegex(CommandError, "Failed publication"):
+                verify_segmentation_retry(exam, seal)
+            verify_segmentation_retry(exam, seal)
+        self.assertEqual(callbacks, [])
+        exam.refresh_from_db()
+        self.assertEqual((exam.segmentation_status, exam.source_filename), ("none", ""))
+        self.assertFalse(exam.assets.exists())
+        self.assertFalse(AIJobModel.objects.filter(tenant_id=str(tenant.pk)).exists())
+
+
 @override_settings(TENANT_HEADER_CODE_ALLOWED_HOSTS=("127.0.0.1",))
 class WrongNoteStudentReadbackTests(LiveServerTestCase):
     host = "127.0.0.1"

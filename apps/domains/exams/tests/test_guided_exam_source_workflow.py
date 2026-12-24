@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import Tenant, TenantMembership
@@ -374,16 +374,17 @@ class GuidedExamSourceWorkflowTests(TestCase):
             file_size=30,
         )
 
-        response = PdfQuestionExtractView.as_view()(
-            self._request(
-                exam,
-                SimpleUploadedFile(
-                    "새문제지.pdf",
-                    b"%PDF-1.4 new",
-                    content_type="application/pdf",
-                ),
+        with self.captureOnCommitCallbacks(execute=True):
+            response = PdfQuestionExtractView.as_view()(
+                self._request(
+                    exam,
+                    SimpleUploadedFile(
+                        "새문제지.pdf",
+                        b"%PDF-1.4 new",
+                        content_type="application/pdf",
+                    ),
+                )
             )
-        )
 
         self.assertEqual(response.status_code, 202, response.data)
         new_key = ExamAsset.objects.get(
@@ -716,6 +717,230 @@ class GuidedExamSourceWorkflowTests(TestCase):
         )
 
     @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_template_redelivery_preserves_edits_and_does_not_repeat_indexing(self, index):
+        exam = Exam.objects.create(
+            tenant=self.tenant, title="분리 재전송", exam_type=Exam.ExamType.TEMPLATE,
+            segmentation_status=Exam.SegmentationStatus.PROCESSING,
+        )
+        job = AIJobModel.objects.create(
+            job_id="template", job_type="question_segmentation", status="DONE",
+            tenant_id=str(self.tenant.pk), source_domain="exams", source_id=str(exam.pk),
+        )
+
+        def complete():
+            _handle_exam_ai_result(
+                job_id=job.job_id, source_id=job.source_id, status="DONE", error=None,
+                result_payload={"questions": [{"number": 1, "bbox": [0, 0, 80, 90]}]},
+            )
+
+        complete()
+        exam.refresh_from_db()
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.READY)
+        question = ExamQuestion.objects.get(sheet__exam=exam)
+        question.region_meta = {"x": 95}
+        question.save(update_fields=["region_meta"])
+        complete()
+        question.refresh_from_db()
+        self.assertEqual(question.region_meta, {"x": 95})
+        index.assert_called_once()
+
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_legacy_processing_template_keeps_teacher_explanation_on_redelivery(self, index):
+        exam = Exam.objects.create(
+            tenant=self.tenant, title="이전 작업", exam_type=Exam.ExamType.TEMPLATE,
+            segmentation_status=Exam.SegmentationStatus.PROCESSING,
+        )
+        job = AIJobModel.objects.create(
+            job_id="previous-worker", job_type="question_segmentation", status="DONE",
+            tenant_id=str(self.tenant.pk), source_domain="exams", source_id=str(exam.pk),
+        )
+        sheet = Sheet.objects.create(exam=exam, name="MAIN", total_questions=2)
+        question = ExamQuestion.objects.create(sheet=sheet, number=1, region_meta={"x": 87})
+        ExamQuestion.objects.create(sheet=sheet, number=2)
+        teacher = QuestionExplanation.objects.create(question=question, text="교사 수정", source="manual")
+        from apps.support.exams.view_dependencies import pdf_extract_exam_validation_error
+        self.assertEqual(pdf_extract_exam_validation_error(tenant=self.tenant, exam_id=exam.pk), "template_edited")
+        _handle_exam_ai_result(
+            job_id=job.job_id, source_id=job.source_id, status="DONE", error=None,
+            result_payload={"questions": [{"number": 1, "bbox": [0, 0, 80, 90]}],
+                            "explanations": [{"question_number": 1, "text": "오래된 해설"}]},
+        )
+        exam.refresh_from_db()
+        question.refresh_from_db()
+        teacher.refresh_from_db()
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.READY)
+        self.assertEqual(sheet.questions.count(), 2)
+        self.assertEqual((teacher.text, teacher.source, question.region_meta), ("교사 수정", "manual", {"x": 87}))
+        index.assert_not_called()
+
+    @patch("apps.domains.exams.views.pdf_question_extract_view.delete_object_r2_storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.generate_presigned_download_url", return_value="signed")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.upload_fileobj_to_r2_storage")
+    @patch("apps.domains.ai.gateway.publish_job", side_effect=[False, True])
+    def test_failed_failure_callback_emits_signal_and_explicit_retry_recovers(self, publish, _upload, _sign, _delete):
+        exam = Exam.objects.create(tenant=self.tenant, title="전송 실패", exam_type="regular")
+
+        def submit():
+            paper = SimpleUploadedFile("test.pdf", b"%PDF-1.4", "application/pdf")
+            with self.captureOnCommitCallbacks(execute=True):
+                response = PdfQuestionExtractView.as_view()(self._request(exam, paper))
+            exam.refresh_from_db()
+            return response
+
+        with patch("apps.domains.ai.callbacks.dispatch_ai_result_to_domain", return_value=False), self.assertLogs(
+            "apps.domains.ai.gateway", level="ERROR"
+        ) as logs:
+            failed = submit()
+        self.assertEqual(failed.status_code, 202)
+        self.assertIn("AI_PUBLISH_FAILURE_CALLBACK_FAILED", " ".join(logs.output))
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.PROCESSING)
+        self.assertEqual(AIJobModel.objects.get(job_id=failed.data["job_id"]).status, "FAILED")
+        self.assertEqual(submit().status_code, 202)
+        self.assertEqual(submit().status_code, 409)
+        self.assertEqual(publish.call_count, 2)
+
+    @patch("apps.domains.exams.views.pdf_question_extract_view.delete_object_r2_storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.generate_presigned_download_url", return_value="signed")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.upload_fileobj_to_r2_storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.dispatch_ai_job", return_value={"job_id": "restored"})
+    def test_legacy_processing_without_registration_requires_original_and_cooldown(self, dispatch, *_mocks):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        exam = Exam.objects.create(
+            tenant=self.tenant, title="예전 접수", exam_type="regular", segmentation_status="processing",
+        )
+
+        def submit():
+            paper = SimpleUploadedFile("new.pdf", b"%PDF-1.4", "application/pdf")
+            return PdfQuestionExtractView.as_view()(self._request(exam, paper))
+
+        prior = ExamAsset.objects.create(
+            exam=exam, asset_type="problem_source",
+            file_key=f"tenants/{self.tenant.pk}/exams/pdf-extract/prior/failed.pdf",
+        )
+        self.assertEqual(submit().status_code, 409)
+        Exam.objects.filter(pk=exam.pk).update(updated_at=timezone.now() - timedelta(hours=1))
+        self.assertEqual(submit().status_code, 202)
+        prior.refresh_from_db()
+        self.assertTrue(prior.file_key.endswith("_new.pdf"))
+        dispatch.assert_called_once()
+
+    @patch("apps.domains.exams.views.pdf_question_extract_view.delete_object_r2_storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.dispatch_ai_job", return_value={"job_id": "retry"})
+    @patch("apps.domains.exams.views.pdf_question_extract_view.generate_presigned_download_url", return_value="storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.sign_ai_asset", return_value="direct")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.upload_fileobj_to_r2_storage")
+    def test_support_key_conflict_retry_uses_saved_attachment(self, upload, sign, _storage, dispatch, discard):
+        exam = Exam.objects.create(tenant=self.tenant, title="자료 변경", exam_type="regular")
+        first = f"tenants/{self.tenant.pk}/exams/pdf-extract/old/answer.pdf"
+        latest = f"tenants/{self.tenant.pk}/ai/exams/{exam.pk}/assets/answer_source/new.pdf"
+        answer = ExamAsset.objects.create(exam=exam, asset_type="answer_source", file_key=first)
+
+        def submit():
+            paper = SimpleUploadedFile("test.pdf", b"%PDF-1.4", "application/pdf")
+            return PdfQuestionExtractView.as_view()(self._request(exam, paper))
+
+        upload.side_effect = lambda **kw: ExamAsset.objects.filter(pk=answer.pk).update(file_key=latest)
+        self.assertEqual(submit().status_code, 409)
+        dispatch.assert_not_called()
+        discard.assert_called_once_with(key=upload.call_args.kwargs["key"])
+        self.assertEqual(exam.assets.get().file_key, latest)
+        upload.side_effect = None
+        self.assertEqual(submit().status_code, 202)
+        sign.assert_called_once_with(key=latest)
+        self.assertEqual(dispatch.call_args.kwargs["payload"]["answer_download_url"], "direct")
+
+    def test_late_results_cannot_claim_a_newer_upload_or_another_exam(self):
+        exam = Exam.objects.create(
+            tenant=self.tenant, title="교체한 시험지", exam_type=Exam.ExamType.REGULAR,
+            segmentation_status=Exam.SegmentationStatus.PROCESSING,
+        )
+        scope = dict(
+            tenant_id=str(self.tenant.id), source_domain="exams",
+            source_id=str(exam.pk), job_type="question_segmentation",
+        )
+        AIJobModel.objects.create(job_id="prior", status="DONE", **scope)
+        AIJobModel.objects.create(job_id="current", status="DONE", **scope)
+        # A different operation or tenant with a colliding numeric source ID
+        # must not disqualify the latest job for this exam.
+        AIJobModel.objects.create(job_id="other", **{**scope, "tenant_id": str(self.tenant.pk + 1)})
+        AIJobModel.objects.create(job_id="other-type", **{**scope, "job_type": "matchup_index_exam"})
+
+        def deliver(job_id, payload, state="DONE"):
+            _handle_exam_ai_result(
+                job_id=job_id, source_id=str(exam.pk), status=state,
+                result_payload=payload, error=None,
+            )
+            exam.refresh_from_db()
+
+        good = {"questions": [{"number": 1, "text": "새 문제", "bbox": [0, 0, 80, 90]}]}
+        for job_id, payload, state in (
+            ("prior", good, "DONE"), ("prior", {}, "FAILED"),
+            ("prior", {"conversion_required": True}, "DONE"), ("prior", {}, "DONE"),
+            ("other", good, "DONE"), ("other-type", good, "DONE"),
+            ("missing", good, "DONE"), ("current", {"exam_id": exam.pk + 1}, "FAILED"),
+        ):
+            deliver(job_id, payload, state)
+            self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.PROCESSING)
+            self.assertFalse(exam.question_proposals.exists())
+        deliver("current", good)
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.REVIEW_REQUIRED)
+        proposal = exam.question_proposals.get()
+        self.assertEqual(proposal.source_job_id, "current")
+        deliver("current", {}, "FAILED")
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.REVIEW_REQUIRED)
+        self.assertEqual(exam.question_proposals.get().pk, proposal.pk)
+
+    @patch("apps.domains.exams.views.pdf_question_extract_view.delete_object_r2_storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.dispatch_ai_job")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.generate_presigned_download_url", return_value="signed")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.upload_fileobj_to_r2_storage")
+    def test_unregistered_replacement_keeps_review_and_concurrent_upload_wins(
+        self, upload, _sign, dispatch, delete,
+    ):
+        exam = Exam.objects.create(
+            tenant=self.tenant, title="이전 검수 보존", exam_type=Exam.ExamType.REGULAR,
+            segmentation_status=Exam.SegmentationStatus.REVIEW_REQUIRED,
+        )
+        original = ExamAsset.objects.create(
+            exam=exam, asset_type=ExamAsset.AssetType.PROBLEM_SOURCE,
+            file_key=f"tenants/{self.tenant.id}/exams/pdf-extract/old/source.pdf",
+        )
+
+        def submit():
+            paper = SimpleUploadedFile("retry.pdf", b"%PDF-1.4 new", content_type="application/pdf")
+            return PdfQuestionExtractView.as_view()(self._request(exam, paper))
+
+        for rejected in ({"ok": False, "job_id": "not-queued"}, {"ok": True, "job_id": None}):
+            dispatch.return_value = rejected
+            response = submit()
+            self.assertEqual(response.status_code, 503)
+            self.assertFalse(response.data["processing_started"])
+            exam.refresh_from_db()
+            self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.REVIEW_REQUIRED)
+            self.assertEqual(exam.assets.get().file_key, original.file_key)
+            delete.assert_called_once_with(key=upload.call_args.kwargs["key"])
+            delete.reset_mock()
+
+        dispatch.reset_mock()
+
+        def concurrent_start(**kwargs):
+            exam.segmentation_status = Exam.SegmentationStatus.PROCESSING
+            exam.save(update_fields=["segmentation_status", "updated_at"])
+
+        upload.side_effect = concurrent_start
+        self.assertEqual(submit().status_code, 409)
+        delete.assert_called_once_with(key=upload.call_args.kwargs["key"])
+        exam.refresh_from_db()
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.PROCESSING)
+        self.assertEqual(exam.assets.get().file_key, original.file_key)
+        upload.reset_mock()
+        self.assertEqual(submit().status_code, 409)
+        upload.assert_not_called()
+        dispatch.assert_not_called()
+
+    @patch("apps.domains.ai.gateway.dispatch_job")
     def test_callback_creates_review_proposals_without_canonical_structure(
         self,
         dispatch_matchup,
@@ -911,3 +1136,38 @@ class GuidedExamSourceWorkflowTests(TestCase):
 
         self.assertFalse(serializer.is_valid())
         self.assertIn("choice_question_count", serializer.errors)
+
+
+class SegmentationPublishTests(TransactionTestCase):
+    @patch("apps.domains.exams.views.pdf_question_extract_view.delete_object_r2_storage")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.generate_presigned_download_url", return_value="signed")
+    @patch("apps.domains.exams.views.pdf_question_extract_view.upload_fileobj_to_r2_storage")
+    @patch("apps.domains.ai.gateway.publish_job", side_effect=[False, True])
+    def test_immediate_publish_failure_allows_retry(self, publish, _upload, _sign, delete):
+        tenant = Tenant.objects.create(name="Publish", code="exam-publish", is_active=True)
+        exam = Exam.objects.create(tenant=tenant, title="재시도", exam_type=Exam.ExamType.REGULAR)
+        admin = User.objects.create_user(username="publisher", tenant=tenant, is_staff=True)
+        TenantMembership.ensure_active(tenant=tenant, user=admin, role="admin")
+
+        def submit():
+            request = APIRequestFactory().post("/api/v1/exams/pdf-extract/", {
+                "exam_id": exam.pk, "file": SimpleUploadedFile("test.pdf", b"%PDF-1.4", "application/pdf"),
+            }, format="multipart")
+            request.tenant = tenant
+            force_authenticate(request, user=admin)
+            response = PdfQuestionExtractView.as_view()(request)
+            exam.refresh_from_db()
+            return response
+
+        first = submit()
+        self.assertEqual(first.status_code, 503)
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.FAILED)
+        old_key = exam.assets.get(asset_type=ExamAsset.AssetType.PROBLEM_SOURCE).file_key
+        delete.assert_not_called()
+        retry = submit()
+        self.assertEqual(retry.status_code, 202)
+        self.assertEqual(exam.segmentation_status, Exam.SegmentationStatus.PROCESSING)
+        self.assertEqual(publish.call_count, 2)
+        delete.assert_called_once_with(key=old_key)
+        self.assertEqual(submit().status_code, 409)
+        self.assertEqual(publish.call_count, 2)
