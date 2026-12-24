@@ -4,7 +4,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from apps.core.models import DeveloperMailEvent, LandingConsultRequest, OpsAuditLog, Tenant
-from apps.core.services.developer_mail_content import CONTENT_BYTES, mail_details
+from apps.core.services.developer_mail_content import CONTENT_BYTES, mail_details, plain
 from apps.domains.community.models import PostEntity, PostReply
 from apps.domains.community.models.post import LANDING_DESIGN_TITLE_PREFIX
 
@@ -111,6 +111,18 @@ class DeveloperMailContentTests(TestCase):
         self.assertEqual(entry[2:], [
             "저장 [가림]", "첫 줄\n둘째 & 셋째\n문의 [가림] [가림] [가림] [가림]",
         ])
+
+    def test_whole_credentials_hidden_and_surrounding_prose_preserved(self):
+        for example in (
+            "토큰: Bearer SAMPLE", "Authorization: Bearer FAKE", "Authorization: Basic c2FtcGxl",
+            "bearer\tSAMPLE", "access_token=sample", "API KEY: 'two words'", "인증번호 123456",
+            "인증 코드가 １２３４５６", "OTP: 123456", "비밀번호 1234", "비번은 Abc123!",
+            "qa+tag@example.test",
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(plain(f"로그인오류({example})입니다"), "로그인오류([가림])입니다")
+        for message in ("비밀번호 변경 오류입니다", "A" * 10_000, "a." * 5_000):
+            self.assertEqual(plain(message), message)
 
     def test_korean_text_survives_in_full_and_oversized_batches_are_bounded(self):
         message = "상담문의" * 500

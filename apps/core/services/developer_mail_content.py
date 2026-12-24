@@ -27,9 +27,15 @@ MESSAGING_STATES = {
     "class_attendance_admission_failed": "출석 알림 예약에 실패했습니다.",
 }
 HIDDEN = re.compile(
-    r"(?:[a-z]{1,16}://|www\.)[^\s]+|[^\s@]{1,128}@[^\s@]+|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}\b[^\s]*"
-    r"|(?:\+?82[\s().-]*)?(?:0?\d{1,3}[\s().-]*)?\d{3,4}[\s.-]*\d{4}"
-    r"|(?:비밀번호|password|인증번호|토큰|api[_ -]?key)\s*[:=]\s*\S+",
+    # Consume the authentication scheme together with its value, including pasted headers.
+    r"(?:(?:비밀\s*번호|비번|password|인증\s*(?:번호|코드)|OTP|토큰|(?:access[_ -]?|refresh[_ -]?)?token"
+    r"|api[_ -]?key|authorization)(?:은|는|이|가)?"
+    r"(?:\s*[:=]\s*|\s+(?=[^\s가-힣]))(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
+    r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s,;()<>]+)"""
+    r"|(?:[a-z]{1,16}://|www\.)[^\s<>]+"
+    r"|(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}"
+    r"|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}(?![a-z0-9-])(?:[/?#]\S*)?"
+    r"|(?:\+?82[\s().-]*)?(?:0?\d{1,3}[\s().-]*)?\d{3,4}[\s.-]*\d{4}",
     re.I,
 )
 
@@ -42,7 +48,7 @@ def plain(value, *, html=False):
         except SuspiciousOperation:
             return "(서식을 변환할 수 없어 운영함에서 확인이 필요합니다.)"
     value = unicodedata.normalize("NFKC", value)
-    value = "".join(c for c in value if c == "\n" or not unicodedata.category(c).startswith("C"))
+    value = "".join(c for c in value.replace("\t", " ") if c == "\n" or not unicodedata.category(c).startswith("C"))
     return HIDDEN.sub("[가림]", value).replace("<", "〈").replace(">", "〉").strip()
 
 
