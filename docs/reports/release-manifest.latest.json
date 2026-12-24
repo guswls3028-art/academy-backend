@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "status": "successful",
   "complete": true,
-  "generatedAt": "2026-12-23T19:54:32+00:00",
-  "gitSha": "7a797154aab1097a225fbc4821afbe62109f30b2",
-  "releaseImageTag": "sha-7a797154aab1097a225fbc4821afbe62109f30b2-run-51422573104-1",
+  "generatedAt": "2026-12-24T04:37:15+00:00",
+  "gitSha": "112a2dce8b335dbca7f8939748e97f3965e50022",
+  "releaseImageTag": "sha-112a2dce8b335dbca7f8939748e97f3965e50022-run-51509371329-1",
   "images": {
     "academy-base": {
       "digest": "sha256:c7d99933c845da1f6577b3785c5c2120399a6b2ebf9ab767315dcd239a74806b",
@@ -12,30 +12,30 @@
       "source": "prior-success"
     },
     "academy-api": {
-      "digest": "sha256:14157d9dc6987163e135fe9c9826ba13915fe5a05642f400fb2ea677dd9a20c4",
-      "tag": "sha-7a797154aab1097a225fbc4821afbe62109f30b2-run-51422573104-1",
+      "digest": "sha256:81283ae6ec3689a42d9bfb2a1244610a5390f999b9a8d79bac53c717e7b9f81a",
+      "tag": "sha-112a2dce8b335dbca7f8939748e97f3965e50022-run-51509371329-1",
       "source": "built"
     },
     "academy-video-worker": {
       "digest": "sha256:96f08197a4b087fb72d16dd5378eded030f06472300be7a8e078cb6d1c0fc6e2",
       "tag": "sha-7a797154aab1097a225fbc4821afbe62109f30b2-run-51422573104-1",
-      "source": "built"
+      "source": "prior-success"
     },
     "academy-messaging-worker": {
       "digest": "sha256:d9956bb7d81e9a4275613712dfb8e9ae7f0ad76fb556dd88ff1aa4717d2b42a8",
       "tag": "sha-7a797154aab1097a225fbc4821afbe62109f30b2-run-51422573104-1",
-      "source": "built"
+      "source": "prior-success"
     },
     "academy-ai-worker-cpu": {
-      "digest": "sha256:585807b089f9b22b968117e52fa611a7c238eed65cf5da32ef5abef2c12f9dc0",
-      "tag": "sha-7a797154aab1097a225fbc4821afbe62109f30b2-run-51422573104-1",
+      "digest": "sha256:b72befbfea69d5ce82dfc644310d64a261a3f7073f98067dcc1bc351607b394b",
+      "tag": "sha-112a2dce8b335dbca7f8939748e97f3965e50022-run-51509371329-1",
       "source": "built"
     },
     "academy-tools-worker": {
       "digest": "sha256:41413fb8e20e7d55d96003b43b2c4cf4a7b22ff863ed96b3ad5033c74aa6fb96",
       "tag": "sha-7a797154aab1097a225fbc4821afbe62109f30b2-run-51422573104-1",
-      "source": "built"
+      "source": "prior-success"
     }
   },
-  "verifiedAt": "2026-12-23T20:26:55+00:00"
+  "verifiedAt": "2026-12-24T05:03:40+00:00"
 }
