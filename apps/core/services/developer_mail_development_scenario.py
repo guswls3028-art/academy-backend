@@ -14,6 +14,8 @@ from apps.domains.community.models import PostEntity
 
 
 def _exercise_delivery(events):
+    from scripts.v1.send_developer_mail import open_details, render, transport_key
+
     ids = list(events.values_list("pk", flat=True))
     expected = {"feedback": 1, "design": 1}
     first = claim_mail(only_ids=ids)
@@ -22,7 +24,14 @@ def _exercise_delivery(events):
 
     # No external publish. Simulate a lost response and then the adapter's successful receipt.
     events.update(available_at=timezone.now())
-    retry = claim_mail(only_ids=ids)
+    private, public = transport_key()
+    retry = claim_mail(only_ids=ids, public_key=public)
+    if "QA feedback" in str(retry):
+        raise CommandError("Developer mail exposed content in Run Command output")
+    details = open_details(private, retry["claim"], retry["sealed"])
+    _, body = render(retry["counts"], details)
+    if "QA feedback" not in body or "홈페이지 디자인 요청" not in body or body.count("│ QA") != 2:
+        raise CommandError("Developer mail did not render the original questions")
     if retry.get("counts") != expected or acknowledge_mail(first["claim"]) != 0:
         raise CommandError("Developer mail retry accepted a stale receipt")
     if acknowledge_mail(retry["claim"]) != 2 or acknowledge_mail(retry["claim"]) != 2:

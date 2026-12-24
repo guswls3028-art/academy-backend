@@ -2,7 +2,7 @@
 # /dev 콘솔 운영 알림 cron — check_dev_alerts (5분 주기).
 #
 # 룰: 사용자 5xx·화면 오류·문제 신고 / 만료 D-3 / 결제·worker 운영 위험 / 미답변 BUG/FB
-# 운영자 메일은 검증된 종류별 건수와 고정된 콘솔 주소만 전송한다.
+# 단일 운영자 구독을 검증하고 문의 내용은 암호화해 실행자에게 전달한다.
 # --silent 콘솔에는 규칙 키와 건수만 남기고 사용자 작성 내용은 출력하지 않는다.
 # 모든 호출은 OpsAuditLog `cron.check_dev_alerts` 로 기록.
 #
@@ -122,6 +122,8 @@ jobs:
           ECR_IMAGE="${ECR_HOST}/academy-api@${API_DIGEST}"
           if [ "$DRY_RUN" = false ]; then
             echo "mail_image=$ECR_IMAGE" >> "$GITHUB_OUTPUT"
+          elif [ "${{ vars.ACADEMY_MAIL_SUBSCRIPTION_SHA256 != '' }}" = true ]; then
+            echo "probe_image=$ECR_IMAGE" >> "$GITHUB_OUTPUT"
           fi
           SSM_PARAMS=$(jq -n --arg region "$AWS_REGION" --arg image "$ECR_IMAGE" \
             --arg dry "$DRY_RUN" --arg full "$FULL_RULES" \
@@ -179,9 +181,19 @@ jobs:
           echo "::error::SSM command timed out"
           exit 1
 
+      - name: Check operator subscription and synthetic mail rendering without publishing
+        if: steps.run.outputs.probe_image != '' && vars.ACADEMY_DEVELOPER_MAIL == 'enabled'
+        env:
+          INSTANCE_ID: ${{ steps.instance.outputs.id }}
+          ECR_IMAGE: ${{ steps.run.outputs.probe_image }}
+          ACADEMY_MAIL_SUBSCRIPTION_SHA256: ${{ vars.ACADEMY_MAIL_SUBSCRIPTION_SHA256 }}
+          MAIL_PROBE: "true"
+        run: /usr/bin/python3 scripts/v1/send_developer_mail.py
+
       - name: Deliver developer requests and alerts
         if: ${{ !cancelled() && steps.run.outputs.mail_image != '' && vars.ACADEMY_DEVELOPER_MAIL == 'enabled' }}
         env:
           INSTANCE_ID: ${{ steps.instance.outputs.id }}
           ECR_IMAGE: ${{ steps.run.outputs.mail_image }}
-        run: python3 scripts/v1/send_developer_mail.py
+          ACADEMY_MAIL_SUBSCRIPTION_SHA256: ${{ vars.ACADEMY_MAIL_SUBSCRIPTION_SHA256 }}
+        run: /usr/bin/python3 scripts/v1/send_developer_mail.py

@@ -12,6 +12,8 @@ class DeveloperMailEvent(models.Model):
     available_at = models.DateTimeField(default=timezone.now)
     claim_id = models.UUIDField(null=True, db_index=True)
     attempts = models.PositiveIntegerField(default=0)
+    # Only allowlisted measurements, rule codes or an inbox source pointer. No original text.
+    alert_context = models.JSONField(null=True, blank=True)
     sent_at = models.DateTimeField(null=True)
 
     class Meta:

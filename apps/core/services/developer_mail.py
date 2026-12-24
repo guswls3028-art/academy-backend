@@ -1,6 +1,7 @@
 """DB outbox. The API and workers never need a mail recipient or publish permission."""
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -35,6 +36,27 @@ def _health_key(day, row):
     return day + ":" + hashlib.sha256(identity.encode()).hexdigest()
 
 
+def _alert_context(kind, row):
+    # No customer-provided strings, paths, bill details or error messages in the outbox.
+    if kind == "unanswered_inbox" and row.get("source") in {"support", "promo-demo", "promo-contact"}:
+        if type(row.get("inbox_id")) is int:
+            return {"source": row["source"], "inbox_id": row["inbox_id"]}
+    if kind == "user_incidents":
+        return {"source": row["source"], "count": int(row["count"])}
+    if kind == "messaging_delivery_health":
+        if all(re.fullmatch(r"-?\d{1,12}(?:\.\d{1,8})?", str(row.get(k)))
+               for k in ("provider_balance", "alert_threshold")):
+            return {"balance": str(row["provider_balance"]), "threshold": str(row["alert_threshold"])}
+        if row.get("provider_balance_check"):
+            return {"state": "balance_unavailable"}
+        if row.get("state") in {
+            "retryable_failed", "ambiguous", "worker_dependency_failure",
+            "messaging_queue_ack_failed", "class_attendance_admission_failed",
+        }:
+            return {"state": row["state"], "count": int(row.get("count", 1))}
+    return None
+
+
 def queue_alerts(triggered) -> None:
     """Reuse the 15-minute incident groups. Remind once a day for ongoing issues."""
     events = []
@@ -43,12 +65,17 @@ def queue_alerts(triggered) -> None:
         if rule.key == "user_incidents":
             # Explicit reports and tickets already have their own creation events.
             events.extend(
-                DeveloperMailEvent(kind=rule.key, key=row["fingerprint"], tenant_id=row["tenant_id"])
+                DeveloperMailEvent(kind=rule.key, key=row["fingerprint"], tenant_id=row["tenant_id"],
+                                   alert_context=_alert_context(rule.key, row))
                 for row in data["rows"] if row["source"] in {"frontend", "backend"}
             )
         else:
             events.extend(
-                DeveloperMailEvent(kind=rule.key, key=_health_key(day, row))
+                DeveloperMailEvent(
+                    kind=rule.key, key=_health_key(day, row),
+                    tenant_id=row.get("inbox_tenant_id") if rule.key == "unanswered_inbox" else None,
+                    alert_context=_alert_context(rule.key, row),
+                )
                 for row in data.get("rows") or [{}]
             )
     if events:
@@ -56,7 +83,7 @@ def queue_alerts(triggered) -> None:
 
 
 @transaction.atomic
-def claim_mail(*, only_ids=None) -> dict:
+def claim_mail(*, only_ids=None, public_key=None) -> dict:
     now = timezone.now()
     due = DeveloperMailEvent.objects.filter(sent_at__isnull=True, available_at__lte=now)
     if only_ids is not None:
@@ -64,15 +91,23 @@ def claim_mail(*, only_ids=None) -> dict:
     rows = list(
         due.select_for_update(skip_locked=True)
         .order_by("available_at", "id")
-        .values_list("id", "kind")[:BATCH_SIZE]
+        .only("id", "kind", "key", "tenant_id", "created_at", "alert_context")[:BATCH_SIZE]
     )
     if not rows:
         return {}
     claim = uuid4()
-    DeveloperMailEvent.objects.filter(pk__in=[pk for pk, _ in rows]).update(
+    result = {"claim": claim.hex}
+    if public_key:
+        from apps.core.services.developer_mail_content import mail_details, seal_details
+
+        details = mail_details(rows, limit_batch=True)
+        if details:
+            result["sealed"] = seal_details(public_key, claim.hex, details)
+    result["counts"] = dict(Counter(row.kind for row in rows))
+    DeveloperMailEvent.objects.filter(pk__in=[row.pk for row in rows]).update(
         claim_id=claim, available_at=now + LEASE, attempts=F("attempts") + 1,
     )
-    return {"claim": claim.hex, "counts": dict(Counter(kind for _, kind in rows))}
+    return result
 
 
 @transaction.atomic

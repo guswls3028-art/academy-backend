@@ -816,14 +816,13 @@ function Ensure-GitHubActionsDeployIAM {
         [ordered]@{Sid="ApiPreprodEnvPublish";Effect="Allow";Action="ssm:PutParameter";Resource="arn:aws:ssm:$($script:Region):$($script:AccountId):parameter/academy/api/preprod/env"},
         [ordered]@{Sid="ProductUsagePilotEnvPublish";Effect="Allow";Action="ssm:PutParameter";Resource="arn:aws:ssm:$($script:Region):$($script:AccountId):parameter/academy/api/env"},
         [ordered]@{Sid="DevAlertsAlarmRead";Effect="Allow";Action="cloudwatch:DescribeAlarms";Resource="*"},
-        [ordered]@{Sid="DevAlertsParameterRead";Effect="Allow";Action="ssm:GetParameter";Resource="arn:aws:ssm:$($script:Region):$($script:AccountId):parameter/academy/ops/dev-alerts-api-user-impact-state"},
-        [ordered]@{Sid="DevAlertsTransitionWrite";Effect="Allow";Action="ssm:PutParameter";Resource="arn:aws:ssm:$($script:Region):$($script:AccountId):parameter/academy/ops/dev-alerts-api-user-impact-state"},
+        [ordered]@{Sid="DevAlertsState";Effect="Allow";Action=@("ssm:GetParameter","ssm:PutParameter");Resource="arn:aws:ssm:$($script:Region):$($script:AccountId):parameter/academy/ops/dev-alerts-api-user-impact-state"},
         [ordered]@{Sid="BatchRead";Effect="Allow";Action=@("batch:DescribeComputeEnvironments","batch:DescribeJobDefinitions");Resource="*"},
         [ordered]@{Sid="BatchJobDefinitionRegister";Effect="Allow";Action="batch:RegisterJobDefinition";Resource=$jobDefBaseArns},
         [ordered]@{Sid="BatchJobDefinitionRevisionWrite";Effect="Allow";Action=@("batch:DeregisterJobDefinition","batch:TagResource");Resource=$jobDefRevisionArns},
         [ordered]@{Sid="BatchPassRoles";Effect="Allow";Action="iam:PassRole";Resource=@("arn:aws:iam::$($script:AccountId):role/$JobRoleName","arn:aws:iam::$($script:AccountId):role/$ExecutionRoleName");Condition=[ordered]@{StringEquals=[ordered]@{"iam:PassedToService"=@("batch.amazonaws.com","ecs-tasks.amazonaws.com")}}},
         [ordered]@{Sid="ElbRead";Effect="Allow";Action=@("elasticloadbalancing:DescribeTargetGroups","elasticloadbalancing:DescribeTargetHealth");Resource="*"},
-        [ordered]@{Sid="SnsFailureNotify";Effect="Allow";Action="sns:Publish";Resource="arn:aws:sns:$($script:Region):$($script:AccountId):academy-ops-alerts"},
+        [ordered]@{Sid="SnsFailureNotify";Effect="Allow";Action=@("sns:Publish","sns:ListSubscriptionsByTopic");Resource="arn:aws:sns:$($script:Region):$($script:AccountId):academy-ops-alerts"},
         [ordered]@{Sid="StsIdentity";Effect="Allow";Action="sts:GetCallerIdentity";Resource="*"},
         [ordered]@{Sid="DeploymentControlLock";Effect="Allow";Action=@("dynamodb:DeleteItem","dynamodb:GetItem","dynamodb:PutItem","dynamodb:UpdateItem");Resource="arn:aws:dynamodb:$($script:Region):$($script:AccountId):table/$($script:DynamoLockTableName)"}
     )
