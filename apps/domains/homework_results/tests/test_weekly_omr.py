@@ -104,12 +104,14 @@ class WeeklyOmrTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return next(row for row in response.data["homeworks"] if row["homework_id"] == self.homework.pk)
 
-    def upload_photo(self, position=0, *, client_file_id=None, fail=False, kind=None, conflict=False):
+    def upload_photo(self, position=0, *, client_file_id=None, fail=False, kind=None, conflict=False, legacy_day=True):
+        client_file_id = client_file_id or uuid.uuid4()
         media_url = f"/api/v1/submissions/submissions/homework/{self.homework.pk}/media/"
         upload = APIRequestFactory().post(media_url, {
             "file": SimpleUploadedFile("qa-omr.jpg", bytes.fromhex("ffd8ffe0") + bytes([position]), content_type="image/jpeg"),
             "enrollment_id": self.enrollment.pk, "position": position,
-            "client_file_id": client_file_id or uuid.uuid4(), "upload_batch_id": uuid.uuid4(),
+            "client_file_id": client_file_id,
+            "upload_batch_id": client_file_id if kind is None and legacy_day else uuid.uuid4(),
             **({"submission_kind": kind} if kind is not None else {}),
         }, format="multipart")
         upload.tenant = self.tenant
@@ -199,9 +201,18 @@ class WeeklyOmrTests(TestCase):
         self.upload_photo(kind="weekly_omr")
         self.assertEqual(self.grade_row()["submission_state"], "needs_submission")
 
+    def test_previous_client_ordinary_picker_cannot_submit_to_new_day(self):
+        ordinary = self.upload_photo(legacy_day=False)
+        self.config()
+        self.upload_photo(position=1, legacy_day=False, conflict=True)
+        media = apps.get_model("submissions", "SubmissionMedia")
+        self.assertEqual(list(media.objects.values_list("pk", flat=True)), [ordinary])
+        self.upload_photo(position=1, legacy_day=True)
+        self.assertEqual(media.objects.count(), 2)
+
     def test_weekly_upload_retry_uses_completion_time(self):
         client_file_id = uuid.uuid4()
-        self.upload_photo(client_file_id=client_file_id, fail=True)
+        self.upload_photo(client_file_id=client_file_id, fail=True, legacy_day=False)
         media = apps.get_model("submissions", "SubmissionMedia").objects.get(client_upload_id=client_file_id)
         self.assertEqual(media.status, "failed")
         rev = self.config().data["day"]["revision"]

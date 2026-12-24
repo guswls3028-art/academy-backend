@@ -151,13 +151,20 @@ class HomeworkSubmissionMediaCollectionView(APIView):
         if not upload_file:
             raise ValidationError({"file": "파일을 선택해 주세요."})
         upload_failure = None
+        kind = request.data.get("submission_kind")
+        client_id = request.data.get("client_file_id")
+        batch_id = request.data.get("upload_batch_id")
+        # The previous ordinary picker generated a separate batch UUID. Day
+        # photos reused the file UUID. Never grant Day access based on IDs.
+        if kind is None and client_id and batch_id and client_id != batch_id:
+            kind = "ordinary"
         with transaction.atomic():
             if not homework_media_kind_matches(
-                tenant=tenant, homework_id=int(homework_id), kind=request.data.get("submission_kind"),
+                tenant=tenant, homework_id=int(homework_id), kind=kind,
             ):
                 return Response({
                     "code": "HOMEWORK_MEDIA_KIND_CHANGED",
-                    "detail": "과제 제출 방식이 변경되어 파일을 보내지 않았습니다. 과제를 다시 확인해 주세요.",
+                    "detail": "제출 방식이 바뀌어 이 파일은 제출되지 않았습니다. 새로고침 후 주간지 또는 일반 과제에서 다시 제출해 주세요.",
                 }, status=status.HTTP_409_CONFLICT)
             assignment = lock_homework_review_target(
                 tenant=tenant,
@@ -180,8 +187,8 @@ class HomeworkSubmissionMediaCollectionView(APIView):
                     enrollment_id=enrollment_id,
                     homework_id=int(homework_id),
                     upload_file=upload_file,
-                    client_file_id=request.data.get("client_file_id"),
-                    upload_batch_id=request.data.get("upload_batch_id"),
+                    client_file_id=client_id,
+                    upload_batch_id=batch_id,
                     position=request.data.get("position"),
                 )
             except HomeworkMediaUploadFailed as exc:

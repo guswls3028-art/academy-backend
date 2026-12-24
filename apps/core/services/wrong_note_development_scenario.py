@@ -733,6 +733,8 @@ def verify_jsw_photo_marks(staff, student, homework, target, root, day, first):
     media_url = f"submissions/submissions/homework/{homework.pk}/media/"
     data = {**target, "position": 0, "client_file_id": str(uuid.uuid4()), "upload_batch_id": str(uuid.uuid4())}
     files = {"file": ("qa-weekly.png", image, "image/png")}
+    legacy = api(student, "POST", media_url, 409, data=data, files=files)
+    require(legacy["code"] == "HOMEWORK_MEDIA_KIND_CHANGED", "A stale pre-upgrade submission was accepted")
     conflict = api(student, "POST", media_url, 409, data={**data, "submission_kind": "ordinary"}, files=files)
     require(conflict["code"] == "HOMEWORK_MEDIA_KIND_CHANGED", "A stale ordinary submission was accepted")
     media = api(student, "POST", media_url, 201, data={**data, "submission_kind": "weekly_omr"}, files=files)

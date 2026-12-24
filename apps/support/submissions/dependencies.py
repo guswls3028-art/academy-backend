@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 def homework_media_kind_matches(*, tenant, homework_id, kind):
-    """Compare an explicit upload intent with the current assignment type."""
-    if kind is None:  # Older clients use the same media API for both flows.
+    """Compare a known upload intent with the current assignment type."""
+    if kind is None:  # Ambiguous legacy IDs retain the ordinary media API.
         return True
     from apps.domains.homework_results.services.weekly_omr import weekly_omr_enabled
 
