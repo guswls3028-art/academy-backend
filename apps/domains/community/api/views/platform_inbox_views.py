@@ -463,9 +463,28 @@ class PlatformInboxAttachmentDownloadView(APIView):
         return Response({"url": url, "original_name": att.original_name})
 
 
+def _validate_inbox_update(data, current_status, current_memo):
+    if len(str(data.get("admin_memo") or "")) > 2000:
+        return Response({"detail": "내부 메모는 2,000자 이내로 입력해 주세요."}, status=status.HTTP_400_BAD_REQUEST)
+    if "expected_status" not in data and "expected_admin_memo" not in data:
+        return None  # Existing clients have no snapshot.
+    if data.get("expected_status") not in ("open", "resolved") or not isinstance(data.get("expected_admin_memo"), str):
+        return Response(
+            {"detail": "조회한 처리 상태와 내부 메모를 함께 보내 주세요."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if (data["expected_status"], data["expected_admin_memo"]) != (current_status, current_memo):
+        return Response(
+            {"detail": "다른 운영자가 문의를 변경했습니다. 최신 내용을 확인한 뒤 다시 저장해 주세요."},
+            status=status.HTTP_409_CONFLICT,
+        )
+    return None
+
+
 class PlatformInboxLeadDetailView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
+    @transaction.atomic
     def patch(self, request, lead_id):
         if not isinstance(request.data, Mapping):
             return Response(
@@ -473,12 +492,15 @@ class PlatformInboxLeadDetailView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            lead = _lead_queryset().get(pk=lead_id)
+            lead = _lead_queryset().select_for_update(of=("self",)).get(pk=lead_id)
         except LandingConsultRequest.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        error = _validate_inbox_update(request.data, "resolved" if lead.resolved_at else "open", lead.admin_memo)
+        if error is not None:
+            return error
         requested_status = request.data.get("status")
-        if requested_status is not None and requested_status not in {"open", "resolved"}:
+        if requested_status is not None and requested_status not in ("open", "resolved"):
             return Response(
                 {"detail": "status는 open 또는 resolved여야 합니다."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -492,7 +514,7 @@ class PlatformInboxLeadDetailView(APIView):
             lead.resolved_at = None
             update_fields.append("resolved_at")
         if "admin_memo" in request.data:
-            lead.admin_memo = str(request.data.get("admin_memo") or "").strip()[:2000]
+            lead.admin_memo = str(request.data.get("admin_memo") or "").strip()
             update_fields.append("admin_memo")
         if not update_fields:
             return Response(
@@ -501,7 +523,7 @@ class PlatformInboxLeadDetailView(APIView):
             )
         update_fields.append("updated_at")
         lead.save(update_fields=list(dict.fromkeys(update_fields)))
-        record_audit(
+        audit = record_audit(
             request,
             action="inbox.lead_update",
             target_tenant=lead.tenant,
@@ -511,12 +533,16 @@ class PlatformInboxLeadDetailView(APIView):
                 "status": "resolved" if lead.resolved_at else "open",
             },
         )
+        if audit is None:
+            transaction.set_rollback(True)
+            return Response({"detail": "처리 상태를 저장하지 못했습니다."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response(_serialize_lead(lead))
 
 
 class PlatformInboxIncidentDetailView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
+    @transaction.atomic
     def patch(self, request, incident_id):
         if not isinstance(request.data, Mapping):
             return Response(
@@ -524,20 +550,30 @@ class PlatformInboxIncidentDetailView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            incident = OpsAuditLog.objects.select_related("target_tenant").get(
+            # The immutable parent exists even when two operators both see the first open state.
+            incident = OpsAuditLog.objects.select_related("target_tenant").select_for_update(of=("self",)).get(
                 pk=incident_id,
                 action="user_incident.manual",
             )
         except OpsAuditLog.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        current = PlatformInboxIncidentState.objects.filter(incident=incident).first()
+        current_status = current.status if current else "open"
+        current_memo = current.admin_memo if current else ""
+        error = _validate_inbox_update(request.data, current_status, current_memo)
+        if error is not None:
+            return error
         requested_status = str(request.data.get("status") or "").strip().lower()
+        if "expected_status" in request.data and "status" not in request.data and "admin_memo" in request.data:
+            requested_status = current_status
         if requested_status not in {"open", "resolved"}:
             return Response(
                 {"detail": "status는 open 또는 resolved여야 합니다."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        admin_memo = str(request.data.get("admin_memo") or "").strip()[:2000]
+        default_memo = current_memo if "expected_status" in request.data else ""
+        admin_memo = str(request.data.get("admin_memo", default_memo) or "").strip()
         try:
             with transaction.atomic():
                 status_log = record_audit(
