@@ -233,8 +233,9 @@ def booking_availability_for_session(*, tenant, session, enrollments=None):
         counts = _occupancy(session, active, cursor, stop)
         available = max(session.max_participants - sum(counts.values()), 0)
         remaining = {}
+        unassigned_seats = bool(limits) and not counts.keys() <= limits.keys()
         for lid, row in visible.items():
-            free = 0 if counts.keys() - limits.keys() else max(min(limits[lid] - counts[lid], available), 0)
+            free = 0 if unassigned_seats else max(min(limits[lid] - counts[lid], available), 0)
             row["remaining_capacity"] = max(row["remaining_capacity"], free)
             remaining[str(lid)] = free
         if limits:
@@ -244,6 +245,9 @@ def booking_availability_for_session(*, tenant, session, enrollments=None):
             "start_time": cursor.time().strftime("%H:%M"), "end_time": stop.time().strftime("%H:%M"),
             "remaining_capacity": available, **({"lecture_remaining": remaining} if limits else {}),
         })
+    # A prefetched many-to-many relation has no guaranteed order. Keep both
+    # response arrays aligned to the saved limits after membership filtering.
+    visible_limits = [row for row in session.lecture_limits or [] if row["lecture_id"] in visible]
     return {
         "booking_mode": session.booking_mode,
         "interval_minutes": int(session.booking_interval_minutes),
@@ -256,6 +260,6 @@ def booking_availability_for_session(*, tenant, session, enrollments=None):
         "booking_window_state": booking_window_state(session),
         "booking_opens_at": session.booking_opens_at,
         "booking_closes_at": session.booking_closes_at,
-        "lecture_limits": [row for row in session.lecture_limits or [] if row["lecture_id"] in visible],
-        "lecture_availability": list(visible.values()),
+        "lecture_limits": visible_limits,
+        "lecture_availability": [visible[row["lecture_id"]] for row in visible_limits],
     }
