@@ -75,7 +75,10 @@ class ClinicSessionLimitsTest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(SessionParticipant.objects.filter(session_id=sid).count(), 5)
         staff = self._request(f"sessions/{sid}/")
         self.assertEqual(staff["available_slots"], 3)
-        self.assertEqual([r["remaining_capacity"] for r in staff["lecture_availability"]], [0, 3])
+        self.assertEqual(
+            [(r["lecture_id"], r["remaining_capacity"]) for r in staff["lecture_availability"]],
+            [(self.first.pk, 0), (self.second.pk, 3)],
+        )
         self.assertTrue(all(r["enrollment_id"] is None for r in staff["lecture_availability"]))
         self.client.force_authenticate(user=self.students[5].user)
         student = self._request(f"sessions/{sid}/")
@@ -95,6 +98,27 @@ class ClinicSessionLimitsTest(APITestCase, ClinicAPITestMixin):
             "session_ids": [sid], "enrollment_ids": [e.pk for e in self.b_enrollments],
         }, 201)
         self.assertTrue(self._request(f"sessions/{sid}/")["is_full"])
+
+    def test_availability_follows_saved_limit_order_for_staff_and_filtered_students(self):
+        limits = list(reversed(self._limits()))
+        sid = self._create(lecture_limits=limits)["id"]
+        self._request("participants/", {"session": sid, "student": self.students[0].pk}, 201)
+        for suffix in ("", "availability/"):
+            with self.subTest(suffix=suffix):
+                data = self._request(f"sessions/{sid}/{suffix}")
+                self.assertEqual(data["lecture_limits"], limits)
+                self.assertEqual(
+                    [(r["lecture_id"], r["max_participants"], r["remaining_capacity"])
+                     for r in data["lecture_availability"]],
+                    [(self.second.pk, 3, 3), (self.first.pk, 5, 4)],
+                )
+        self.client.force_authenticate(user=self.students[0].user)
+        student = self._request(f"sessions/{sid}/availability/")
+        self.assertEqual(student["lecture_limits"], limits[1:])
+        self.assertEqual(
+            [(r["lecture_id"], r["remaining_capacity"]) for r in student["lecture_availability"]],
+            [(self.first.pk, 4)],
+        )
 
     def test_window_start_inclusive_end_exclusive_and_staff_exemption(self):
         opens = timezone.now() + timedelta(hours=2)

@@ -11,7 +11,7 @@ from rest_framework.test import APITestCase
 from apps.core.models import TenantMembership
 from apps.domains.fees import guides, services
 from apps.domains.fees.models import FeePayment, FeeTemplate, InvoiceItem, StudentFee, StudentInvoice
-from apps.domains.fees.tests.test_payment_lifecycle import FeesTestMixin
+from apps.domains.fees.tests.test_payment_lifecycle import FeesTestMixin, Lecture
 
 
 class InvoiceGuideTests(FeesTestMixin, APITestCase):
@@ -99,6 +99,69 @@ class InvoiceGuideTests(FeesTestMixin, APITestCase):
         self.assertEqual(self.get(self.invoices + "?fee_type=TEXTBOOK")["results"][0]["id"], issued.id)
         legacy.delete()
         self.assertTrue(self.get(f"{self.invoices}{issued.pk}/")["has_textbooks"])
+
+    def test_filters_and_dashboard_keep_issued_types_after_template_edits(self):
+        book = FeeTemplate.objects.create(
+            tenant=self.tenant, name="교재", fee_type="TEXTBOOK", amount=10_000,
+        )
+        tuition = self.make_fee_template(self.tenant)
+        for template in (book, tuition):
+            StudentFee.objects.create(tenant=self.tenant, student=self.student, fee_template=template)
+        result = services.generate_monthly_invoices(self.tenant, 2026, 5, timezone.localdate())
+        self.assertEqual(result, {"created": 1, "skipped": 0, "errors": []})
+        issued = StudentInvoice.objects.get(tenant=self.tenant, billing_month=5)
+        for template, new_type in ((book, "OTHER"), (tuition, "TEXTBOOK")):
+            response = self.client.patch(
+                f"/api/v1/fees/templates/{template.pk}/", {"fee_type": new_type},
+                format="json", **self.headers,
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+
+        path = self.invoices + "?billing_year=2026&billing_month=5&fee_type="
+        for fee_type, ids in (("TUITION", [issued.pk]), ("TEXTBOOK", [issued.pk]), ("OTHER", [])):
+            with self.subTest(fee_type=fee_type):
+                self.assertEqual([r["id"] for r in self.get(path + fee_type)["results"]], ids)
+        self.assertEqual(self.get("/api/v1/fees/dashboard/?year=2026&month=5")["by_fee_type"], [
+            {"fee_type": "TUITION", "total": 100_000},
+            {"fee_type": "TEXTBOOK", "total": 10_000},
+        ])
+        self.client.force_authenticate(self.student.user)
+        lines = self.get(f"{self.student_invoices}{issued.pk}/")["items"]
+        self.assertEqual([line["amount"] for line in lines if line["is_textbook"]], [10_000])
+
+    def test_legacy_classification_groups_unknowns_once_and_scopes_related_rows(self):
+        book = FeeTemplate.objects.create(
+            tenant=self.tenant, name="새 교재", fee_type="TEXTBOOK", amount=100,
+        )
+        self.invoice.items.update(fee_template=book)
+        other = self.make_invoice(self.tenant, self.make_student(self.tenant, 2), total=1_000)
+        other.items.update(issued_fee_type="OTHER")
+        foreign = self.make_invoice(self.other, self.make_student(self.other), total=9_000)
+        InvoiceItem.objects.create(
+            tenant=self.tenant, invoice=foreign, description="잘못 연결된 항목",
+            issued_fee_type="OTHER", amount=9_000,
+        )
+        with self.assertNumQueries(2):
+            stats = services.get_dashboard_stats(self.tenant, 2026, 4)
+        self.assertEqual(stats["by_fee_type"], [{"fee_type": "OTHER", "total": 101_000}])
+        self.assertEqual(self.get(self.invoices + "?fee_type=TEXTBOOK")["count"], 0)
+        self.assertEqual(self.get(self.invoices + "?fee_type=OTHER")["count"], 2)
+
+    def test_equal_lines_count_once_each_without_duplicating_filtered_invoice(self):
+        lecture = Lecture.objects.create(tenant=self.tenant, title="반", name="반", subject="MATH")
+        template = self.make_fee_template(self.tenant, amount=50_000)
+        template.lecture = lecture
+        template.save()
+        self.invoice.items.update(fee_template=template, amount=50_000)
+        InvoiceItem.objects.create(
+            tenant=self.tenant, invoice=self.invoice, fee_template=template,
+            description=template.name, amount=50_000, issued_fee_type="TUITION",
+        )
+        filtered = self.get(self.invoices + f"?lecture={lecture.pk}&fee_type=TUITION")
+        self.assertEqual([row["id"] for row in filtered["results"]], [self.invoice.pk])
+        self.assertEqual(services.get_dashboard_stats(self.tenant, 2026, 4)["by_fee_type"], [
+            {"fee_type": "TUITION", "total": 100_000},
+        ])
 
     def test_public_note_and_proof_exclude_staff_data_and_cross_links(self):
         invoice = self.invoice
