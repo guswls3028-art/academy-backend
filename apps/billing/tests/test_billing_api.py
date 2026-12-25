@@ -19,11 +19,12 @@ B. 원장 API (6개) — TenantResolvedAndOwner/Staff
    12. POST /api/v1/billing/cancel/revoke/
 """
 
-from datetime import date, datetime, timezone as dt_timezone
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.billing.models import Invoice, PaymentTransaction
@@ -139,6 +140,68 @@ class BillingApiTestBase(APITestCase):
 # ══════════════════════════════════════════════
 # A. 플랫폼 관리자 API 테스트
 # ══════════════════════════════════════════════
+
+class TestDashboardDetailLists(BillingApiTestBase):
+    invoices = "/api/v1/billing/admin/invoices/?status=ATTENTION"
+    subscriptions = "/api/v1/billing/admin/tenants/?expiring=7"
+
+    def test_dashboard_details_match_counts_exclusions_and_inclusive_boundaries(self):
+        today = timezone.localdate()
+        excluded = Tenant.objects.create(name="Exempt", code="qa-exempt")
+        inactive = Tenant.objects.create(name="Inactive", code="qa-inactive", is_active=False)
+        off = Tenant.objects.create(name="Disabled", code="qa-disabled")
+        grace = Tenant.objects.create(name="Grace", code="qa-grace")
+        soon = Tenant.objects.create(name="Soon", code="qa-soon")
+        later = Tenant.objects.create(name="Later", code="qa-later")
+        past = Tenant.objects.create(name="Past", code="qa-past")
+        Program.objects.filter(tenant__in=[
+            self.tenant_a, self.tenant_b, excluded, inactive, off, grace, soon, later, past,
+        ]).update(subscription_expires_at=today, subscription_status="active")
+        Program.objects.filter(tenant=off).update(is_active=False)
+        Program.objects.filter(tenant=grace).update(subscription_status="grace")
+        for tenant, days in ((soon, 7), (later, 8), (past, -1)):
+            Program.objects.filter(tenant=tenant).update(subscription_expires_at=today + timedelta(days=days))
+
+        Invoice.objects.filter(pk=self.invoice_a.pk).update(status="OVERDUE")
+        Invoice.objects.filter(pk=self.invoice_b.pk).update(status="FAILED")
+        for tenant, state in ((excluded, "FAILED"), (inactive, "OVERDUE"), (off, "PAID"), (grace, "PENDING")):
+            Invoice.objects.create(
+                tenant=tenant, invoice_number=f"INV-{tenant.code}", status=state, plan="all", billing_mode="AUTO_CARD",
+                supply_amount=100, total_amount=110, period_start=today, period_end=today, due_date=today,
+            )
+
+        TenantMembership.ensure_active(tenant=self.tenant_a, user=self.superuser, role="owner")
+        self.client.force_authenticate(user=self.superuser)
+
+        def get(path):
+            response = self.client.get(path, **self.headers_a)
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+
+        with override_settings(OWNER_TENANT_ID=self.tenant_a.pk, BILLING_EXEMPT_TENANT_IDS={excluded.pk}):
+            summary = get("/api/v1/core/dev/dashboard/")["billing"]
+            programs = get(self.subscriptions)
+            self.assertEqual([p["tenant_code"] for p in programs], [self.tenant_b.code, soon.code])
+            self.assertEqual(len(programs), summary["expiring_7d"])
+            first = get(self.invoices + "&page_size=1")
+            second = get(self.invoices + "&page_size=1&page=2")
+            self.assertEqual(first["count"], 2)
+            self.assertEqual(first["count"], summary["overdue_invoices"])
+            self.assertEqual({row["tenant_code"] for row in first["results"] + second["results"]},
+                             {self.tenant_b.code, inactive.code})
+            self.assertEqual(get(self.invoices + "&tenant=" + self.tenant_b.code)["count"], 1)
+            self.assertEqual(get(self.invoices + "&tenant=" + excluded.code)["count"], 0)
+            self.assertEqual(get("/api/v1/billing/admin/invoices/?status=OVERDUE")["count"], 2)
+            self.assertEqual(get("/api/v1/billing/admin/invoices/")["count"], 6)
+            self.assertIn(excluded.code, [p["tenant_code"] for p in get("/api/v1/billing/admin/tenants/")])
+            invalid = self.client.get("/api/v1/billing/admin/tenants/?expiring=0", **self.headers_a)
+            self.assertEqual(invalid.status_code, 400)
+
+    def test_dashboard_filters_are_superuser_only(self):
+        self.client.force_authenticate(user=self.owner_a)
+        for path in (self.invoices, self.subscriptions):
+            self.assertEqual(self.client.get(path, **self.headers_a).status_code, 403)
+
 
 class TestAdminTenantSubscriptionList(BillingApiTestBase):
     """GET /api/v1/billing/admin/tenants/"""

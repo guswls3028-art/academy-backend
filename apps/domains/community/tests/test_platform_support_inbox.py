@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.apps import apps
@@ -743,6 +744,39 @@ class PlatformSupportInboxTests(TestCase):
             post_id=self.support.id,
         )
         self.assertEqual(reply_response.status_code, 400)
+
+    def test_oldest_order_is_applied_to_each_source_before_pagination(self):
+        path = "/api/v1/community/platform/inbox/"
+        oldest = timezone.now() - timedelta(days=3)
+        LandingConsultRequest.objects.bulk_create([
+            LandingConsultRequest(tenant=self.platform, name="QA", phone="01000000000", source="promo-demo")
+            for _ in range(35)
+        ])
+        LandingConsultRequest.objects.filter(pk=self.lead.pk).update(created_at=oldest)
+        OpsAuditLog.objects.filter(pk=self.incident.pk).update(created_at=oldest)
+        PostEntity.objects.filter(pk__in=[self.support.pk, self.legacy_feedback.pk]).update(created_at=oldest)
+
+        def get(query, user=None):
+            return self._platform_call(PlatformInboxListView.as_view(), self._request(
+                "get", path, user=user or self.platform_owner, tenant=self.platform, query=query,
+            ))
+
+        expected = sorted([
+            (self.lead.pk, "lead"), (self.incident.pk, "incident"),
+            (self.support.pk, "support"), (self.legacy_feedback.pk, "support"),
+        ])
+        rows = []
+        for page in (1, 2):
+            result = get(f"?ordering=oldest&status=open&page_size=2&page={page}")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.data["count"], 40)
+            rows.extend((item["id"], item["source"]) for item in result.data["results"])
+        self.assertEqual(rows, expected)
+        default = get("?type=contact&status=open&page_size=1")
+        self.assertNotEqual(default.data["results"][0]["id"], self.lead.pk)
+        self.assertEqual(get("?ordering=oldest&type=contact&page_size=1").data["results"][0]["id"], self.lead.pk)
+        self.assertEqual(get("?ordering=invalid").status_code, 400)
+        self.assertEqual(get("?ordering=oldest", self.customer_staff).status_code, 403)
 
     def test_old_open_lead_is_not_hidden_by_many_newer_resolved_leads(self):
         resolved_at = timezone.now()

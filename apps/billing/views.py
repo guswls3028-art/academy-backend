@@ -45,6 +45,7 @@ from apps.billing.serializers import (
 from apps.billing.services import (
     bank_transfer_service,
     billing_key_service,
+    dashboard,
     popbill_receipts,
     invoice_service,
     subscription_service,
@@ -74,7 +75,11 @@ class AdminTenantSubscriptionListView(APIView):
     permission_classes = [IsAuthenticated, IsSuperuserOnly]
 
     def get(self, request):
-        programs = Program.objects.select_related("tenant").order_by("tenant__code")
+        expiring = request.query_params.get("expiring")
+        if expiring is not None and expiring != "7":
+            return Response({"detail": "expiring은 7만 지원합니다."}, status=status.HTTP_400_BAD_REQUEST)
+        programs = dashboard.expiring_programs() if expiring == "7" else Program.objects.all()
+        programs = programs.select_related("tenant").order_by("tenant__code")
         data = []
         for p in programs:
             data.append({
@@ -154,15 +159,17 @@ class AdminInvoiceListView(generics.ListAPIView):
     serializer_class = InvoiceListSerializer
 
     def get_queryset(self):
-        qs = Invoice.objects.select_related("tenant").order_by("-created_at", "-id")
-        # 필터링
-        status_filter = self.request.query_params.get("status")
-        if status_filter:
-            qs = qs.filter(status=status_filter.upper())
+        status_filter = self.request.query_params.get("status", "").upper()
+        if status_filter == "ATTENTION":
+            qs = dashboard.invoices_needing_attention()
+        else:
+            qs = Invoice.objects.all()
+            if status_filter:
+                qs = qs.filter(status=status_filter)
         tenant_code = self.request.query_params.get("tenant")
         if tenant_code:
             qs = qs.filter(tenant__code=tenant_code)
-        return qs
+        return qs.select_related("tenant", "bank_transfer_notice").order_by("-created_at", "-id")
 
 
 class AdminInvoiceDetailView(generics.RetrieveAPIView):

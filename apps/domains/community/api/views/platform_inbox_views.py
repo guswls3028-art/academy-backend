@@ -263,7 +263,10 @@ class PlatformInboxListView(APIView):
     def get(self, request):
         inbox_type = (request.query_params.get("type") or "all").strip().lower()
         inbox_status = (request.query_params.get("status") or "all").strip().lower()
+        ordering = (request.query_params.get("ordering") or "").strip().lower()
         query = (request.query_params.get("q") or "").strip().lower()[:100]
+        if ordering and ordering != "oldest":
+            return Response({"detail": "지원하지 않는 문의 정렬입니다."}, status=status.HTTP_400_BAD_REQUEST)
         if inbox_type not in VALID_INBOX_TYPES:
             return Response(
                 {"detail": "type은 all, bug, feedback, contact 중 하나여야 합니다."},
@@ -297,6 +300,11 @@ class PlatformInboxListView(APIView):
             support_qs = landing_design_requests(support_qs)
         lead_qs = _filtered_lead_queryset(inbox_type, inbox_status, query)
         incident_qs = _filtered_incident_queryset(inbox_type, inbox_status, query)
+        if ordering == "oldest":
+            # Limit each source in the same order as the final merge, before pagination.
+            support_qs = support_qs.order_by("created_at", "pk")
+            lead_qs = lead_qs.order_by("created_at", "pk")
+            incident_qs = incident_qs.order_by("created_at", "pk")
         count = support_qs.count() + lead_qs.count() + incident_qs.count()
         candidates: list[dict] = []
         for post in support_qs[:fetch_limit]:
@@ -314,12 +322,10 @@ class PlatformInboxListView(APIView):
             )
             item["_sort_at"] = incident.created_at
             candidates.append(item)
-        candidates.sort(
-            key=lambda item: (
-                item["status"] != "open",
-                -item["_sort_at"].timestamp(),
-            )
-        )
+        if ordering == "oldest":
+            candidates.sort(key=lambda item: (item["_sort_at"], item["id"], item["source"]))
+        else:
+            candidates.sort(key=lambda item: (item["status"] != "open", -item["_sort_at"].timestamp()))
         results = candidates[start:fetch_limit]
         for item in results:
             item.pop("_sort_at", None)

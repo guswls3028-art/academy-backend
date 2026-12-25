@@ -6,7 +6,6 @@
 """
 from datetime import timedelta
 
-from django.conf import settings
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
@@ -14,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.billing.models import Invoice
+from apps.billing.services import dashboard as billing_dashboard
 from apps.core.models import OpsAuditLog, Program, Tenant
 from apps.core.permissions import IsPlatformAdmin
 
@@ -30,15 +30,11 @@ class DevDashboardSummaryView(APIView):
         User = get_user_model()
 
         now = timezone.now()
-        today = timezone.localdate()
         d7 = now - timedelta(days=7)
         d24 = now - timedelta(hours=24)
         d30 = now - timedelta(days=30)
 
-        exempt_ids = list(getattr(settings, "BILLING_EXEMPT_TENANT_IDS", []) or [])
-        owner_id = getattr(settings, "OWNER_TENANT_ID", None)
-        if owner_id is not None and owner_id not in exempt_ids:
-            exempt_ids.append(owner_id)
+        exempt_ids = billing_dashboard.excluded_tenant_ids()
 
         # ── Tenants ──
         # Tenant 모델은 created_at 필드 미보유 → Program(자동 생성됨)의 created_at을 대용.
@@ -52,27 +48,16 @@ class DevDashboardSummaryView(APIView):
         )
 
         # ── Billing ──
-        program_qs = Program.objects.exclude(tenant_id__in=exempt_ids).filter(
-            tenant__is_active=True,
-            is_active=True,
-        )
         active_programs = [
             program
-            for program in program_qs.filter(
-                subscription_status="active",
+            for program in billing_dashboard.active_programs().filter(
                 plan=Program.Plan.ALL,
             ).only("plan", "monthly_price", "created_at")
             if program.is_billing_price_ready
         ]
         mrr_amounts = Program.aggregate_monthly_amounts(active_programs)
-        expiring_7d = program_qs.filter(
-            subscription_status="active",
-            subscription_expires_at__lte=today + timedelta(days=7),
-            subscription_expires_at__gte=today,
-        ).count()
-        overdue_invoices = Invoice.objects.filter(
-            status__in=["OVERDUE", "FAILED"],
-        ).exclude(tenant_id__in=exempt_ids).count()
+        expiring_7d = billing_dashboard.expiring_programs().count()
+        overdue_invoices = billing_dashboard.invoices_needing_attention().count()
         paid_30d = Invoice.objects.filter(
             status="PAID",
             paid_at__gte=d30,
