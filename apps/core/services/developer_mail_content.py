@@ -30,18 +30,26 @@ CODE_LABEL = (
     r"(?:인증|보안|확인|일회용)\s*(?:번호|코드)|(?<![a-z])(?:otp|pin)(?:[ _-]?(?:번호|코드|code))?"
     r"|(?:verification|security|auth|one[_ -]?time|reset)[_ -]?code"
 )
-CREDENTIAL = re.compile(
-    # Pasted codes may precede the label, or be grouped by spaces.
-    rf"(?<![\d.-])\d{{4,8}}(?=(?:[이가은는](?:\([이가은는]\))?\s*|\s+is (?:your )?)(?:{CODE_LABEL}))"
-    r"|(?:\[?(?:(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)|pass(?:word|code)|(?<![a-z])pwd?"
+SECRET_LABEL = (
+    r"(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)|pass(?:word|code)|(?<![a-z])pwd?"
     rf"|{CODE_LABEL}|토큰|(?:(?:access|refresh|reset|id)[_ -]?)?token"
-    r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature)"
+    r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature"
+)
+CREDENTIAL = re.compile(
+    # A pasted standalone code, or one before its label. Don't eat the end of a phone number.
+    r"(?m:^[^\S\n]*\d{6}[^\S\n]*$)"
+    rf"|(?<![\d.-])(?<!\d )\d{{4,8}}(?=(?:[이가은는](?:\([이가은는]\))?\s*|\s+(?:is (?:your )?)?)(?:{CODE_LABEL}))"
+    rf"|(?:\[?(?:{SECRET_LABEL})"
     r"""(?:["'\]]|은|는|이|가|을|를)?(?:\s*\((?:\d{1,2}\s*자리|임시)\)|\s+\d{1,2}\s*자리)?"""
     # Preserve normal support questions about a password or a missing code.
-    r"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:변경|찾|재설정|오류|문의|입력|발급|발송|전송|미?수신"
-    r"""|어떻게|안|오지|못|잊|맞나요|reset\b|change\b)[가-힣]*(?:\s|[.?!]|$))|(?=[\d"'‘“(]))"""
+    rf"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:{SECRET_LABEL})[은는이가을를]?[:=\s])"
+    r"(?!(?:변경|찾|재설정|오류|문의|입력|발급|발송|전송|미?수신"
+    r"|어떻게|안|오지|못|잊|맞나요|틀|\d{1,2}\s*자리|reset\b|change\b)[가-힣]*(?:\s|[.?!]|$))"
+    r"(?!01\d[ .-]?\d{3,4}[ .-]?\d{4}(?:\(으\)|으)?로\s+(?:발송|전송))"
+    r"""|(?=[\d"'‘“(\[])(?!\d[a-z0-9._%+-]*@))"""
     r"(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
-    r"""(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|\d{2,4} \d{3,4}(?: \d{4})?(?!\d)|\d(?: \d){3,7}(?!\d)"""
+    r"""(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|\[[^\]]*\]"""
+    r"|\d{2,4}\s+\d{3,4}(?:\s+\d{4})?(?!\d)|\d(?:\s+\d){3,7}(?!\d)|\d{2}(?:\s+\d{2}){1,3}(?!\d)"
     r"|(?:\([^\n)]*\)|[^\s()])+)"
     r"|eyJ[\w-]+\.[\w-]+\.[\w-]+"
     # Pasted connection strings can omit the scheme. Don't treat their passwords as addresses.

@@ -140,6 +140,21 @@ class DeveloperMailContentTests(TestCase):
         [entry] = mail_details([DeveloperMailEvent.objects.get()])
         self.assertEqual(entry[2:], ["재설정 [가림]", "신청자  QA [가림]\n연락처  [가림]\n(작성한 본문 없음)"])
 
+    def test_credentials_in_ticket_title_and_followup_preserve_neighboring_contacts(self):
+        ticket = PostEntity.objects.create(
+            tenant=self.school, support_kind="bug", title="[BUG] 인증번호는 123 456 qa@example.test",
+            content="문자로 받은 123456 인증번호\n비밀번호： [a b c] 연락처: 010-0000-0000",
+        )
+        PostReply.objects.create(
+            tenant=self.school, post=ticket,
+            content="인증번호 12-34-56<br>비밀번호: qa-secret! 연락처: 010-0000-0000 qa@example.test",
+        )
+        original, reply = mail_details(list(DeveloperMailEvent.objects.order_by("pk")))
+        self.assertEqual(original[2], "[가림] qa@example.test")
+        self.assertEqual(reply[2], original[2])
+        self.assertEqual(original[3], "문자로 받은 [가림] 인증번호\n[가림] 연락처: 010-0000-0000")
+        self.assertEqual(reply[3], "[가림]\n[가림] 연락처: 010-0000-0000 qa@example.test")
+
     def test_whole_credentials_hidden_and_surrounding_prose_preserved(self):
         for example in (
             "토큰: Bearer SAMPLE", "Authorization: Bearer FAKE", "Authorization: Basic c2FtcGxl",
@@ -150,6 +165,7 @@ class DeveloperMailContentTests(TestCase):
             "verification_code:123456", 'password="two words"', "reset_token=qa-key", "X-Amz-Signature=abc",
             "비밀번호 : ui#Q(A)123", "인증번호: 1 2 3 4 5 6", "OTP 번호: 123456", "비밀번호: 010 0000 0000",
             "인증번호(6자리): 123456", "[인증번호] 123456", "암호: qa@example.test", "비밀번호\u200b: qa-secret",
+            "비밀번호가 [a b c]", "인증번호는 [123 456]", "인증번호 12 34 56", "OTP 123\n456",
         ):
             with self.subTest(example=example):
                 self.assertEqual(plain(f"로그인오류({example})입니다"), "로그인오류([가림])입니다")
@@ -157,10 +173,15 @@ class DeveloperMailContentTests(TestCase):
             "비밀번호 변경 오류입니다", "인증번호가 안 와요", "비밀번호는 어떻게 바꾸나요?",
             "qa+tag@example.test", "qa.team@sub.example.test", "010-0000-0000", "+82 10 0000 0000",
             "인증번호가 오지 않아요. 문의:otp-help@example.test", "비밀번호를 잊었어요", "www.qa@example.test",
+            "비밀번호가 틀렸다고 나옵니다", "인증번호가 010-0000-0000(으)로 발송되었습니다.",
+            "주문번호 123456", "학생 1234명", "20261225", "01000000000", "otp123@example.test",
+            "인증번호가 6자리인데 안 옵니다",
             "A" * 10_000, "a." * 5_000,
         ):
             self.assertEqual(plain(message), message)
         self.assertEqual(plain("010 0000 0000 인증번호 123456"), "010 0000 0000 [가림]")
+        self.assertEqual(plain("인증 문의\n  123456  \n전화 010-0000-0000"), "인증 문의\n[가림]\n전화 010-0000-0000")
+        self.assertEqual(plain("１２３４５６"), "[가림]")
         self.assertEqual(plain("ops:qa-secret@db.example.test:5432 문의:qa@example.test"), "[가림] 문의:qa@example.test")
 
     def test_code_questions_and_reset_links_do_not_expose_secrets(self):
