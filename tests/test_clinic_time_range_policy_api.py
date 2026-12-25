@@ -5,12 +5,15 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.db import close_old_connections, connection
 from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.core.models import TenantMembership
 from apps.domains.clinic.models import SessionParticipant
 from apps.domains.clinic.services.lifecycle import booking_availability_for_session, create_participant
+from apps.domains.clinic.test_support import create_clinic_session_fixture
+from apps.domains.lectures.models import Section
 from apps.domains.messaging.models import NotificationLog, ScheduledNotification
 from tests.clinic_fixtures import ClinicAPITestMixin
 
@@ -249,6 +252,42 @@ class ClinicTimeRangePolicyAPITest(APITestCase, ClinicAPITestMixin):
         self.assertEqual(fixed.booking_mode, "fixed_slot")
         self.assertIsNone(participant.booking_start_time)
         self.assertIsNone(participant.booking_end_time)
+
+    def test_session_section_reads_are_bounded_for_staff_and_students(self):
+        section = Section.objects.create(
+            tenant=self.tenant, lecture=self.data["lecture"], label="A", section_type="CLINIC",
+            day_of_week=self.session.date.weekday(), start_time=datetime.time(10),
+        )
+        expected = {self.session.pk: (None, None, None)}
+
+        def add_session(hour):
+            slot = create_clinic_session_fixture(
+                tenant=self.tenant, section=section, date=self.session.date,
+                start_time=datetime.time(hour), location="101호", max_participants=10,
+            )
+            expected[slot.pk] = (section.pk, section.label, section.section_type)
+
+        def read_sessions(user):
+            self.client.force_authenticate(user=user)
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get("/api/v1/clinic/sessions/", **self._headers())
+            self.assertEqual(response.status_code, 200, response.data)
+            rows = response.data if isinstance(response.data, list) else response.data["results"]
+            self.assertEqual({
+                row["id"]: (row["section"], row["section_label"], row["section_type"])
+                for row in rows
+            }, expected)
+            return len(queries)
+
+        users = (self.admin, self.students[0].user)
+        add_session(10)
+        for user in users:
+            read_sessions(user)  # Warm permission lookups before comparing request sizes.
+        small = [read_sessions(user) for user in users]
+        for hour in range(11, 19):
+            add_session(hour)
+        large = [read_sessions(user) for user in users]
+        self.assertEqual(large, small)
 
     def test_range_list_and_tree_stay_open_when_total_bookings_exceed_capacity(self):
         for student, start, end in zip(

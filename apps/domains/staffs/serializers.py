@@ -23,6 +23,7 @@ from academy.adapters.db.django import repositories_staffs as staff_repo
 from academy.adapters.db.django import repositories_teachers as teacher_repo
 from academy.adapters.db.django import repositories_students as students_repo
 from academy.adapters.db.django import repositories_core as core_repo
+from .selectors import staff_display_role
 
 User = get_user_model()
 
@@ -291,19 +292,9 @@ class StaffListSerializer(serializers.ModelSerializer):
         # Account-backed staff use TenantMembership as the role SSOT.
         # Legacy rows without an account retain the name/phone compatibility lookup.
         membership_roles = self.context.get("membership_roles")
-        if membership_roles is not None and getattr(obj, "user_id", None):
-            membership_role = membership_roles.get(obj.user_id)
-            if membership_role == "teacher":
-                return "TEACHER"
-            if membership_role in ("staff", "admin"):
-                return "ASSISTANT"
-            if membership_role == "owner":
-                return "OWNER"
         teacher_keys = self.context.get("teacher_keys")
-        if teacher_keys is not None:
-            if (obj.name, obj.phone or "") in teacher_keys:
-                return "TEACHER"
-            return "ASSISTANT"
+        if membership_roles is not None and teacher_keys is not None:
+            return staff_display_role(obj, membership_roles=membership_roles, teacher_keys=teacher_keys)
         # 컨텍스트가 없는 경우(단독 사용): 안전한 폴백.
         if getattr(obj, "user_id", None):
             if core_repo.membership_exists_staff(obj.tenant, obj.user, staff_roles=("owner",)):
@@ -322,7 +313,8 @@ class StaffListSerializer(serializers.ModelSerializer):
             if membership_roles is not None and getattr(obj, "user_id", None)
             else None
         )
-        if membership_role is None and getattr(obj, "user_id", None):
+        # An absent id in the page's complete map means no active membership.
+        if membership_roles is None and getattr(obj, "user_id", None):
             membership = core_repo.membership_get(obj.tenant, obj.user)
             membership_role = membership.role if membership else None
         account_role = {

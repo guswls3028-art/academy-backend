@@ -55,13 +55,14 @@ from ..serializers import (
 )
 from ..services import start_work_record
 from ..selectors import (
+    active_staff_roles,
     current_work_record_for_staff,
     open_work_records_for_tenant,
+    staff_display_role,
     work_current_status,
     work_records_for_staff_range,
 )
 from academy.adapters.db.django import repositories_staffs as staff_repo
-from academy.adapters.db.django import repositories_core as core_repo
 from academy.adapters.db.django import repositories_teachers as teacher_repo
 from ..filters import StaffFilter
 from apps.core.models import TenantMembership
@@ -119,49 +120,43 @@ class StaffViewSet(viewsets.ModelViewSet):
                 qs = qs.exclude(user_id__in=owner_user_ids)
         return qs
 
-    def get_serializer_context(self):
-        # list action role lookup uses memberships as SSOT for account-backed
-        # staff, plus a legacy Teacher key set for rows without an account.
-        ctx = super().get_serializer_context()
-        if self.action == "list":
-            tenant = getattr(self.request, "tenant", None)
-            if tenant:
-                ctx["membership_roles"] = dict(
-                    TenantMembership.objects.filter(
-                        tenant=tenant,
-                        is_active=True,
-                    )
-                    .values_list("user_id", "role")
-                )
-                ctx["teacher_keys"] = self._unambiguous_legacy_teacher_keys(
-                    tenant
-                )
-        return ctx
-
-    def _unambiguous_legacy_teacher_keys(self, tenant):
-        staff_key_counts = {
-            (row["name"], row["phone"] or ""): row["row_count"]
-            for row in (
-                Staff.objects.filter(tenant=tenant, user__isnull=True)
-                .values("name", "phone")
-                .annotate(row_count=Count("id"))
-            )
+    def _role_context(self, tenant, staffs):
+        roles = active_staff_roles(tenant=tenant, staffs=staffs)
+        names = {
+            s.name for s in staffs
+            if roles.get(s.user_id) not in ("teacher", "staff", "admin", "owner")
         }
         return {
-            key
-            for key in teacher_repo.teacher_name_phone_keys_tenant(tenant)
-            if staff_key_counts.get(key) == 1
+            "membership_roles": roles,
+            "teacher_keys": self._unambiguous_legacy_teacher_keys(tenant, names) if names else set(),
         }
 
+    def _unambiguous_legacy_teacher_keys(self, tenant, names):
+        # Check duplicates across the whole tenant, including other pages.
+        unique_keys = {
+            (row["name"], row["phone"] or "")
+            for row in (
+                Staff.objects.filter(tenant=tenant, user__isnull=True, name__in=names)
+                .values("name", "phone")
+                .annotate(row_count=Count("id"))
+                .filter(row_count=1)
+            )
+        }
+        if not unique_keys:
+            return set()
+        return unique_keys & teacher_repo.teacher_name_phone_keys_tenant(tenant, names=names)
+
     def list(self, request, *args, **kwargs):
-        response = super().list(request, *args, **kwargs)
-        tenant = getattr(request, "tenant", None)
-        owner = _owner_display_for_tenant(tenant, request)
-        # Pagination 없으면 response.data 가 list 이므로 dict 로 감싼 뒤 owner 추가
-        if isinstance(response.data, list):
-            response.data = {"results": response.data, "owner": owner}
-        else:
-            response.data["owner"] = owner
+        tenant = request.tenant
+        # This serializer needs only user_id. Detail and write actions still load the user.
+        queryset = self.filter_queryset(self.get_queryset().select_related(None))
+        page = self.paginate_queryset(queryset)
+        staffs = page if page is not None else list(queryset)
+        context = self.get_serializer_context()
+        context.update(self._role_context(tenant, staffs))
+        rows = self.get_serializer(staffs, many=True, context=context).data
+        response = self.get_paginated_response(rows) if page is not None else Response({"results": rows})
+        response.data["owner"] = _owner_display_for_tenant(tenant, request)
         return response
 
     @extend_schema(
@@ -191,17 +186,9 @@ class StaffViewSet(viewsets.ModelViewSet):
                 | Exists(PayrollSnapshot.objects.filter(**scope, year=year, month=month))
                 | Exists(WorkMonthLock.objects.filter(**scope, year=year, month=month, is_locked=True))
             )
-            .select_related("user")
         )
         staff_ids = [staff.id for staff in staffs]
-        user_ids = [staff.user_id for staff in staffs if staff.user_id]
-        membership_roles = dict(
-            TenantMembership.objects.filter(
-                tenant=tenant,
-                user_id__in=user_ids,
-                is_active=True,
-            ).values_list("user_id", "role")
-        )
+        membership_roles = active_staff_roles(tenant=tenant, staffs=staffs)
 
         work_by_staff = {
             row["staff_id"]: row
@@ -671,44 +658,6 @@ class StaffViewSet(viewsets.ModelViewSet):
             payload = staff_identity_snapshot(tenant=request.tenant, user=request.user)
         return Response(payload)
 
-    def _staff_display_role(
-        self,
-        tenant,
-        staff,
-        *,
-        membership_roles=None,
-        teacher_keys=None,
-    ) -> str:
-        """직원관리 목록·헤더 근무자 아바타와 동일한 직급 판별: owner(대표) / TEACHER(강사) / ASSISTANT(조교)."""
-        if getattr(staff, "user_id", None):
-            membership_role = (
-                membership_roles.get(staff.user_id)
-                if membership_roles is not None
-                else None
-            )
-            if membership_roles is None:
-                membership = core_repo.membership_get(tenant, staff.user)
-                membership_role = membership.role if membership else None
-            if membership_role == "owner":
-                return "owner"
-            if membership_role == "teacher":
-                return "TEACHER"
-            if membership_role in ("staff", "admin"):
-                return "ASSISTANT"
-        from academy.adapters.db.django import repositories_teachers as teacher_repo
-        is_teacher = (
-            (staff.name, staff.phone or "") in teacher_keys
-            if teacher_keys is not None
-            else teacher_repo.teacher_exists_tenant_name_phone(
-                tenant,
-                staff.name,
-                staff.phone or "",
-            )
-        )
-        if is_teacher:
-            return "TEACHER"
-        return "ASSISTANT"
-
     @extend_schema(responses=CurrentlyWorkingStaffSerializer(many=True))
     @action(
         detail=False,
@@ -723,50 +672,25 @@ class StaffViewSet(viewsets.ModelViewSet):
         tenant = getattr(request, "tenant", None)
         if not tenant:
             return Response([])
-        records = open_work_records_for_tenant(tenant=tenant)
-        seen_staff = set()
-        record_by_staff = {}
-        for rec in records:
-            if rec.staff_id not in seen_staff:
-                seen_staff.add(rec.staff_id)
-                record_by_staff[rec.staff_id] = rec
-        staff_ids = list(record_by_staff.keys())
-        staffs = list(
-            Staff.objects.filter(id__in=staff_ids)
-            .select_related("user")
-            .only("id", "name", "phone", "tenant_id", "user_id")
-        )
-        user_ids = [staff.user_id for staff in staffs if staff.user_id]
-        membership_roles = dict(
-            TenantMembership.objects.filter(
-                tenant=tenant,
-                user_id__in=user_ids,
-                is_active=True,
-            ).values_list("user_id", "role")
-        )
-        teacher_keys = self._unambiguous_legacy_teacher_keys(tenant)
+        # The open-record constraint guarantees one row per staff member.
+        records = list(open_work_records_for_tenant(tenant=tenant))
+        roles = self._role_context(tenant, [rec.staff for rec in records])
         out = []
-        for s in staffs:
-            try:
-                role = self._staff_display_role(
-                    tenant,
-                    s,
-                    membership_roles=membership_roles,
-                    teacher_keys=teacher_keys,
-                )
-            except Exception:
-                role = "ASSISTANT"
-            rec = record_by_staff.get(s.id)
-            item = {"staff_id": s.id, "staff_name": s.name, "role": role}
-            if rec:
-                item["date"] = rec.date.isoformat()
-                item["started_at"] = rec.start_time.strftime("%H:%M:%S") if hasattr(rec.start_time, "strftime") else str(rec.start_time)
-                item["work_type"] = rec.work_type_id
-                item["work_type_name"] = rec.work_type.name
-                item["break_minutes"] = getattr(rec, "break_minutes", 0) or 0
-                item["break_total_seconds"] = getattr(rec, "break_total_seconds", 0) or (item["break_minutes"] * 60)
-                if getattr(rec, "current_break_started_at", None):
-                    item["break_started_at"] = rec.current_break_started_at.isoformat()
+        for rec in records:
+            role = staff_display_role(rec.staff, **roles)
+            item = {
+                "staff_id": rec.staff_id,
+                "staff_name": rec.staff.name,
+                "role": "owner" if role == "OWNER" else role,
+                "date": rec.date.isoformat(),
+                "started_at": rec.start_time.strftime("%H:%M:%S"),
+                "work_type": rec.work_type_id,
+                "work_type_name": rec.work_type.name,
+                "break_minutes": rec.break_minutes,
+                "break_total_seconds": rec.break_total_seconds or rec.break_minutes * 60,
+            }
+            if rec.current_break_started_at:
+                item["break_started_at"] = rec.current_break_started_at.isoformat()
             out.append(item)
         return Response(out)
 
