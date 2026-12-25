@@ -149,22 +149,26 @@ class DeveloperMailContentTests(TestCase):
             "인증번호: 010-0000-0000", "인증번호\n123 456", "인증번호123456", "OTP is 123456",
             "verification_code:123456", 'password="two words"', "reset_token=qa-key", "X-Amz-Signature=abc",
             "비밀번호 : ui#Q(A)123", "인증번호: 1 2 3 4 5 6", "OTP 번호: 123456", "비밀번호: 010 0000 0000",
+            "인증번호(6자리): 123456", "[인증번호] 123456", "암호: qa@example.test", "비밀번호\u200b: qa-secret",
         ):
             with self.subTest(example=example):
                 self.assertEqual(plain(f"로그인오류({example})입니다"), "로그인오류([가림])입니다")
         for message in (
             "비밀번호 변경 오류입니다", "인증번호가 안 와요", "비밀번호는 어떻게 바꾸나요?",
             "qa+tag@example.test", "qa.team@sub.example.test", "010-0000-0000", "+82 10 0000 0000",
+            "인증번호가 오지 않아요. 문의:otp-help@example.test", "비밀번호를 잊었어요", "www.qa@example.test",
             "A" * 10_000, "a." * 5_000,
         ):
             self.assertEqual(plain(message), message)
         self.assertEqual(plain("010 0000 0000 인증번호 123456"), "010 0000 0000 [가림]")
+        self.assertEqual(plain("ops:qa-secret@db.example.test:5432 문의:qa@example.test"), "[가림] 문의:qa@example.test")
 
     def test_code_questions_and_reset_links_do_not_expose_secrets(self):
         for message in (
             "비밀번호가 한글123456 맞나요?", "인증번호는 123456인가요?", "123456이 인증번호 맞나요?",
             "123456 is your verification code", "https://example.test/reset?token=123456",
             "example.test/?signature=123456", "인증<br>번호: <b>123456</b>", "/password/reset/123456",
+            "123456은(는) 인증 코드입니다", "재설정 https://example.test/r/123456?email=qa@example.test",
         ):
             with self.subTest(message=message):
                 self.assertNotIn("123456", plain(message, html=True))

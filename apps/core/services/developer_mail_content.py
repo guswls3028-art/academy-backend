@@ -32,25 +32,27 @@ CODE_LABEL = (
 )
 CREDENTIAL = re.compile(
     # Pasted codes may precede the label, or be grouped by spaces.
-    rf"(?<![\d.-])\d{{4,8}}(?=(?:[이가은는]\s*|\s+is (?:your )?)(?:{CODE_LABEL}))"
-    r"|(?:(?:(?:임시\s*)?(?:비밀\s*번호|비번|패스워드)|pass(?:word|code)|(?<![a-z])pwd?"
+    rf"(?<![\d.-])\d{{4,8}}(?=(?:[이가은는](?:\([이가은는]\))?\s*|\s+is (?:your )?)(?:{CODE_LABEL}))"
+    r"|(?:\[?(?:(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)|pass(?:word|code)|(?<![a-z])pwd?"
     rf"|{CODE_LABEL}|토큰|(?:(?:access|refresh|reset|id)[_ -]?)?token"
     r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature)"
-    r"""(?:["'\]]|은|는|이|가|을|를)?"""
+    r"""(?:["'\]]|은|는|이|가|을|를)?(?:\s*\((?:\d{1,2}\s*자리|임시)\)|\s+\d{1,2}\s*자리)?"""
     # Preserve normal support questions about a password or a missing code.
     r"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:변경|찾|재설정|오류|문의|입력|발급|발송|전송|미?수신"
-    r"""|어떻게|안|맞나요|reset\b)[가-힣]*(?:\s|[.?!]|$))|(?=[\d"'‘“(]))"""
+    r"""|어떻게|안|오지|못|잊|맞나요|reset\b|change\b)[가-힣]*(?:\s|[.?!]|$))|(?=[\d"'‘“(]))"""
     r"(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
     r"""(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|\d{2,4} \d{3,4}(?: \d{4})?(?!\d)|\d(?: \d){3,7}(?!\d)"""
     r"|(?:\([^\n)]*\)|[^\s()])+)"
     r"|eyJ[\w-]+\.[\w-]+\.[\w-]+"
+    # Pasted connection strings can omit the scheme. Don't treat their passwords as addresses.
+    r"|(?<![\w.-])[a-z0-9_.-]{1,64}:[^\s/@]+@[a-z0-9.-]+:\d+"
     r"|/(?:reset[-_]?password|password[-_/]?reset|reset|verify|magic[-_]?link)/[^\s<>]+",
     re.I,
 )
 LINK_OR_EMAIL = re.compile(
-    r"(?:[a-z]{1,16}://|www\.)[^\s<>]+"
     # Keep an address as a unit so neither its local part nor its domain is treated as a link.
-    r"|(?P<email>(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}(?![a-z0-9/?#-]))"
+    r"(?P<email>(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}(?![a-z0-9/?#-]))"
+    r"|(?:[a-z]{1,16}://|www\.)[^\s<>]+"
     r"|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}(?![a-z0-9-])(?:[/?#]\S*)?",
     re.I,
 )
