@@ -26,16 +26,32 @@ MESSAGING_STATES = {
     "messaging_queue_ack_failed": "전송 작업의 완료 기록에 실패했습니다.",
     "class_attendance_admission_failed": "출석 알림 예약에 실패했습니다.",
 }
-HIDDEN = re.compile(
-    # Consume the authentication scheme together with its value, including pasted headers.
-    r"(?:(?:비밀\s*번호|비번|password|인증\s*(?:번호|코드)|OTP|토큰|(?:access[_ -]?|refresh[_ -]?)?token"
-    r"|api[_ -]?key|authorization)(?:은|는|이|가)?"
-    r"(?:\s*[:=]\s*|\s+(?=[^\s가-힣]))(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
-    r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s,;()<>]+)"""
-    r"|(?:[a-z]{1,16}://|www\.)[^\s<>]+"
-    r"|(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}"
-    r"|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}(?![a-z0-9-])(?:[/?#]\S*)?"
-    r"|(?:\+?82[\s().-]*)?(?:0?\d{1,3}[\s().-]*)?\d{3,4}[\s.-]*\d{4}",
+CODE_LABEL = (
+    r"(?:인증|보안|확인|일회용)\s*(?:번호|코드)|(?<![a-z])(?:otp|pin)(?:[ _-]?(?:번호|코드|code))?"
+    r"|(?:verification|security|auth|one[_ -]?time|reset)[_ -]?code"
+)
+CREDENTIAL = re.compile(
+    # Pasted codes may precede the label, or be grouped by spaces.
+    rf"(?<![\d.-])\d{{4,8}}(?=(?:[이가은는]\s*|\s+is (?:your )?)(?:{CODE_LABEL}))"
+    r"|(?:(?:(?:임시\s*)?(?:비밀\s*번호|비번|패스워드)|pass(?:word|code)|(?<![a-z])pwd?"
+    rf"|{CODE_LABEL}|토큰|(?:(?:access|refresh|reset|id)[_ -]?)?token"
+    r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature)"
+    r"""(?:["'\]]|은|는|이|가|을|를)?"""
+    # Preserve normal support questions about a password or a missing code.
+    r"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:변경|찾|재설정|오류|문의|입력|발급|발송|전송|미?수신"
+    r"""|어떻게|안|맞나요|reset\b)[가-힣]*(?:\s|[.?!]|$))|(?=[\d"'‘“(]))"""
+    r"(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
+    r"""(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|\d{2,4} \d{3,4}(?: \d{4})?(?!\d)|\d(?: \d){3,7}(?!\d)"""
+    r"|(?:\([^\n)]*\)|[^\s()])+)"
+    r"|eyJ[\w-]+\.[\w-]+\.[\w-]+"
+    r"|/(?:reset[-_]?password|password[-_/]?reset|reset|verify|magic[-_]?link)/[^\s<>]+",
+    re.I,
+)
+LINK_OR_EMAIL = re.compile(
+    r"(?:[a-z]{1,16}://|www\.)[^\s<>]+"
+    # Keep an address as a unit so neither its local part nor its domain is treated as a link.
+    r"|(?P<email>(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}(?![a-z0-9/?#-]))"
+    r"|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}(?![a-z0-9-])(?:[/?#]\S*)?",
     re.I,
 )
 
@@ -49,7 +65,16 @@ def plain(value, *, html=False):
             return "(서식을 변환할 수 없어 운영함에서 확인이 필요합니다.)"
     value = unicodedata.normalize("NFKC", value)
     value = "".join(c for c in value.replace("\t", " ") if c == "\n" or not unicodedata.category(c).startswith("C"))
-    return HIDDEN.sub("[가림]", value).replace("<", "〈").replace(">", "〉").strip()
+    value = CREDENTIAL.sub("[가림]", value)
+    value = LINK_OR_EMAIL.sub(lambda match: match["email"] or "[가림]", value)
+    return value.replace("<", "〈").replace(">", "〉").strip()
+
+
+def consult_body(lead):
+    """Only submitted contact fields from a consented platform inquiry, never account data."""
+    name = " ".join(plain(lead.name).split())
+    phone = " ".join(plain(lead.phone).split())
+    return f"신청자  {name}\n연락처  {phone}\n{plain(lead.message) or '(작성한 본문 없음)'}"
 
 
 def _reference(event):
@@ -91,9 +116,9 @@ def _sources(events):
     if owner:
         for lead in LandingConsultRequest.objects.filter(
             pk__in=keys(CONTACT), tenant_id=owner, source__in=CONTACT.values(), privacy_agreed=True,
-        ).only("source", "interest", "message", "created_at"):
+        ).only("source", "name", "phone", "interest", "message", "created_at"):
             kind = "demo" if lead.source == "promo-demo" else "contact"
-            yield (kind, str(lead.pk), owner), (lead.created_at, lead.interest, lead.message, False)
+            yield (kind, str(lead.pk), owner), (lead.created_at, lead.interest, lead, False)
 
     for post in PostEntity.objects.filter(
         platform_support_q(), pk__in=keys(TICKETS | {"support"}), post_type="board",
@@ -134,7 +159,10 @@ def mail_details(events, *, limit_batch=False):
             continue
         at, title, body, html = source
         title = " ".join(plain(title).split())
-        body = plain(body, html=html) or "(작성한 본문 없음)"
+        if isinstance(body, LandingConsultRequest):
+            body = consult_body(body)
+        else:
+            body = plain(body, html=html) or "(작성한 본문 없음)"
         entry = [event.kind, timezone.localtime(at).strftime("%Y-%m-%d %H:%M"), title, body]
         if len(json.dumps(entry, ensure_ascii=False).encode()) > CONTENT_BYTES - 64:
             entry[3] = body[:2600] + "\n… 긴 글의 나머지는 문의 운영함에서 확인해 주세요."

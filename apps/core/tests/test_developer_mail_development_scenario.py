@@ -3,7 +3,7 @@ from unittest.mock import patch
 from django.core.management.base import CommandError
 from django.test import TestCase
 
-from apps.core.models import DeveloperMailEvent, PlatformPushOutbox, Tenant, User
+from apps.core.models import DeveloperMailEvent, LandingConsultRequest, PlatformPushOutbox, Tenant, User
 from apps.core.services import developer_mail_development_scenario as scenario
 from apps.domains.community.models import PostEntity
 
@@ -15,6 +15,7 @@ class DeveloperMailDevelopmentTests(TestCase):
         self.assertFalse(Tenant.objects.filter(code__startswith="qa-mail-").exists())
         self.assertFalse(User.objects.filter(username__startswith="qa-mail-").exists())
         self.assertFalse(PostEntity.objects.exists())
+        self.assertFalse(LandingConsultRequest.objects.exists())
         self.assertFalse(PlatformPushOutbox.objects.exists())
 
     def test_non_development_runtime_rejected_before_writes(self):

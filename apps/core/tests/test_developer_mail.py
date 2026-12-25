@@ -81,14 +81,19 @@ class DeveloperMailTests(TestCase):
         with self.settings(OWNER_TENANT_ID=tenant.pk):
             LandingConsultRequest.objects.create(
                 tenant=tenant, source="promo-contact", privacy_agreed=True,
-                name="secret-name", phone="01000000000", interest="강의 개설",
-                message="요일별 명단이 달라요. 010-0000-0000",
+                name="QA 신청자", phone="01000000000", interest="강의 개설",
+                message="요일별 명단이 달라요. 010-0000-0000 qa@example.test 비밀번호: qa-secret 인증번호 123456",
             )
+            private = ("QA 신청자", "01000000000", "010-0000-0000", "qa@example.test", "요일별")
+            queued = str(list(DeveloperMailEvent.objects.values()))
+            for value in private:
+                self.assertNotIn(value, queued)
 
             def command(instance, image, operation, *, public_key=None):
                 with patch.dict(os.environ, ACADEMY_MAIL_PUBLIC_KEY=public_key or ""):
                     result = run_mail(*operation.split())
-                    self.assertNotIn("요일별", str(result))
+                    for value in private:
+                        self.assertNotIn(value, str(result))
                     self.assertLess(len(json.dumps(result)), 22000)
                     return result
 
@@ -105,12 +110,14 @@ class DeveloperMailTests(TestCase):
                 sender.deliver(*CronMailAdapterTests.target)
                 aws.assert_called_once()
                 self.assertNotIn("강의 개설", str(aws.call_args.args))
-                self.assertNotIn("요일별", str(aws.call_args.args))
                 body = aws.call_args.kwargs["stdin"]
                 self.assertIn("제목  강의 개설", body)
                 self.assertIn("│ 요일별 명단이 달라요.", body)
-                self.assertNotIn("secret-name", body)
-                self.assertNotIn("010", body)
+                for value in private:
+                    self.assertNotIn(value, str(aws.call_args.args))
+                    self.assertIn(value, body)
+                self.assertNotIn("qa-secret", body)
+                self.assertNotIn("123456", body)
                 self.assertIsNotNone(DeveloperMailEvent.objects.get().sent_at)
 
     def test_size_limit_defers_other_questions_without_losing_their_text(self):
@@ -129,7 +136,7 @@ class DeveloperMailTests(TestCase):
                 received.extend(sender.open_details(private, batch["claim"], batch["sealed"]))
                 self.assertEqual(mail.acknowledge_mail(batch["claim"]), n)
             self.assertEqual([entry[2] for entry in received], ["0", "1", "2"])
-            self.assertTrue(all(entry[3] == "문" * 2000 for entry in received))
+            self.assertTrue(all(entry[3].endswith("\n" + "문" * 2000) for entry in received))
 
     def test_alert_measurements_and_reminder_use_only_eligible_source(self):
         tenant = Tenant.objects.create(code="qa-mail", name="private-name")
@@ -155,6 +162,8 @@ class DeveloperMailTests(TestCase):
             body = sender.render(batch["counts"], details)[1]
             self.assertIn("3200.50원", body)
             self.assertEqual(body.count("언제 가능할까요?"), 2)
+            self.assertEqual(body.count("연락처  01000000000"), 2)
+            self.assertEqual(body.count("신청자  secret-name"), 2)
             self.assertNotIn("private", body)
             with self.assertRaises(ValueError):
                 sender.open_details(private, uuid4().hex, batch["sealed"])
@@ -212,6 +221,8 @@ class CronMailAdapterTests(SimpleTestCase):
             with patch.dict(os.environ, ACADEMY_MAIL_PUBLIC_KEY=public_key):
                 result = run_mail(operation)
                 self.assertNotIn("강의 개설 방법", str(result))
+                self.assertNotIn("qa@example.test", str(result))
+                self.assertNotIn("010-0000-0000", str(result))
                 return result
 
         with (patch.dict(os.environ, ACADEMY_MAIL_SUBSCRIPTION_SHA256="configured"),
