@@ -31,7 +31,7 @@ CODE_LABEL = (
     r"|(?:verification|security|auth|one[_ -]?time|reset)[_ -]?code"
 )
 SECRET_LABEL = (
-    r"(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)(?:\s*확인(?=\s*[:=]))?"
+    r"(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)"
     r"|pass(?:word|code)(?:[_ -]?confirm(?:ation)?)?|(?<![a-z])pwd?"
     rf"|{CODE_LABEL}|토큰|(?:(?:access|refresh|reset|id)[_ -]?)?token"
     r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature"
@@ -41,7 +41,9 @@ CREDENTIAL = re.compile(
     r"(?m:^[^\S\n]*\d{6}[^\S\n]*$)"
     rf"|(?<![\d.-])(?<!\d )\d{{4,8}}(?=(?:[이가은는](?:\([이가은는]\))?\s*|\s+(?:is (?:your )?)?)(?:{CODE_LABEL}))"
     rf"|(?:\[?(?:{SECRET_LABEL})"
-    r"""(?:["'\]]|은|는|이|가|을|를)?"""
+    # Treat a field qualifier and its Korean particle as part of the label, not as the secret.
+    r"(?:\s*(?:확인(?:\s*용)?(?:\s*입력)?(?:\s*(?:란|칸|값))?|입력\s*(?:란|칸|값)))?"
+    r"""(?:["'\]]|\s*(?:에는|에서|으로|[은는이가을를에]))?"""
     r"(?:\s*\((?:\d{1,2}\s*자리|임시|otp|인증\s*(?:번호|코드))\)[은는이가]?|\s+\d{1,2}\s*자리)?"
     r"(?:(?:\s*입니다|\s+is|\s*다음과\s*같(?:습니다|아요))\.?(?=\s|[:=]))?"
     # A phone specified as the delivery destination isn't the credential.
@@ -49,7 +51,7 @@ CREDENTIAL = re.compile(
     r"(?:발송|전송|보내|수신|받|오지|왔|안\s*(?:오|와)))"
     # Preserve normal support questions about a password or a missing code.
     rf"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:{SECRET_LABEL})[은는이가을를]?[:=\s])"
-    r"(?!(?:변경|찾|재설정|오류|문의|입력|발급|발송|전송|미?수신"
+    r"(?!(?:변경|찾|재설정|오류|문의|확인|입력|발급|발송|전송|미?수신"
     r"|어떻게|안|오지|못|잊|맞나요|틀|\d{1,2}\s*자리|reset\b|change\b)[가-힣]*(?:\s|[.?!]|$))"
     r"""|(?=[\d"'‘“(\[])(?!\d[a-z0-9._%+-]*@))"""
     r"(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"

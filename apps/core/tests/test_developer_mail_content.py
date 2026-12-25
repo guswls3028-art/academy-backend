@@ -205,6 +205,16 @@ class DeveloperMailContentTests(TestCase):
             with self.subTest(message=message):
                 self.assertNotIn("123456", plain(message, html=True))
 
+    def test_password_confirmation_and_input_fields_mask_the_value_after_the_label(self):
+        for label in (
+            "비밀번호 확인은", "비밀번호 확인란에는", "비밀번호확인용:", "비밀 번호 확인 값 은",
+            "비밀번호 확인용 입력란에", "비밀번호 입력란은", "비밀번호 입력 값이", "비번 확인란 =",
+            "인증번호 입력 칸에", "인증번호 확인 값:",
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(plain(f"{label} QA-1234 입니다. qa@example.test"), "[가림] 입니다. qa@example.test")
+        self.assertEqual(plain("비밀번호 확인이 안 됩니다"), "비밀번호 확인이 안 됩니다")
+
     def test_korean_text_survives_in_full_and_oversized_batches_are_bounded(self):
         message = "상담문의" * 500
         for _ in range(3):
