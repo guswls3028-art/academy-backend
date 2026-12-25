@@ -18,6 +18,25 @@ from apps.core.models import OpsAuditLog, Program, Tenant
 from apps.core.permissions import IsPlatformAdmin
 
 
+def _latest_check():
+    """One completed full inspection, regardless of success. Never read the error or raw payload."""
+    row = (
+        OpsAuditLog.objects.filter(
+            action="cron.check_dev_alerts", result__in=("success", "failed"),
+            payload__rules=["all"], payload__dry_run=False,
+        )
+        .order_by("-created_at", "-pk")
+        .values("created_at", "result", "summary", "payload__triggered_rule_count")
+        .first()
+    )
+    if row is None:
+        return None
+    count = row.pop("payload__triggered_rule_count")
+    row["created_at"] = row["created_at"].isoformat()
+    row["triggered_rule_count"] = count if type(count) is int and count >= 0 else None
+    return row
+
+
 class DevDashboardSummaryView(APIView):
     """
     GET /api/v1/core/dev/dashboard/
@@ -119,6 +138,7 @@ class DevDashboardSummaryView(APIView):
         ]
 
         return Response({
+            "latest_check": _latest_check(),
             "tenants": {
                 "total": tenants_total,
                 "active": tenants_active,

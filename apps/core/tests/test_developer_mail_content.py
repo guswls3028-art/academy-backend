@@ -166,6 +166,7 @@ class DeveloperMailContentTests(TestCase):
             "비밀번호 : ui#Q(A)123", "인증번호: 1 2 3 4 5 6", "OTP 번호: 123456", "비밀번호: 010 0000 0000",
             "인증번호(6자리): 123456", "[인증번호] 123456", "암호: qa@example.test", "비밀번호\u200b: qa-secret",
             "비밀번호가 [a b c]", "인증번호는 [123 456]", "인증번호 12 34 56", "OTP 123\n456",
+            "비밀번호 확인: QA-1234", "인증번호입니다: 123456", "OTP is: 123456", "password_confirmation=qa-key",
         ):
             with self.subTest(example=example):
                 self.assertEqual(plain(f"로그인오류({example})입니다"), "로그인오류([가림])입니다")
@@ -176,12 +177,18 @@ class DeveloperMailContentTests(TestCase):
             "비밀번호가 틀렸다고 나옵니다", "인증번호가 010-0000-0000(으)로 발송되었습니다.",
             "주문번호 123456", "학생 1234명", "20261225", "01000000000", "otp123@example.test",
             "인증번호가 6자리인데 안 옵니다",
+            "인증번호를 010-0000-0000으로 보내주세요",
             "A" * 10_000, "a." * 5_000,
         ):
             self.assertEqual(plain(message), message)
         self.assertEqual(plain("010 0000 0000 인증번호 123456"), "010 0000 0000 [가림]")
         self.assertEqual(plain("인증 문의\n  123456  \n전화 010-0000-0000"), "인증 문의\n[가림]\n전화 010-0000-0000")
         self.assertEqual(plain("１２３４５６"), "[가림]")
+        self.assertEqual(plain("Your OTP is: 123456"), "Your [가림]")
+        pasted = plain('{"initial_password":"qa-key","password_confirmation":"qa-key","otp":123456,"email":"qa@example.test"}')
+        self.assertNotIn("qa-key", pasted)
+        self.assertNotIn("123456", pasted)
+        self.assertIn("qa@example.test", pasted)
         self.assertEqual(plain("ops:qa-secret@db.example.test:5432 문의:qa@example.test"), "[가림] 문의:qa@example.test")
 
     def test_code_questions_and_reset_links_do_not_expose_secrets(self):

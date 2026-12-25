@@ -31,7 +31,8 @@ CODE_LABEL = (
     r"|(?:verification|security|auth|one[_ -]?time|reset)[_ -]?code"
 )
 SECRET_LABEL = (
-    r"(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)|pass(?:word|code)|(?<![a-z])pwd?"
+    r"(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)(?:\s*확인(?=\s*[:=]))?"
+    r"|pass(?:word|code)(?:[_ -]?confirm(?:ation)?)?|(?<![a-z])pwd?"
     rf"|{CODE_LABEL}|토큰|(?:(?:access|refresh|reset|id)[_ -]?)?token"
     r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature"
 )
@@ -41,16 +42,17 @@ CREDENTIAL = re.compile(
     rf"|(?<![\d.-])(?<!\d )\d{{4,8}}(?=(?:[이가은는](?:\([이가은는]\))?\s*|\s+(?:is (?:your )?)?)(?:{CODE_LABEL}))"
     rf"|(?:\[?(?:{SECRET_LABEL})"
     r"""(?:["'\]]|은|는|이|가|을|를)?(?:\s*\((?:\d{1,2}\s*자리|임시)\)|\s+\d{1,2}\s*자리)?"""
+    r"(?:(?:입니다|\s+is)(?=\s*[:=]))?"
     # Preserve normal support questions about a password or a missing code.
     rf"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:{SECRET_LABEL})[은는이가을를]?[:=\s])"
     r"(?!(?:변경|찾|재설정|오류|문의|입력|발급|발송|전송|미?수신"
     r"|어떻게|안|오지|못|잊|맞나요|틀|\d{1,2}\s*자리|reset\b|change\b)[가-힣]*(?:\s|[.?!]|$))"
-    r"(?!01\d[ .-]?\d{3,4}[ .-]?\d{4}(?:\(으\)|으)?로\s+(?:발송|전송))"
+    r"(?!01\d[ .-]?\d{3,4}[ .-]?\d{4}(?:\(으\)|으)?로\s*(?:발송|전송|보내))"
     r"""|(?=[\d"'‘“(\[])(?!\d[a-z0-9._%+-]*@))"""
     r"(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
     r"""(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|\[[^\]]*\]"""
     r"|\d{2,4}\s+\d{3,4}(?:\s+\d{4})?(?!\d)|\d(?:\s+\d){3,7}(?!\d)|\d{2}(?:\s+\d{2}){1,3}(?!\d)"
-    r"|(?:\([^\n)]*\)|[^\s()])+)"
+    r"""|\d{4,8}(?=\s*[,}])|(?:\([^\n)]*\)|[^\s()])+)"""
     r"|eyJ[\w-]+\.[\w-]+\.[\w-]+"
     # Pasted connection strings can omit the scheme. Don't treat their passwords as addresses.
     r"|(?<![\w.-])[a-z0-9_.-]{1,64}:[^\s/@]+@[a-z0-9.-]+:\d+"
