@@ -70,6 +70,7 @@ backend/docs/
 | 홈페이지 초안·게시·이미지 버전과 적중보고서 반영 | [domain/landing-page.md](domain/landing-page.md) |
 | 홈페이지 상담 수신함 전체 집계·페이지·읽음/메모 동시 저장 | [domain/landing-consult-inbox.md](domain/landing-consult-inbox.md) |
 | 출결 명단 정렬·페이지네이션 | [domain/attendance.md](domain/attendance.md) |
+| 학원 수납·월 청구·발행 당시 비목별 집계 | [domain/fees.md](domain/fees.md) |
 | 학생 QR 출석·클리닉 등원/하원 | [domain/attendance-qr.md](domain/attendance-qr.md) |
 | 커뮤니티 권한·공개 범위·동시 저장·사용자 차단·삭제와 복구 | [domain/community.md](domain/community.md) |
 | 강의 정규 수업·보강, 공통 차시의 수업일·학생 배정 | [domain/lecture-sessions.md](domain/lecture-sessions.md) |

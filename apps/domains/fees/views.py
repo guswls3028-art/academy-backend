@@ -2,7 +2,7 @@
 
 import logging
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema, extend_schema_view
@@ -29,6 +29,7 @@ class FeesLargePagination(PageNumberPagination):
     max_page_size = 2000
 
 from .models import FeeTemplate, StudentFee, StudentInvoice, FeePayment
+from .selectors import classified_items
 
 
 from .serializers import (
@@ -366,9 +367,10 @@ class StudentInvoiceViewSet(
         # 강의 필터: 해당 강의의 비목이 포함된 청구서
         lecture_id = parse_query_int(self.request.query_params, "lecture", min_value=1)
         if lecture_id is not None:
-            qs = qs.filter(items__tenant=tenant, items__fee_template__tenant=tenant,
-                           items__fee_template__lecture_id=lecture_id,
-                           items__fee_template__lecture__tenant=tenant).distinct()
+            qs = qs.filter(Exists(classified_items(tenant).filter(
+                invoice_id=OuterRef("pk"), fee_template__lecture_id=lecture_id,
+                fee_template__lecture__tenant=tenant,
+            )))
 
         qs = guides.with_textbooks(qs, tenant)
 
@@ -377,8 +379,9 @@ class StudentInvoiceViewSet(
         if fee_type == "TEXTBOOK":
             qs = qs.filter(has_textbooks=True)
         elif fee_type:
-            qs = qs.filter(items__tenant=tenant, items__fee_template__tenant=tenant,
-                           items__fee_template__fee_type=fee_type).distinct()
+            qs = qs.filter(Exists(classified_items(tenant).filter(
+                invoice_id=OuterRef("pk"), fee_type=fee_type,
+            )))
 
         # 정렬: 미납 우선 (OVERDUE → PENDING → PARTIAL → PAID)
         ordering = self.request.query_params.get("ordering", "")

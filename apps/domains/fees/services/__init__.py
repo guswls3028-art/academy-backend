@@ -26,6 +26,7 @@ from ..models import (
     InvoiceItem,
     FeePayment,
 )
+from ..selectors import classified_items
 
 logger = logging.getLogger(__name__)
 
@@ -629,6 +630,7 @@ def get_dashboard_stats(tenant, year: int, month: int) -> dict:
     """이번 달 수납 현황 요약."""
     invoices = StudentInvoice.objects.filter(
         tenant=tenant,
+        student__tenant=tenant,
         billing_year=year,
         billing_month=month,
     ).exclude(status="CANCELLED")
@@ -646,18 +648,12 @@ def get_dashboard_stats(tenant, year: int, month: int) -> dict:
     total_paid = agg["total_paid"] or 0
 
     # 비목 유형별 통계
-    from ..models import InvoiceItem
     fee_type_stats = list(
-        InvoiceItem.objects
-        .filter(
-            tenant=tenant,
-            invoice__billing_year=year,
-            invoice__billing_month=month,
-        )
-        .exclude(invoice__status="CANCELLED")
-        .values("fee_template__fee_type")
+        classified_items(tenant)
+        .filter(invoice__in=invoices)
+        .values("fee_type")
         .annotate(total=Sum("amount"))
-        .order_by("-total")
+        .order_by("-total", "fee_type")
     )
 
     return {
@@ -670,10 +666,7 @@ def get_dashboard_stats(tenant, year: int, month: int) -> dict:
         "pending_count": agg["pending_count"],
         "paid_count": agg["paid_count"],
         "invoice_count": agg["invoice_count"],
-        "by_fee_type": [
-            {"fee_type": s["fee_template__fee_type"] or "OTHER", "total": s["total"]}
-            for s in fee_type_stats
-        ],
+        "by_fee_type": fee_type_stats,
     }
 
 

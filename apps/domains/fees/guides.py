@@ -3,11 +3,12 @@
 import hashlib
 
 from django.db import transaction
-from django.db.models import Case, Exists, F, OuterRef, Q, Sum, When
+from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
 from .models import FeeDepositAccount, FeePayment, InvoiceItem, StudentInvoice
+from .selectors import classified_items
 
 UNPAID = ("PENDING", "PARTIAL", "OVERDUE")
 
@@ -46,18 +47,11 @@ def active_reminder(invoice):
 
 
 def visible_items(tenant):
-    # Before fee types were snapshotted, only an unchanged source is evidence.
-    verified = Q(issued_fee_type="TEXTBOOK") | Q(
-        issued_fee_type__isnull=True, fee_template__fee_type="TEXTBOOK",
-        fee_template__updated_at__lt=F("created_at"), fee_template__name=F("description"),
-    )
-    return InvoiceItem.objects.filter(tenant=tenant).filter(
-        Q(fee_template__isnull=True) | Q(fee_template__tenant=tenant)
-    ).annotate(is_textbook=Case(When(verified, then=True), default=False))
+    return classified_items(tenant).annotate(is_textbook=Q(fee_type="TEXTBOOK"))
 
 
 def with_textbooks(queryset, tenant):
-    books = visible_items(tenant).filter(invoice_id=OuterRef("pk"), is_textbook=True)
+    books = classified_items(tenant).filter(invoice_id=OuterRef("pk"), fee_type="TEXTBOOK")
     return queryset.annotate(has_textbooks=Exists(books))
 
 
