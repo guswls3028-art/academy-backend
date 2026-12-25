@@ -167,6 +167,8 @@ class DeveloperMailContentTests(TestCase):
             "인증번호(6자리): 123456", "[인증번호] 123456", "암호: qa@example.test", "비밀번호\u200b: qa-secret",
             "비밀번호가 [a b c]", "인증번호는 [123 456]", "인증번호 12 34 56", "OTP 123\n456",
             "비밀번호 확인: QA-1234", "인증번호입니다: 123456", "OTP is: 123456", "password_confirmation=qa-key",
+            "인증번호(OTP) 123456", "OTP(인증번호)는 123456", "임시 비밀번호입니다. 010abc#",
+            "비밀번호는 다음과 같습니다: abc123!", "인증번호는 다음과 같습니다.\n123456",
         ):
             with self.subTest(example=example):
                 self.assertEqual(plain(f"로그인오류({example})입니다"), "로그인오류([가림])입니다")
@@ -178,6 +180,8 @@ class DeveloperMailContentTests(TestCase):
             "주문번호 123456", "학생 1234명", "20261225", "01000000000", "otp123@example.test",
             "인증번호가 6자리인데 안 옵니다",
             "인증번호를 010-0000-0000으로 보내주세요",
+            "인증번호 010-0000-0000으로 안와요", "인증번호가 010-0000-0000으로 안 와요",
+            "인증번호: 010-0000-0000으로 받아요",
             "A" * 10_000, "a." * 5_000,
         ):
             self.assertEqual(plain(message), message)
