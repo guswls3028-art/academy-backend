@@ -248,6 +248,9 @@ class SessionViewSet(viewsets.ModelViewSet):
             )
         )
 
+        if self.action == "list":
+            qs = qs.select_related("section")
+
         # 학생 조회 시: 본인 조건에 맞는 세션만 노출
         student = get_student_for_clinic_request(self.request)
         if not student and not is_effective_staff(self.request.user, tenant):

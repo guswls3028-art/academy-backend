@@ -29,12 +29,15 @@ def teacher_count_tenant_name_phone(tenant, name, phone) -> int:
     ).count()
 
 
-def teacher_name_phone_keys_tenant(tenant) -> set[tuple[str, str]]:
-    """테넌트 내 모든 Teacher의 (name, phone) 집합. Staff list role 판별 N+1 회피용."""
+def teacher_name_phone_keys_tenant(tenant, *, names=None) -> set[tuple[str, str]]:
+    """직원 명부에 필요한 강사의 (name, phone) 집합."""
     from apps.domains.teachers.models import Teacher
+    teachers = Teacher.objects.filter(tenant=tenant)
+    if names is not None:
+        teachers = teachers.filter(name__in=names)
     return {
         (name, phone or "")
-        for name, phone in Teacher.objects.filter(tenant=tenant).values_list("name", "phone")
+        for name, phone in teachers.order_by().values_list("name", "phone")
     }
 
 

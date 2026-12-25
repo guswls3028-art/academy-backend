@@ -221,11 +221,16 @@ def work_type_queryset_tenant(tenant):
 
 
 def staff_queryset_tenant(tenant):
-    from apps.domains.staffs.models import Staff
+    from django.db.models import Prefetch
+    from apps.domains.staffs.models import Staff, StaffWorkType
+
+    assignments = StaffWorkType.objects.filter(
+        tenant=tenant, work_type__tenant=tenant,
+    ).select_related("work_type")
     return (
         Staff.objects.filter(tenant=tenant)
         .select_related("user")
-        .prefetch_related("staff_work_types__work_type")
+        .prefetch_related(Prefetch("staff_work_types", queryset=assignments))
         .order_by("name")
     )
 

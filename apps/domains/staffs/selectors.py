@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from rest_framework.exceptions import PermissionDenied
 
+from apps.core.models import TenantMembership
 from .models import WorkRecord
 
 
@@ -43,10 +44,35 @@ def open_work_records_for_tenant(*, tenant):
     if not tenant:
         raise PermissionDenied("Tenant is required.")
     return (
-        WorkRecord.objects.filter(tenant=tenant, end_time__isnull=True)
-        .select_related("staff", "staff__user", "work_type")
+        WorkRecord.objects.filter(
+            tenant=tenant, staff__tenant=tenant, work_type__tenant=tenant, end_time__isnull=True,
+        )
+        .select_related("staff", "work_type")
         .order_by("staff_id", "-date", "-start_time")
     )
+
+
+def active_staff_roles(*, tenant, staffs):
+    """Only fetch memberships for the staff rows being displayed."""
+    if not tenant:
+        raise PermissionDenied("Tenant is required.")
+    return dict(
+        TenantMembership.objects.filter(
+            tenant=tenant, is_active=True,
+            user_id__in=[s.user_id for s in staffs if s.user_id],
+        ).values_list("user_id", "role")
+    )
+
+
+def staff_display_role(staff, *, membership_roles, teacher_keys):
+    role = membership_roles.get(staff.user_id)
+    if role == "owner":
+        return "OWNER"
+    if role == "teacher":
+        return "TEACHER"
+    if role in ("staff", "admin"):
+        return "ASSISTANT"
+    return "TEACHER" if (staff.name, staff.phone or "") in teacher_keys else "ASSISTANT"
 
 
 def work_current_status(record) -> dict:
