@@ -7,12 +7,52 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from apps.core.models import Program, Tenant, TenantMembership
+from apps.core.models import OpsAuditLog, Program, Tenant, TenantMembership
 from apps.core.views.dev_dashboard import DevDashboardSummaryView
 
 
 @override_settings(BILLING_EXEMPT_TENANT_IDS=set(), OWNER_TENANT_ID=None)
 class DevDashboardBillingMetricTests(TestCase):
+    def test_latest_full_check_excludes_probes_partial_runs_and_error_details(self):
+        platform = Tenant.objects.create(code="qa-check-owner", name="QA")
+        owner = get_user_model().objects.create_user(username="qa-check-owner", tenant=platform)
+        TenantMembership.ensure_active(tenant=platform, user=owner, role="owner")
+
+        def dashboard():
+            request = APIRequestFactory().get("/api/v1/core/dev/dashboard/")
+            request.tenant = platform
+            force_authenticate(request, user=owner)
+            with override_settings(OWNER_TENANT_ID=platform.pk):
+                response = DevDashboardSummaryView.as_view()(request)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("private-value", str(response.data))
+            return response.data["latest_check"]
+
+        def audit(result="success", action="cron.check_dev_alerts", **payload):
+            return OpsAuditLog.objects.create(
+                action=action, result=result, summary="운영 점검", error="private-value",
+                payload={"rules": ["all"], "dry_run": False, "private": "private-value", **payload},
+            )
+
+        self.assertIsNone(dashboard())
+        normal = audit(triggered_rule_count=0)
+        audit(dry_run=True)
+        audit(rules=["user_incidents"])
+        audit(action="other")
+        self.assertEqual(dashboard(), {
+            "created_at": normal.created_at.isoformat(), "result": "success", "summary": "운영 점검",
+            "triggered_rule_count": 0,
+        })
+        failure = audit("failed", triggered_rule_count=2)
+        self.assertEqual(dashboard(), {
+            "created_at": failure.created_at.isoformat(), "result": "failed", "summary": "운영 점검",
+            "triggered_rule_count": 2,
+        })
+        audit("failed")
+        self.assertIsNone(dashboard()["triggered_rule_count"])
+        audit("failed", triggered_rule_count=True)
+        self.assertIsNone(dashboard()["triggered_rule_count"])
+
     def test_mrr_uses_mixed_contract_prices_and_excludes_inactive_rows(self):
         platform = Tenant.objects.create(
             code="mrr-platform",

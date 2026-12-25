@@ -75,7 +75,7 @@ def render(counts, details=()):
     if details:
         if any(remaining.values()):
             lines.append(f"상세 내용이 생략된 {sum(remaining.values())}건은 운영 화면에서 확인해 주세요.")
-        lines.append("연락처·첨부 확인과 답변·처리에는 운영자 로그인이 필요합니다.")
+        lines.append("첨부 확인과 답변·처리에는 운영자 로그인이 필요합니다.")
     else:
         lines.append("운영자 계정으로 로그인하면 상세 내용을 볼 수 있습니다.")
     if "design" in counts:

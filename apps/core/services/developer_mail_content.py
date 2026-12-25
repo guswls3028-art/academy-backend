@@ -26,16 +26,49 @@ MESSAGING_STATES = {
     "messaging_queue_ack_failed": "전송 작업의 완료 기록에 실패했습니다.",
     "class_attendance_admission_failed": "출석 알림 예약에 실패했습니다.",
 }
-HIDDEN = re.compile(
-    # Consume the authentication scheme together with its value, including pasted headers.
-    r"(?:(?:비밀\s*번호|비번|password|인증\s*(?:번호|코드)|OTP|토큰|(?:access[_ -]?|refresh[_ -]?)?token"
-    r"|api[_ -]?key|authorization)(?:은|는|이|가)?"
-    r"(?:\s*[:=]\s*|\s+(?=[^\s가-힣]))(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
-    r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s,;()<>]+)"""
+CODE_LABEL = (
+    r"(?:인증|보안|확인|일회용)\s*(?:번호|코드)|(?<![a-z])(?:otp|pin)(?:[ _-]?(?:번호|코드|code))?"
+    r"|(?:verification|security|auth|one[_ -]?time|reset)[_ -]?code"
+)
+SECRET_LABEL = (
+    r"(?:임시\s*)?(?:비밀\s*번호|비번|패스워드|암호)"
+    r"|pass(?:word|code)(?:[_ -]?confirm(?:ation)?)?|(?<![a-z])pwd?"
+    rf"|{CODE_LABEL}|토큰|(?:(?:access|refresh|reset|id)[_ -]?)?token"
+    r"|api[_ -]?key|authorization|sessionid|(?:client[_ -]?)?secret|(?:x-amz-)?signature"
+)
+CREDENTIAL = re.compile(
+    # A pasted standalone code, or one before its label. Don't eat the end of a phone number.
+    r"(?m:^[^\S\n]*\d{6}[^\S\n]*$)"
+    rf"|(?<![\d.-])(?<!\d )\d{{4,8}}(?=(?:[이가은는](?:\([이가은는]\))?\s*|\s+(?:is (?:your )?)?)(?:{CODE_LABEL}))"
+    rf"|(?:\[?(?:{SECRET_LABEL})"
+    # Treat a field qualifier and its Korean particle as part of the label, not as the secret.
+    r"(?:\s*(?:확인(?:\s*용)?(?:\s*입력)?(?:\s*(?:란|칸|값))?|입력\s*(?:란|칸|값)))?"
+    r"""(?:["'\]]|\s*(?:에는|에서|으로|[은는이가을를에]))?"""
+    r"(?:\s*\((?:\d{1,2}\s*자리|임시|otp|인증\s*(?:번호|코드))\)[은는이가]?|\s+\d{1,2}\s*자리)?"
+    r"(?:(?:\s*입니다|\s+is|\s*다음과\s*같(?:습니다|아요))\.?(?=\s|[:=]))?"
+    # A phone specified as the delivery destination isn't the credential.
+    r"(?!\s*(?:[:=]\s*)?01\d[ .-]?\d{3,4}[ .-]?\d{4}(?:\(으\)|으)?로\s*"
+    r"(?:발송|전송|보내|수신|받|오지|왔|안\s*(?:오|와)))"
+    # Preserve normal support questions about a password or a missing code.
+    rf"(?:\s*[:=]\s*|\s+(?:is\s+)?(?!(?:{SECRET_LABEL})[은는이가을를]?[:=\s])"
+    r"(?!(?:변경|찾|재설정|오류|문의|확인|입력|발급|발송|전송|미?수신"
+    r"|어떻게|안|오지|못|잊|맞나요|틀|\d{1,2}\s*자리|reset\b|change\b)[가-힣]*(?:\s|[.?!]|$))"
+    r"""|(?=[\d"'‘“(\[])(?!\d[a-z0-9._%+-]*@))"""
+    r"(?:(?:bearer|basic)\s+)?|(?:bearer|basic)\s+)"
+    r"""(?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|\[[^\]]*\]"""
+    r"|\d{2,4}\s+\d{3,4}(?:\s+\d{4})?(?!\d)|\d(?:\s+\d){3,7}(?!\d)|\d{2}(?:\s+\d{2}){1,3}(?!\d)"
+    r"""|\d{4,8}(?=\s*[,}])|(?:\([^\n)]*\)|[^\s()])+)"""
+    r"|eyJ[\w-]+\.[\w-]+\.[\w-]+"
+    # Pasted connection strings can omit the scheme. Don't treat their passwords as addresses.
+    r"|(?<![\w.-])[a-z0-9_.-]{1,64}:[^\s/@]+@[a-z0-9.-]+:\d+"
+    r"|/(?:reset[-_]?password|password[-_/]?reset|reset|verify|magic[-_]?link)/[^\s<>]+",
+    re.I,
+)
+LINK_OR_EMAIL = re.compile(
+    # Keep an address as a unit so neither its local part nor its domain is treated as a link.
+    r"(?P<email>(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}(?![a-z0-9/?#-]))"
     r"|(?:[a-z]{1,16}://|www\.)[^\s<>]+"
-    r"|(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,128}@[a-z0-9.-]+\.[a-z]{2,63}"
-    r"|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}(?![a-z0-9-])(?:[/?#]\S*)?"
-    r"|(?:\+?82[\s().-]*)?(?:0?\d{1,3}[\s().-]*)?\d{3,4}[\s.-]*\d{4}",
+    r"|(?<![\w.-])(?:[\w-]{1,63}\.)+[a-z]{2,63}(?![a-z0-9-])(?:[/?#]\S*)?",
     re.I,
 )
 
@@ -49,7 +82,16 @@ def plain(value, *, html=False):
             return "(서식을 변환할 수 없어 운영함에서 확인이 필요합니다.)"
     value = unicodedata.normalize("NFKC", value)
     value = "".join(c for c in value.replace("\t", " ") if c == "\n" or not unicodedata.category(c).startswith("C"))
-    return HIDDEN.sub("[가림]", value).replace("<", "〈").replace(">", "〉").strip()
+    value = CREDENTIAL.sub("[가림]", value)
+    value = LINK_OR_EMAIL.sub(lambda match: match["email"] or "[가림]", value)
+    return value.replace("<", "〈").replace(">", "〉").strip()
+
+
+def consult_body(lead):
+    """Only submitted contact fields from a consented platform inquiry, never account data."""
+    name = " ".join(plain(lead.name).split())
+    phone = " ".join(plain(lead.phone).split())
+    return f"신청자  {name}\n연락처  {phone}\n{plain(lead.message) or '(작성한 본문 없음)'}"
 
 
 def _reference(event):
@@ -91,9 +133,9 @@ def _sources(events):
     if owner:
         for lead in LandingConsultRequest.objects.filter(
             pk__in=keys(CONTACT), tenant_id=owner, source__in=CONTACT.values(), privacy_agreed=True,
-        ).only("source", "interest", "message", "created_at"):
+        ).only("source", "name", "phone", "interest", "message", "created_at"):
             kind = "demo" if lead.source == "promo-demo" else "contact"
-            yield (kind, str(lead.pk), owner), (lead.created_at, lead.interest, lead.message, False)
+            yield (kind, str(lead.pk), owner), (lead.created_at, lead.interest, lead, False)
 
     for post in PostEntity.objects.filter(
         platform_support_q(), pk__in=keys(TICKETS | {"support"}), post_type="board",
@@ -134,7 +176,10 @@ def mail_details(events, *, limit_batch=False):
             continue
         at, title, body, html = source
         title = " ".join(plain(title).split())
-        body = plain(body, html=html) or "(작성한 본문 없음)"
+        if isinstance(body, LandingConsultRequest):
+            body = consult_body(body)
+        else:
+            body = plain(body, html=html) or "(작성한 본문 없음)"
         entry = [event.kind, timezone.localtime(at).strftime("%Y-%m-%d %H:%M"), title, body]
         if len(json.dumps(entry, ensure_ascii=False).encode()) > CONTENT_BYTES - 64:
             entry[3] = body[:2600] + "\n… 긴 글의 나머지는 문의 운영함에서 확인해 주세요."

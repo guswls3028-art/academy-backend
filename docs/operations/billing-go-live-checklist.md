@@ -128,6 +128,23 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
 수 있고, 입금 확인과 `PaymentTransaction(provider=manual, SUCCESS)` 기록은
 원자적으로 처리된다.
 
+### 개발자 대시보드 우선 확인
+
+`GET /api/v1/core/dev/dashboard/`의 결제 집계와 아래 목록은 같은 조건을 사용한다.
+양쪽 모두 운영 학원(`OWNER_TENANT_ID`)과 결제 면제 학원을 제외한다. 대시보드 접근
+권한과 별개로 결제 관리 목록은 인증된 슈퍼유저만 조회할 수 있다.
+
+- `GET /api/v1/billing/admin/invoices/?status=ATTENTION`은 `overdue_invoices`에 해당하는
+  연체(`OVERDUE`)·결제 실패(`FAILED`) 청구서를 합쳐 조회한다. 학원의 활성 여부로는
+  제외하지 않는다. `tenant`로 추가 필터링할 수 있고 페이지 응답의 `count`가 전체 건수다.
+- `GET /api/v1/billing/admin/tenants/?expiring=7`은 `expiring_7d`에 해당하는 구독을
+  배열로 반환한다. 학원과 프로그램이 모두 활성이고 구독 상태가 `active`이며 만료일은
+  현지 오늘부터 7일 뒤까지 양 끝을 포함한다. 다른 만료 필터 값은 400으로 거부한다.
+
+필터를 지우면 기존 전체 목록으로 돌아간다. 개별 청구 상태 조회와 수납·구독 변경
+권한은 그대로다. 조회 사이에 납부나 갱신이 있었다면 대시보드와 목록을 새로 조회한다.
+`test_billing_api.TestDashboardDetailLists`에서 제외 범위, 날짜 경계, 페이지와 권한을 검증한다.
+
 ### 현재 운영 수납 경로: 계좌이체
 
 `TOSS_AUTO_BILLING_ENABLED=false`인 동안에도 B2B 프로그램 이용료를 받을 수

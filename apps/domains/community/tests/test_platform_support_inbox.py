@@ -1,8 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
 from unittest.mock import patch
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.db import connection, connections
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -14,6 +19,7 @@ from apps.core.models import (
     Tenant,
     TenantMembership,
 )
+from apps.domains.community.api.support_ticket_contract import serialize_support_ticket
 from apps.domains.community.api.views.platform_inbox_views import (
     PlatformInboxIncidentDetailView,
     PlatformInboxLeadDetailView,
@@ -24,8 +30,9 @@ from apps.domains.community.api.views.post_views import PostViewSet
 from apps.domains.community.api.views.support_ticket_views import (
     SupportTicketListCreateView,
 )
-from apps.domains.community.models import PostAttachment, PostEntity, PostReply
+from apps.domains.community.models import PostAttachment, PostEntity, PostReply, PostReplyAttachment, PostReplyLike
 from apps.domains.community.selectors import get_all_posts_for_tenant
+from apps.domains.community.services.attachment_urls import reply_image_namespace
 
 User = get_user_model()
 
@@ -521,6 +528,67 @@ class PlatformSupportInboxTests(TestCase):
         self.assertEqual(incident_state.admin_memo, "재현 후 수정")
         self.assertEqual(incident_state.updated_by, self.platform_owner)
 
+    def _update(self, source, data, *, user=None):
+        view, params = (
+            (PlatformInboxLeadDetailView, {"lead_id": self.lead.pk}) if source == "lead"
+            else (PlatformInboxIncidentDetailView, {"incident_id": self.incident.pk})
+        )
+        return self._platform_call(
+            view.as_view(),
+            self._request("patch", "unused", user=user or self.platform_owner, tenant=self.platform, data=data),
+            **params,
+        )
+
+    def test_snapshot_guard_for_both_status_and_memo_preserves_newer_updates(self):
+        before = {"expected_status": "open", "expected_admin_memo": ""}
+        for source, action in (("lead", "inbox.lead_update"), ("incident", "inbox.incident_status")):
+            with self.subTest(source=source):
+                update = {**before, "admin_memo": "가" * 2000}
+                self.assertEqual(self._update(source, update, user=self.customer_staff).status_code, 403)
+                for invalid in (
+                    {"expected_status": "open"}, {"expected_admin_memo": ""},
+                    {"expected_status": "open", "expected_admin_memo": None}, {**before, "admin_memo": "가" * 2001},
+                ):
+                    result = self._update(source, {"status": "resolved", **invalid})
+                    self.assertEqual(result.status_code, 400)
+                    if "admin_memo" in invalid:
+                        self.assertIn("2,000", str(result.data["detail"]))
+                self.assertFalse(OpsAuditLog.objects.filter(action=action).exists())
+                first = self._update(source, update)
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(first.data["admin_memo"], "가" * 2000)
+                self.assertEqual(self._update(source, update).status_code, 409)
+                self.assertEqual(self._update(source, {**before, "status": "resolved"}).status_code, 409)
+                refreshed = {**before, "expected_admin_memo": first.data["admin_memo"]}
+                resolved = self._update(source, {**refreshed, "status": "resolved"})
+                self.assertEqual(resolved.status_code, 200)
+                self.assertEqual(resolved.data["admin_memo"], first.data["admin_memo"])
+                self.assertEqual(self._update(source, {**refreshed, "admin_memo": "stale"}).status_code, 409)
+                self.assertEqual(OpsAuditLog.objects.filter(action=action).count(), 2)
+                saved = self._update(source, {**refreshed, "expected_status": "resolved", "admin_memo": "최신"})
+                self.assertEqual((saved.data["status"], saved.data["admin_memo"]), ("resolved", "최신"))
+
+    def test_missing_audit_rolls_back_both_inbox_writes(self):
+        data = {"expected_status": "open", "expected_admin_memo": "", "admin_memo": "실패", "status": "resolved"}
+        with patch("apps.domains.community.api.views.platform_inbox_views.record_audit", return_value=None):
+            self.assertEqual(self._update("lead", data).status_code, 503)
+            self.assertEqual(self._update("incident", data).status_code, 503)
+        self.lead.refresh_from_db()
+        self.assertEqual((self.lead.admin_memo, self.lead.resolved_at, self.lead.read_at), ("", None, None))
+        self.assertFalse(PlatformInboxIncidentState.objects.filter(incident=self.incident).exists())
+        self.assertFalse(OpsAuditLog.objects.filter(action__startswith="inbox.").exists())
+
+    def test_legacy_status_edits_leave_memos_intact_until_explicitly_cleared(self):
+        for source in ("incident", "lead"):
+            with self.subTest(source=source):
+                self.assertEqual(self._update(source, {"status": "resolved", "admin_memo": "보존"}).status_code, 200)
+                for invalid in (None, False, "   "):
+                    self.assertEqual(self._update(source, {"status": "open", "admin_memo": invalid}).status_code, 400)
+                reopened = self._update(source, {"status": "open"})
+                self.assertEqual((reopened.data["status"], reopened.data["admin_memo"]), ("open", "보존"))
+                cleared = self._update(source, {"status": "resolved", "admin_memo": ""})
+                self.assertEqual(cleared.data["admin_memo"], "")
+
     def test_customer_followup_reopens_support_ticket(self):
         reply_response = self._platform_call(
             PlatformInboxReplyView.as_view(),
@@ -744,6 +812,96 @@ class PlatformSupportInboxTests(TestCase):
         )
         self.assertEqual(reply_response.status_code, 400)
 
+    def _inbox_page(self, **params):
+        response = self._platform_call(PlatformInboxListView.as_view(), self._request(
+            "get", "/api/v1/community/platform/inbox/", user=self.platform_owner, tenant=self.platform, data=params,
+        ))
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def test_default_pagination_ranks_open_first_then_newer_ids_at_equal_time(self):
+        at = timezone.now()
+        PostEntity.objects.filter(pk__in=[self.support.pk, self.legacy_feedback.pk, self.other_support.pk]).update(
+            created_at=at,
+        )
+        LandingConsultRequest.objects.filter(pk=self.lead.pk).update(created_at=at)
+        OpsAuditLog.objects.filter(pk=self.incident.pk).update(created_at=at)
+        PostReply.objects.create(post=self.other_support, tenant=self.other_tenant, author_role="platform_staff")
+        expected = sorted([
+            ("support", self.support.pk), ("support", self.legacy_feedback.pk),
+            ("lead", self.lead.pk), ("incident", self.incident.pk),
+        ], key=lambda key: (-key[1], key[0]))
+        expected.append(("support", self.other_support.pk))
+        pages = [self._inbox_page(page=page, page_size=2) for page in (1, 2, 3)]
+        self.assertEqual([page["count"] for page in pages], [5, 5, 5])
+        self.assertEqual([(r["source"], r["id"]) for p in pages for r in p["results"]], expected)
+
+    def test_only_current_page_is_serialized_and_query_count_does_not_grow_with_replies(self):
+        reply = PostReply.objects.create(tenant=self.tenant, post=self.legacy_feedback, content="QA")
+        PostReplyLike.objects.create(tenant=self.tenant, reply=reply, user=self.customer_staff)
+        PostReplyAttachment.objects.create(
+            reply=reply, r2_key=reply_image_namespace(self.tenant.pk, self.legacy_feedback.pk) + "qa.png",
+            original_name="qa.png", content_type="image/png", size_bytes=42,
+        )
+
+        def load():
+            with (
+                patch("apps.domains.community.api.views.platform_inbox_views.serialize_support_ticket",
+                      wraps=serialize_support_ticket) as serialize,
+                patch("apps.domains.community.services.attachment_urls.build_attachment_download_url",
+                      return_value="https://example.test/qa.png"),
+                CaptureQueriesContext(connection) as queries,
+            ):
+                result = self._inbox_page(type="feedback", page=2, page_size=1)
+            self.assertEqual([call.args[0].pk for call in serialize.call_args_list], [self.legacy_feedback.pk])
+            self.assertEqual(result["count"], 2)
+            return len(queries), result["results"][0]["replies"]
+
+        baseline, replies = load()
+        self.assertLessEqual(baseline, 20)
+        self.assertEqual(replies[0]["like_count"], 1)
+        self.assertEqual(replies[0]["attachments"][0]["original_name"], "qa.png")
+        PostReply.objects.bulk_create([
+            PostReply(tenant=post.tenant, post=post, content=f"QA {i}")
+            for post in (self.legacy_feedback, self.other_support) for i in range(15)
+        ])
+        expanded, replies = load()
+        self.assertEqual(len(replies), 16)
+        self.assertEqual(expanded, baseline)
+
+    def test_oldest_order_is_applied_to_each_source_before_pagination(self):
+        path = "/api/v1/community/platform/inbox/"
+        oldest = timezone.now() - timedelta(days=3)
+        LandingConsultRequest.objects.bulk_create([
+            LandingConsultRequest(tenant=self.platform, name="QA", phone="01000000000", source="promo-demo")
+            for _ in range(35)
+        ])
+        LandingConsultRequest.objects.filter(pk=self.lead.pk).update(created_at=oldest)
+        OpsAuditLog.objects.filter(pk=self.incident.pk).update(created_at=oldest)
+        PostEntity.objects.filter(pk__in=[self.support.pk, self.legacy_feedback.pk]).update(created_at=oldest)
+
+        def get(query, user=None):
+            return self._platform_call(PlatformInboxListView.as_view(), self._request(
+                "get", path, user=user or self.platform_owner, tenant=self.platform, query=query,
+            ))
+
+        expected = sorted([
+            (self.lead.pk, "lead"), (self.incident.pk, "incident"),
+            (self.support.pk, "support"), (self.legacy_feedback.pk, "support"),
+        ])
+        rows = []
+        for page in (1, 2):
+            result = get(f"?ordering=oldest&status=open&page_size=2&page={page}")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.data["count"], 40)
+            rows.extend((item["id"], item["source"]) for item in result.data["results"])
+        self.assertEqual(rows, expected)
+        default = get("?type=contact&status=open&page_size=1")
+        self.assertNotEqual(default.data["results"][0]["id"], self.lead.pk)
+        self.assertEqual(get("?ordering=oldest&type=contact&page_size=1").data["results"][0]["id"], self.lead.pk)
+        self.assertEqual(get("?ordering=invalid").status_code, 400)
+        self.assertEqual(get("?ordering=oldest", self.customer_staff).status_code, 403)
+
     def test_old_open_lead_is_not_hidden_by_many_newer_resolved_leads(self):
         resolved_at = timezone.now()
         LandingConsultRequest.objects.bulk_create(
@@ -773,3 +931,37 @@ class PlatformSupportInboxTests(TestCase):
         self.assertEqual(response.data["count"], 1002)
         self.assertEqual(response.data["results"][0]["id"], self.lead.id)
         self.assertEqual(response.data["results"][0]["status"], "open")
+
+
+class PlatformInboxConcurrentUpdates(TransactionTestCase):
+    def test_competing_edits_lock_original_even_before_incident_state_exists(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Requires PostgreSQL row locks")
+        tenant = Tenant.objects.create(name="QA inbox", code="qa-inbox-race")
+        owner = User.objects.create_user(username="qa-inbox-owner", tenant=tenant)
+        TenantMembership.ensure_active(tenant=tenant, user=owner, role="owner")
+        incident = OpsAuditLog.objects.create(action="user_incident.manual")
+        lead = LandingConsultRequest.objects.create(tenant=tenant, source="promo-contact", name="QA", phone="01000000000")
+
+        def submit(view, params, start, memo):
+            try:
+                request = APIRequestFactory().patch("/", {
+                    "expected_admin_memo": "", "expected_status": "open", "admin_memo": memo, "status": "resolved",
+                }, format="json")
+                request.tenant = tenant
+                force_authenticate(request, user=owner)
+                start.wait()
+                return view.as_view()(request, **params).status_code
+            finally:
+                connections.close_all()
+
+        with override_settings(OWNER_TENANT_ID=tenant.pk), ThreadPoolExecutor(max_workers=2) as pool:
+            for view, params, action in (
+                (PlatformInboxIncidentDetailView, {"incident_id": incident.pk}, "inbox.incident_status"),
+                (PlatformInboxLeadDetailView, {"lead_id": lead.pk}, "inbox.lead_update"),
+            ):
+                start = Barrier(2, timeout=10)
+                work = [pool.submit(submit, view, params, start, memo) for memo in ("first", "second")]
+                self.assertCountEqual([future.result(timeout=15) for future in work], [200, 409])
+                self.assertEqual(OpsAuditLog.objects.filter(action=action).count(), 1)
+        self.assertEqual(PlatformInboxIncidentState.objects.filter(incident=incident).count(), 1)

@@ -58,8 +58,8 @@ class DeveloperMailContentTests(TestCase):
             ["design", at(design), "[홈페이지 디자인 요청] 배경", "색상 변경"],
             ["feedback", at(feedback), "검색", "기능 제안"],
             ["bug", at(bug), "저장", "저장 오류"],
-            ["demo", at(demo), "수강 관리", "시연 신청"],
-            ["contact", at(contact), "수강 관리", "도입 문의"],
+            ["demo", at(demo), "수강 관리", "신청자  신청자\n연락처  010-0000-0000\n시연 신청"],
+            ["contact", at(contact), "수강 관리", "신청자  신청자\n연락처  010-0000-0000\n도입 문의"],
         ])
         for event in events:
             event.tenant = self.owner if event.tenant_id == self.school.pk else self.school
@@ -99,7 +99,7 @@ class DeveloperMailContentTests(TestCase):
             *[DeveloperMailEvent(kind="followup", key=str(r.pk), tenant=r.tenant) for r in replies],
         ]), [])
 
-    def test_html_is_plain_text_and_contacts_are_masked_in_title_and_body(self):
+    def test_html_is_plain_text_with_visible_contacts_but_no_links_or_codes(self):
         PostEntity.objects.create(
             tenant=self.school, support_kind="bug", title="[BUG] 저장\n qa@example.test",
             content=(
@@ -109,20 +109,111 @@ class DeveloperMailContentTests(TestCase):
         )
         [entry] = mail_details([DeveloperMailEvent.objects.get()])
         self.assertEqual(entry[2:], [
-            "저장 [가림]", "첫 줄\n둘째 & 셋째\n문의 [가림] [가림] [가림] [가림]",
+            "저장 qa@example.test", "첫 줄\n둘째 & 셋째\n문의 010-0000-0000 qa@example.test [가림] [가림]",
         ])
+
+    def test_only_submitted_contacts_in_replies_reports_and_support_reminders(self):
+        ticket = PostEntity.objects.create(
+            tenant=self.school, support_kind="feedback", title="[FB] 전화 02-000-0000",
+            content="qa+tag@example.test 인증번호 123456",
+        )
+        PostReply.objects.create(tenant=self.school, post=ticket, content="연락 010 0000 0000 비밀번호: qa-secret")
+        OpsAuditLog.objects.create(
+            target_tenant=self.school, action="user_incident.manual",
+            payload={"description": "신고 qa@example.test", "route": "private@example.test"},
+        )
+        events = list(DeveloperMailEvent.objects.order_by("pk"))
+        events.append(DeveloperMailEvent(kind="unanswered_inbox", tenant=self.school, alert_context={
+            "source": "support", "inbox_id": ticket.pk,
+        }))
+        details = mail_details(events)
+        self.assertEqual(details[0][2:], ["전화 02-000-0000", "qa+tag@example.test [가림]"])
+        self.assertEqual(details[1][2:], ["전화 02-000-0000", "연락 010 0000 0000 [가림]"])
+        self.assertEqual(details[2][2:], ["문제 신고", "신고 qa@example.test"])
+        self.assertEqual(details[3][2:], details[0][2:])
+
+    def test_contact_fields_are_plain_text_and_redacted_even_without_a_message(self):
+        lead = self.lead(message="")
+        LandingConsultRequest.objects.filter(pk=lead.pk).update(
+            name="QA\nOTP: 123456", phone="비밀번호:01000000000", interest="재설정 토큰=qa-secret",
+        )
+        [entry] = mail_details([DeveloperMailEvent.objects.get()])
+        self.assertEqual(entry[2:], ["재설정 [가림]", "신청자  QA [가림]\n연락처  [가림]\n(작성한 본문 없음)"])
+
+    def test_credentials_in_ticket_title_and_followup_preserve_neighboring_contacts(self):
+        ticket = PostEntity.objects.create(
+            tenant=self.school, support_kind="bug", title="[BUG] 인증번호는 123 456 qa@example.test",
+            content="문자로 받은 123456 인증번호\n비밀번호： [a b c] 연락처: 010-0000-0000",
+        )
+        PostReply.objects.create(
+            tenant=self.school, post=ticket,
+            content="인증번호 12-34-56<br>비밀번호: qa-secret! 연락처: 010-0000-0000 qa@example.test",
+        )
+        original, reply = mail_details(list(DeveloperMailEvent.objects.order_by("pk")))
+        self.assertEqual(original[2], "[가림] qa@example.test")
+        self.assertEqual(reply[2], original[2])
+        self.assertEqual(original[3], "문자로 받은 [가림] 인증번호\n[가림] 연락처: 010-0000-0000")
+        self.assertEqual(reply[3], "[가림]\n[가림] 연락처: 010-0000-0000 qa@example.test")
 
     def test_whole_credentials_hidden_and_surrounding_prose_preserved(self):
         for example in (
             "토큰: Bearer SAMPLE", "Authorization: Bearer FAKE", "Authorization: Basic c2FtcGxl",
             "bearer\tSAMPLE", "access_token=sample", "API KEY: 'two words'", "인증번호 123456",
             "인증 코드가 １２３４５６", "OTP: 123456", "비밀번호 1234", "비번은 Abc123!",
-            "qa+tag@example.test",
+            "임시 비밀번호: '테스트 123!'", "비밀번호가 한글Pass!", "비번: qa+tag@example.test",
+            "인증번호: 010-0000-0000", "인증번호\n123 456", "인증번호123456", "OTP is 123456",
+            "verification_code:123456", 'password="two words"', "reset_token=qa-key", "X-Amz-Signature=abc",
+            "비밀번호 : ui#Q(A)123", "인증번호: 1 2 3 4 5 6", "OTP 번호: 123456", "비밀번호: 010 0000 0000",
+            "인증번호(6자리): 123456", "[인증번호] 123456", "암호: qa@example.test", "비밀번호\u200b: qa-secret",
+            "비밀번호가 [a b c]", "인증번호는 [123 456]", "인증번호 12 34 56", "OTP 123\n456",
+            "비밀번호 확인: QA-1234", "인증번호입니다: 123456", "OTP is: 123456", "password_confirmation=qa-key",
+            "인증번호(OTP) 123456", "OTP(인증번호)는 123456", "임시 비밀번호입니다. 010abc#",
+            "비밀번호는 다음과 같습니다: abc123!", "인증번호는 다음과 같습니다.\n123456",
         ):
             with self.subTest(example=example):
                 self.assertEqual(plain(f"로그인오류({example})입니다"), "로그인오류([가림])입니다")
-        for message in ("비밀번호 변경 오류입니다", "A" * 10_000, "a." * 5_000):
+        for message in (
+            "비밀번호 변경 오류입니다", "인증번호가 안 와요", "비밀번호는 어떻게 바꾸나요?",
+            "qa+tag@example.test", "qa.team@sub.example.test", "010-0000-0000", "+82 10 0000 0000",
+            "인증번호가 오지 않아요. 문의:otp-help@example.test", "비밀번호를 잊었어요", "www.qa@example.test",
+            "비밀번호가 틀렸다고 나옵니다", "인증번호가 010-0000-0000(으)로 발송되었습니다.",
+            "주문번호 123456", "학생 1234명", "20261225", "01000000000", "otp123@example.test",
+            "인증번호가 6자리인데 안 옵니다",
+            "인증번호를 010-0000-0000으로 보내주세요",
+            "인증번호 010-0000-0000으로 안와요", "인증번호가 010-0000-0000으로 안 와요",
+            "인증번호: 010-0000-0000으로 받아요",
+            "A" * 10_000, "a." * 5_000,
+        ):
             self.assertEqual(plain(message), message)
+        self.assertEqual(plain("010 0000 0000 인증번호 123456"), "010 0000 0000 [가림]")
+        self.assertEqual(plain("인증 문의\n  123456  \n전화 010-0000-0000"), "인증 문의\n[가림]\n전화 010-0000-0000")
+        self.assertEqual(plain("１２３４５６"), "[가림]")
+        self.assertEqual(plain("Your OTP is: 123456"), "Your [가림]")
+        pasted = plain('{"initial_password":"qa-key","password_confirmation":"qa-key","otp":123456,"email":"qa@example.test"}')
+        self.assertNotIn("qa-key", pasted)
+        self.assertNotIn("123456", pasted)
+        self.assertIn("qa@example.test", pasted)
+        self.assertEqual(plain("ops:qa-secret@db.example.test:5432 문의:qa@example.test"), "[가림] 문의:qa@example.test")
+
+    def test_code_questions_and_reset_links_do_not_expose_secrets(self):
+        for message in (
+            "비밀번호가 한글123456 맞나요?", "인증번호는 123456인가요?", "123456이 인증번호 맞나요?",
+            "123456 is your verification code", "https://example.test/reset?token=123456",
+            "example.test/?signature=123456", "인증<br>번호: <b>123456</b>", "/password/reset/123456",
+            "123456은(는) 인증 코드입니다", "재설정 https://example.test/r/123456?email=qa@example.test",
+        ):
+            with self.subTest(message=message):
+                self.assertNotIn("123456", plain(message, html=True))
+
+    def test_password_confirmation_and_input_fields_mask_the_value_after_the_label(self):
+        for label in (
+            "비밀번호 확인은", "비밀번호 확인란에는", "비밀번호확인용:", "비밀 번호 확인 값 은",
+            "비밀번호 확인용 입력란에", "비밀번호 입력란은", "비밀번호 입력 값이", "비번 확인란 =",
+            "인증번호 입력 칸에", "인증번호 확인 값:",
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(plain(f"{label} QA-1234 입니다. qa@example.test"), "[가림] 입니다. qa@example.test")
+        self.assertEqual(plain("비밀번호 확인이 안 됩니다"), "비밀번호 확인이 안 됩니다")
 
     def test_korean_text_survives_in_full_and_oversized_batches_are_bounded(self):
         message = "상담문의" * 500
@@ -131,7 +222,7 @@ class DeveloperMailContentTests(TestCase):
         events = list(DeveloperMailEvent.objects.order_by("pk"))
         with self.assertNumQueries(1):
             details = mail_details(events)
-        self.assertEqual([row[3] for row in details], [message, message])
+        self.assertEqual([row[3].splitlines()[-1] for row in details], [message, message])
         self.assertLessEqual(len(json.dumps(details, ensure_ascii=False).encode()), CONTENT_BYTES)
         PostEntity.objects.create(
             tenant=self.school, support_kind="feedback", title="긴 제안", content=message * 4,

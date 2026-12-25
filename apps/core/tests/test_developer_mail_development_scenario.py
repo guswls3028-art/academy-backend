@@ -3,9 +3,9 @@ from unittest.mock import patch
 from django.core.management.base import CommandError
 from django.test import TestCase
 
-from apps.core.models import DeveloperMailEvent, PlatformPushOutbox, Tenant, User
+from apps.core.models import DeveloperMailEvent, LandingConsultRequest, OpsAuditLog, PlatformPushOutbox, Tenant, User
 from apps.core.services import developer_mail_development_scenario as scenario
-from apps.domains.community.models import PostEntity
+from apps.domains.community.models import CommunityNotification, PostEntity, PostReply
 
 
 class DeveloperMailDevelopmentTests(TestCase):
@@ -15,6 +15,10 @@ class DeveloperMailDevelopmentTests(TestCase):
         self.assertFalse(Tenant.objects.filter(code__startswith="qa-mail-").exists())
         self.assertFalse(User.objects.filter(username__startswith="qa-mail-").exists())
         self.assertFalse(PostEntity.objects.exists())
+        self.assertFalse(PostReply.objects.exists())
+        self.assertFalse(CommunityNotification.objects.exists())
+        self.assertFalse(OpsAuditLog.objects.filter(actor_username__startswith="qa-mail-").exists())
+        self.assertFalse(LandingConsultRequest.objects.exists())
         self.assertFalse(PlatformPushOutbox.objects.exists())
 
     def test_non_development_runtime_rejected_before_writes(self):
@@ -34,5 +38,15 @@ class DeveloperMailDevelopmentTests(TestCase):
         with patch.object(scenario, "check_boundary"), patch.object(scenario, "acknowledge_mail", return_value=0):
             with self.assertRaisesRegex(CommandError, "acknowledgement"):
                 scenario.run(**self.options)
+        self.assert_clean()
+        self.assertFalse(DeveloperMailEvent.objects.exists())
+
+    def test_missing_inbox_audit_aborts_before_mail_and_rolls_back(self):
+        with (patch.object(scenario, "check_boundary"),
+              patch("apps.domains.community.api.views.platform_inbox_views.record_audit", return_value=None),
+              patch.object(scenario, "claim_mail") as reserve):
+            with self.assertRaisesRegex(CommandError, "got 503"):
+                scenario.run(**self.options)
+            reserve.assert_not_called()
         self.assert_clean()
         self.assertFalse(DeveloperMailEvent.objects.exists())

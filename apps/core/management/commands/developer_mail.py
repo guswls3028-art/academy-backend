@@ -18,9 +18,17 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         if opts["probe"]:
-            from apps.core.services.developer_mail_content import seal_details
+            from apps.core.models import LandingConsultRequest
+            from apps.core.services.developer_mail_content import consult_body, seal_details
 
-            fixture = [["contact", "2000-01-01 00:00", "기능 문의", "강의 개설 방법"]]
+            lead = LandingConsultRequest(
+                name="QA", phone="010-0000-0000",
+                message="강의 개설 방법 qa@example.test 인증번호 123456",
+            )
+            body = consult_body(lead)
+            if "010-0000-0000" not in body or "qa@example.test" not in body or "123456" in body:
+                raise ValueError("Invalid operator mail contact rendering")
+            fixture = [["contact", "2000-01-01 00:00", "기능 문의", body]]
             result = {"sealed": seal_details(os.environ["ACADEMY_MAIL_PUBLIC_KEY"], "probe", fixture)}
         elif opts["claim"]:
             result = claim_mail(public_key=os.environ.get("ACADEMY_MAIL_PUBLIC_KEY"))
