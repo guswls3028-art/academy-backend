@@ -9,7 +9,6 @@ from django.db.models import (
     Case,
     IntegerField,
     OuterRef,
-    Prefetch,
     Q,
     Subquery,
     Value,
@@ -34,13 +33,14 @@ from apps.core.services.platform_inbox import (
 )
 from apps.core.services.ops_audit import record_audit
 from apps.domains.community.api.serializers import PostReplySerializer
-from apps.domains.community.api.support_ticket_contract import landing_design_requests, serialize_support_ticket
+from apps.domains.community.api.support_ticket_contract import (
+    landing_design_requests, serialize_support_ticket, support_ticket_queryset,
+)
 from apps.domains.community.models import (
     PostAttachment,
     PostEntity,
     PostReply,
     platform_support_kind_q,
-    platform_support_q,
 )
 from apps.domains.community.services.html_sanitizer import sanitize_html
 from ._common import normalize_idempotency_key
@@ -49,22 +49,6 @@ logger = logging.getLogger(__name__)
 
 VALID_INBOX_TYPES = frozenset({"all", "bug", "feedback", "contact"})
 VALID_INBOX_STATUSES = frozenset({"all", "open", "resolved"})
-
-
-def _support_queryset():
-    return (
-        PostEntity.objects.filter(post_type="board")
-        .filter(platform_support_q())
-        .select_related("tenant", "created_by")
-        .prefetch_related(
-            Prefetch(
-                "replies",
-                queryset=PostReply.objects.select_related("created_by").order_by("created_at"),
-            ),
-            Prefetch("attachments", queryset=PostAttachment.objects.order_by("created_at")),
-        )
-        .order_by("-created_at")
-    )
 
 
 def _lead_queryset():
@@ -161,7 +145,7 @@ def _support_open_q():
 
 
 def _filtered_support_queryset(inbox_type: str, inbox_status: str, query: str):
-    qs = _support_queryset().annotate(
+    qs = support_ticket_queryset().annotate(
         _latest_reply_role=Subquery(
             PostReply.objects.filter(post_id=OuterRef("pk"))
             .order_by("-created_at", "-pk").values("author_role")[:1]
@@ -170,7 +154,7 @@ def _filtered_support_queryset(inbox_type: str, inbox_status: str, query: str):
     if inbox_type in {"bug", "feedback"}:
         qs = qs.filter(platform_support_kind_q(inbox_type))
     elif inbox_type == "contact":
-        return qs.none()
+        qs = qs.none()
     if inbox_status == "open":
         qs = qs.filter(_support_open_q())
     elif inbox_status == "resolved":
@@ -189,13 +173,13 @@ def _filtered_support_queryset(inbox_type: str, inbox_status: str, query: str):
             default=Value(1),
             output_field=IntegerField(),
         )
-    ).order_by("_queue_rank", "-created_at")
+    ).order_by("_queue_rank", "-created_at", "-pk")
 
 
 def _filtered_lead_queryset(inbox_type: str, inbox_status: str, query: str):
     qs = _lead_queryset()
     if inbox_type not in {"all", "contact"}:
-        return qs.none()
+        qs = qs.none()
     if inbox_status == "open":
         qs = qs.filter(resolved_at__isnull=True)
     elif inbox_status == "resolved":
@@ -216,7 +200,7 @@ def _filtered_lead_queryset(inbox_type: str, inbox_status: str, query: str):
             default=Value(1),
             output_field=IntegerField(),
         )
-    ).order_by("_queue_rank", "-created_at")
+    ).order_by("_queue_rank", "-created_at", "-pk")
 
 
 def _filtered_incident_queryset(
@@ -224,12 +208,12 @@ def _filtered_incident_queryset(
     inbox_status: str,
     query: str,
 ):
-    if inbox_type not in {"all", "bug"}:
-        return OpsAuditLog.objects.none()
     qs = OpsAuditLog.objects.filter(action="user_incident.manual").select_related(
         "target_tenant",
         "inbox_state",
     )
+    if inbox_type not in {"all", "bug"}:
+        qs = qs.none()
     if inbox_status == "open":
         qs = qs.filter(Q(inbox_state__isnull=True) | Q(inbox_state__status="open"))
     elif inbox_status == "resolved":
@@ -252,7 +236,16 @@ def _filtered_incident_queryset(
             default=Value(1),
             output_field=IntegerField(),
         )
-    ).order_by("_queue_rank", "-created_at")
+    ).order_by("_queue_rank", "-created_at", "-pk")
+
+
+def _inbox_keys(qs, source):
+    # UNION ALL sorts only the identity and ordering columns. Thread details stay off the earlier pages.
+    return (
+        qs.order_by().prefetch_related(None)
+        .annotate(_source=Value(source))
+        .values_list("pk", "created_at", "_queue_rank", "_source")
+    )
 
 
 class PlatformInboxListView(APIView):
@@ -300,35 +293,26 @@ class PlatformInboxListView(APIView):
             support_qs = landing_design_requests(support_qs)
         lead_qs = _filtered_lead_queryset(inbox_type, inbox_status, query)
         incident_qs = _filtered_incident_queryset(inbox_type, inbox_status, query)
-        if ordering == "oldest":
-            # Limit each source in the same order as the final merge, before pagination.
-            support_qs = support_qs.order_by("created_at", "pk")
-            lead_qs = lead_qs.order_by("created_at", "pk")
-            incident_qs = incident_qs.order_by("created_at", "pk")
-        count = support_qs.count() + lead_qs.count() + incident_qs.count()
-        candidates: list[dict] = []
-        for post in support_qs[:fetch_limit]:
-            item = serialize_support_ticket(post)
-            item["_sort_at"] = post.created_at
-            candidates.append(item)
-        for lead in lead_qs[:fetch_limit]:
-            item = _serialize_lead(lead)
-            item["_sort_at"] = lead.created_at
-            candidates.append(item)
-        for incident in incident_qs[:fetch_limit]:
-            item = _serialize_incident(
-                incident,
-                getattr(incident, "inbox_state", None),
-            )
-            item["_sort_at"] = incident.created_at
-            candidates.append(item)
-        if ordering == "oldest":
-            candidates.sort(key=lambda item: (item["_sort_at"], item["id"], item["source"]))
-        else:
-            candidates.sort(key=lambda item: (item["status"] != "open", -item["_sort_at"].timestamp()))
-        results = candidates[start:fetch_limit]
-        for item in results:
-            item.pop("_sort_at", None)
+        keys = _inbox_keys(support_qs, "support").union(
+            _inbox_keys(lead_qs, "lead"), _inbox_keys(incident_qs, "incident"), all=True,
+        )
+        sort = ("created_at", "pk", "_source") if ordering == "oldest" else (
+            "_queue_rank", "-created_at", "-pk", "_source",
+        )
+        count = keys.count()
+        page_keys = [(source, pk) for pk, _, _, source in keys.order_by(*sort)[start:fetch_limit]]
+        selected = {"support": [], "lead": [], "incident": []}
+        for source, pk in page_keys:
+            selected[source].append(pk)
+        # Retain each source's permission, type, status and search filters during the detail read.
+        items = {}
+        for post in support_qs.filter(pk__in=selected["support"]):
+            items[("support", post.pk)] = serialize_support_ticket(post)
+        for lead in lead_qs.filter(pk__in=selected["lead"]):
+            items[("lead", lead.pk)] = _serialize_lead(lead)
+        for incident in incident_qs.filter(pk__in=selected["incident"]):
+            items[("incident", incident.pk)] = _serialize_incident(incident, getattr(incident, "inbox_state", None))
+        results = [items[key] for key in page_keys if key in items]
 
         response = Response(
             {
@@ -353,7 +337,7 @@ class PlatformInboxReplyView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            post = _support_queryset().get(pk=post_id)
+            post = support_ticket_queryset().prefetch_related(None).get(pk=post_id)
         except PostEntity.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -450,7 +434,7 @@ class PlatformInboxAttachmentDownloadView(APIView):
             att = PostAttachment.objects.select_related("post").get(
                 id=att_id,
                 post_id=post_id,
-                post__in=_support_queryset(),
+                post__in=support_ticket_queryset(),
             )
         except PostAttachment.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -464,7 +448,11 @@ class PlatformInboxAttachmentDownloadView(APIView):
 
 
 def _validate_inbox_update(data, current_status, current_memo):
-    if len(str(data.get("admin_memo") or "")) > 2000:
+    if "admin_memo" in data and not isinstance(data["admin_memo"], str):
+        return Response({"detail": "내부 메모는 문자열로 입력해 주세요."}, status=status.HTTP_400_BAD_REQUEST)
+    if data.get("admin_memo") and not data["admin_memo"].strip():
+        return Response({"detail": "메모를 지우려면 빈 문자열을 보내 주세요."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(data.get("admin_memo", "")) > 2000:
         return Response({"detail": "내부 메모는 2,000자 이내로 입력해 주세요."}, status=status.HTTP_400_BAD_REQUEST)
     if "expected_status" not in data and "expected_admin_memo" not in data:
         return None  # Existing clients have no snapshot.
@@ -514,7 +502,7 @@ class PlatformInboxLeadDetailView(APIView):
             lead.resolved_at = None
             update_fields.append("resolved_at")
         if "admin_memo" in request.data:
-            lead.admin_memo = str(request.data.get("admin_memo") or "").strip()
+            lead.admin_memo = request.data["admin_memo"].strip()
             update_fields.append("admin_memo")
         if not update_fields:
             return Response(
@@ -572,8 +560,7 @@ class PlatformInboxIncidentDetailView(APIView):
                 {"detail": "status는 open 또는 resolved여야 합니다."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        default_memo = current_memo if "expected_status" in request.data else ""
-        admin_memo = str(request.data.get("admin_memo", default_memo) or "").strip()
+        admin_memo = request.data["admin_memo"].strip() if "admin_memo" in request.data else current_memo
         try:
             with transaction.atomic():
                 status_log = record_audit(

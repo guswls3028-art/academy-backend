@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from django.db import transaction
-from django.db.models import Prefetch
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -13,32 +12,14 @@ from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.community.api.support_ticket_contract import (
     landing_design_requests,
     serialize_support_ticket,
+    support_ticket_queryset,
 )
 from apps.domains.community.models import (
-    PostAttachment,
     PostEntity,
-    PostReply,
-    platform_support_q,
     support_kind_for_post,
 )
 from apps.domains.community.services.html_sanitizer import sanitize_html
 from ._common import normalize_idempotency_key
-
-
-def _support_queryset():
-    return (
-        PostEntity.objects.filter(post_type="board")
-        .filter(platform_support_q())
-        .select_related("tenant", "created_by")
-        .prefetch_related(
-            Prefetch(
-                "replies",
-                queryset=PostReply.objects.select_related("created_by").order_by("created_at"),
-            ),
-            Prefetch("attachments", queryset=PostAttachment.objects.order_by("created_at")),
-        )
-        .order_by("-created_at")
-    )
 
 
 def _staff_display_name(user) -> str:
@@ -62,7 +43,7 @@ class SupportTicketListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        qs = _support_queryset().filter(tenant=request.tenant)
+        qs = support_ticket_queryset().filter(tenant=request.tenant)
         topic = request.query_params.get("topic")
         if topic:
             if topic != "landing-design" or ticket_type != "feedback":
@@ -160,7 +141,7 @@ class SupportTicketListCreateView(APIView):
                     support_request_key=None,
                     **defaults,
                 )
-        post = _support_queryset().get(pk=post.pk)
+        post = support_ticket_queryset().get(pk=post.pk, tenant=request.tenant)
         return Response(
             serialize_support_ticket(post),
             status=(

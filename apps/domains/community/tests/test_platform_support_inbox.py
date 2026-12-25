@@ -7,6 +7,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -18,6 +19,7 @@ from apps.core.models import (
     Tenant,
     TenantMembership,
 )
+from apps.domains.community.api.support_ticket_contract import serialize_support_ticket
 from apps.domains.community.api.views.platform_inbox_views import (
     PlatformInboxIncidentDetailView,
     PlatformInboxLeadDetailView,
@@ -28,8 +30,9 @@ from apps.domains.community.api.views.post_views import PostViewSet
 from apps.domains.community.api.views.support_ticket_views import (
     SupportTicketListCreateView,
 )
-from apps.domains.community.models import PostAttachment, PostEntity, PostReply
+from apps.domains.community.models import PostAttachment, PostEntity, PostReply, PostReplyAttachment, PostReplyLike
 from apps.domains.community.selectors import get_all_posts_for_tenant
+from apps.domains.community.services.attachment_urls import reply_image_namespace
 
 User = get_user_model()
 
@@ -575,6 +578,17 @@ class PlatformSupportInboxTests(TestCase):
         self.assertFalse(PlatformInboxIncidentState.objects.filter(incident=self.incident).exists())
         self.assertFalse(OpsAuditLog.objects.filter(action__startswith="inbox.").exists())
 
+    def test_legacy_status_edits_leave_memos_intact_until_explicitly_cleared(self):
+        for source in ("incident", "lead"):
+            with self.subTest(source=source):
+                self.assertEqual(self._update(source, {"status": "resolved", "admin_memo": "보존"}).status_code, 200)
+                for invalid in (None, False, "   "):
+                    self.assertEqual(self._update(source, {"status": "open", "admin_memo": invalid}).status_code, 400)
+                reopened = self._update(source, {"status": "open"})
+                self.assertEqual((reopened.data["status"], reopened.data["admin_memo"]), ("open", "보존"))
+                cleared = self._update(source, {"status": "resolved", "admin_memo": ""})
+                self.assertEqual(cleared.data["admin_memo"], "")
+
     def test_customer_followup_reopens_support_ticket(self):
         reply_response = self._platform_call(
             PlatformInboxReplyView.as_view(),
@@ -797,6 +811,63 @@ class PlatformSupportInboxTests(TestCase):
             post_id=self.support.id,
         )
         self.assertEqual(reply_response.status_code, 400)
+
+    def _inbox_page(self, **params):
+        response = self._platform_call(PlatformInboxListView.as_view(), self._request(
+            "get", "/api/v1/community/platform/inbox/", user=self.platform_owner, tenant=self.platform, data=params,
+        ))
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def test_default_pagination_ranks_open_first_then_newer_ids_at_equal_time(self):
+        at = timezone.now()
+        PostEntity.objects.filter(pk__in=[self.support.pk, self.legacy_feedback.pk, self.other_support.pk]).update(
+            created_at=at,
+        )
+        LandingConsultRequest.objects.filter(pk=self.lead.pk).update(created_at=at)
+        OpsAuditLog.objects.filter(pk=self.incident.pk).update(created_at=at)
+        PostReply.objects.create(post=self.other_support, tenant=self.other_tenant, author_role="platform_staff")
+        expected = sorted([
+            ("support", self.support.pk), ("support", self.legacy_feedback.pk),
+            ("lead", self.lead.pk), ("incident", self.incident.pk),
+        ], key=lambda key: (-key[1], key[0]))
+        expected.append(("support", self.other_support.pk))
+        pages = [self._inbox_page(page=page, page_size=2) for page in (1, 2, 3)]
+        self.assertEqual([page["count"] for page in pages], [5, 5, 5])
+        self.assertEqual([(r["source"], r["id"]) for p in pages for r in p["results"]], expected)
+
+    def test_only_current_page_is_serialized_and_query_count_does_not_grow_with_replies(self):
+        reply = PostReply.objects.create(tenant=self.tenant, post=self.legacy_feedback, content="QA")
+        PostReplyLike.objects.create(tenant=self.tenant, reply=reply, user=self.customer_staff)
+        PostReplyAttachment.objects.create(
+            reply=reply, r2_key=reply_image_namespace(self.tenant.pk, self.legacy_feedback.pk) + "qa.png",
+            original_name="qa.png", content_type="image/png", size_bytes=42,
+        )
+
+        def load():
+            with (
+                patch("apps.domains.community.api.views.platform_inbox_views.serialize_support_ticket",
+                      wraps=serialize_support_ticket) as serialize,
+                patch("apps.domains.community.services.attachment_urls.build_attachment_download_url",
+                      return_value="https://example.test/qa.png"),
+                CaptureQueriesContext(connection) as queries,
+            ):
+                result = self._inbox_page(type="feedback", page=2, page_size=1)
+            self.assertEqual([call.args[0].pk for call in serialize.call_args_list], [self.legacy_feedback.pk])
+            self.assertEqual(result["count"], 2)
+            return len(queries), result["results"][0]["replies"]
+
+        baseline, replies = load()
+        self.assertLessEqual(baseline, 20)
+        self.assertEqual(replies[0]["like_count"], 1)
+        self.assertEqual(replies[0]["attachments"][0]["original_name"], "qa.png")
+        PostReply.objects.bulk_create([
+            PostReply(tenant=post.tenant, post=post, content=f"QA {i}")
+            for post in (self.legacy_feedback, self.other_support) for i in range(15)
+        ])
+        expanded, replies = load()
+        self.assertEqual(len(replies), 16)
+        self.assertEqual(expanded, baseline)
 
     def test_oldest_order_is_applied_to_each_source_before_pagination(self):
         path = "/api/v1/community/platform/inbox/"

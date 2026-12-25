@@ -1,8 +1,30 @@
 from __future__ import annotations
 
+from django.db.models import Count, Prefetch
+
 from apps.domains.community.api.serializers import PostReplySerializer
-from apps.domains.community.models import support_kind_for_post, support_subject
+from apps.domains.community.models import (
+    PostAttachment, PostEntity, PostReply, platform_support_q, support_kind_for_post, support_subject,
+)
 from apps.domains.community.models.post import LANDING_DESIGN_TITLE_PREFIX
+
+
+def support_ticket_queryset():
+    replies = (
+        PostReply.objects.select_related("created_by")
+        .prefetch_related("attachments")
+        .annotate(like_count_anno=Count("likes"))
+        .order_by("created_at", "pk")
+    )
+    return (
+        PostEntity.objects.filter(platform_support_q(), post_type="board")
+        .select_related("tenant", "created_by")
+        .prefetch_related(
+            Prefetch("replies", queryset=replies),
+            Prefetch("attachments", queryset=PostAttachment.objects.order_by("created_at", "pk")),
+        )
+        .order_by("-created_at", "-pk")
+    )
 
 
 def landing_design_requests(qs):
