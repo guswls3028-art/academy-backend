@@ -12151,6 +12151,37 @@
         ],
         "type": "object"
       },
+      "PaginatedPaymentNoticeList": {
+        "properties": {
+          "count": {
+            "example": 123,
+            "type": "integer"
+          },
+          "next": {
+            "example": "http://api.example.org/accounts/?page=4",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "previous": {
+            "example": "http://api.example.org/accounts/?page=2",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentNotice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "results"
+        ],
+        "type": "object"
+      },
       "PaginatedPayrollSnapshotList": {
         "properties": {
           "count": {
@@ -15871,6 +15902,49 @@
         "enum": [
           "HOURLY",
           "MONTHLY"
+        ],
+        "type": "string"
+      },
+      "PaymentNotice": {
+        "properties": {
+          "due_date": {
+            "format": "date",
+            "type": "string"
+          },
+          "period_end": {
+            "format": "date",
+            "type": "string"
+          },
+          "period_start": {
+            "format": "date",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PaymentNoticeStateEnum"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "total_amount": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "due_date",
+          "period_end",
+          "period_start",
+          "state",
+          "tenant_name",
+          "total_amount"
+        ],
+        "type": "object"
+      },
+      "PaymentNoticeStateEnum": {
+        "description": "* `UNPAID` - UNPAID\n* `SUBMITTED` - SUBMITTED\n* `REJECTED` - REJECTED",
+        "enum": [
+          "UNPAID",
+          "SUBMITTED",
+          "REJECTED"
         ],
         "type": "string"
       },
@@ -26923,16 +26997,6 @@
         ],
         "type": "string"
       },
-      "StateEnum": {
-        "description": "* `not_requested` - not_requested\n* `preparing` - preparing\n* `ready` - ready\n* `failed` - failed",
-        "enum": [
-          "not_requested",
-          "preparing",
-          "ready",
-          "failed"
-        ],
-        "type": "string"
-      },
       "Status2d4Enum": {
         "description": "* `ACTIVE` - 활성\n* `INACTIVE` - 비활성\n* `PENDING` - 대기",
         "enum": [
@@ -32258,13 +32322,23 @@
             "type": "string"
           },
           "state": {
-            "$ref": "#/components/schemas/StateEnum"
+            "$ref": "#/components/schemas/VideoPlaybackExportStateEnum"
           }
         },
         "required": [
           "state"
         ],
         "type": "object"
+      },
+      "VideoPlaybackExportStateEnum": {
+        "description": "* `not_requested` - not_requested\n* `preparing` - preparing\n* `ready` - ready\n* `failed` - failed",
+        "enum": [
+          "not_requested",
+          "preparing",
+          "ready",
+          "failed"
+        ],
+        "type": "string"
       },
       "VideoPublication": {
         "properties": {
@@ -34106,6 +34180,54 @@
         ]
       }
     },
+    "/api/v1/billing/admin/payment-notices/": {
+      "get": {
+        "operationId": "billing_admin_payment_notices_list",
+        "parameters": [
+          {
+            "description": "페이지네이션된 결과 집합 내의 페이지 번호.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "페이지당 반환할 결과 수.",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedPaymentNoticeList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "billing"
+        ]
+      }
+    },
     "/api/v1/billing/admin/tax-invoices/{id}/mark-issued/": {
       "post": {
         "description": "POST /api/v1/billing/admin/tax-invoices/{pk}/mark-issued/",
@@ -34538,6 +34660,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/InvoiceDetail"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/billing/payment-notices/": {
+      "get": {
+        "operationId": "billing_payment_notices_list",
+        "parameters": [
+          {
+            "description": "페이지네이션된 결과 집합 내의 페이지 번호.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "페이지당 반환할 결과 수.",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedPaymentNoticeList"
                 }
               }
             },
