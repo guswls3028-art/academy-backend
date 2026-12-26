@@ -124,9 +124,9 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
 공백이나 즉시 만료가 생기지 않게 한다.
 
 인보이스는 `SCHEDULED → PENDING → PAID/FAILED` 상태기계를 따른다.
-`INVOICE_REQUEST`는 due date에 `PENDING`으로 전환된 뒤에만 수동 입금 확인할
-수 있고, 입금 확인과 `PaymentTransaction(provider=manual, SUCCESS)` 기록은
-원자적으로 처리된다.
+새 `INVOICE_REQUEST`는 생성 시 `PENDING`으로 시작한다. 기존 `SCHEDULED` 건은
+납부 기한에 `PENDING`으로 전환된다. 수동 입금 확인과
+`PaymentTransaction(provider=manual, SUCCESS)` 기록은 원자적으로 처리된다.
 
 ### 개발자 대시보드 우선 확인
 
@@ -144,6 +144,28 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
 필터를 지우면 기존 전체 목록으로 돌아간다. 개별 청구 상태 조회와 수납·구독 변경
 권한은 그대로다. 조회 사이에 납부나 갱신이 있었다면 대시보드와 목록을 새로 조회한다.
 `test_billing_api.TestDashboardDetailLists`에서 제외 범위, 날짜 경계, 페이지와 권한을 검증한다.
+
+### 관리자앱과 운영자 콘솔의 구독료 입금 안내
+
+- `GET /api/v1/billing/payment-notices/`는 요청 학원의 활성 원장·실장·조교·강사
+  (`owner`, `admin`, `staff`, `teacher`)가 자기 학원에서만 조회한다. 학생·학부모와
+  비활성 멤버십은 접근할 수 없다.
+- `GET /api/v1/billing/admin/payment-notices/`는 운영 학원에 활성 멤버십이 있는
+  슈퍼유저가 운영 학원에서만 조회한다. 비활성 학원의 남은 청구도 포함한다.
+- 두 목록 모두 운영 학원·면제 학원을 제외한다. 금액이 양수인 계좌이체 청구
+  (`INVOICE_REQUEST`, `PENDING` 또는 `OVERDUE`)에서 입금 신고가 없고 한국 날짜로
+  납부 기한이 오늘까지이거나 이미 연체이면 `UNPAID`로 표시한다. 기한 전이라도
+  신고가 있으면 `SUBMITTED`(확인 대기)와 `REJECTED`(반려)를 따로 표시한다.
+  입금이 확인됐거나 결제가 처리 중인 건, 완납·환불·부분 환불·무효 건은 제외한다.
+- 최근 청구 기간부터 `?page=1`로 조회한다. 각 행은 학원명·청구 시작일과 종료일·
+  납부 기한·청구 총액·안내 상태만 제공한다. 입금자명과 반려 내용은 제공하지 않는다.
+  특정 월의 입금이나 수동 연장은 이전 미처리 청구를 정산하지 않는다. 청구서가
+  없는 연장 기간의 금액은 추정하지 않는다.
+- 조회는 구독·수납 기록을 변경하지 않는다. 조회 실패 시 다시 조회하고, 입금 확인
+  후 두 화면을 새로 조회하면 정산된 청구가 사라진다. 기존 수납·승인 권한은 유지한다.
+  `apps/billing/tests/test_payment_notices.py`에서 권한·격리·기한·페이지·신고와
+  입금 확인 후 재조회를 검증한다. 화면 동작은 프런트 저장소의
+  `docs/WORKSPACE-NAVIGATION.md`와 `docs/DEVELOPER-CONSOLE.md`를 참고한다.
 
 ### 현재 운영 수납 경로: 계좌이체
 

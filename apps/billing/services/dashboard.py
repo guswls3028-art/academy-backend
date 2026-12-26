@@ -2,6 +2,8 @@
 from datetime import timedelta
 
 from django.conf import settings
+from django.db.models import F, Q, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.billing.models import Invoice
@@ -29,3 +31,29 @@ def expiring_programs():
 
 def invoices_needing_attention():
     return Invoice.objects.exclude(tenant_id__in=excluded_tenant_ids()).filter(status__in=("OVERDUE", "FAILED"))
+
+
+def payment_notices(invoices):
+    """Read-only projection of bank-transfer bills in the caller's authorized scope."""
+    today = timezone.localdate(timezone=timezone.get_default_timezone())
+    return (
+        invoices.filter(
+            Q(bank_transfer_notice__status__in=("SUBMITTED", "REJECTED"))
+            | (
+                Q(bank_transfer_notice__isnull=True)
+                & (Q(status="OVERDUE") | Q(due_date__lte=today))
+            ),
+            billing_mode="INVOICE_REQUEST",
+            status__in=("PENDING", "OVERDUE"),
+            paid_at__isnull=True,
+            total_amount__gt=0,
+        )
+        .exclude(tenant_id__in=excluded_tenant_ids())
+        .exclude(transactions__status__in=("SUCCESS", "PROCESSING", "REFUNDED", "PARTIALLY_REFUNDED"))
+        .order_by("-period_start", "-period_end", "-id")
+        .values(
+            "period_start", "period_end", "due_date", "total_amount",
+            tenant_name=F("tenant__name"),
+            state=Coalesce("bank_transfer_notice__status", Value("UNPAID")),
+        )
+    )
