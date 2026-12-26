@@ -84,5 +84,8 @@ def test_each_ocr_consumer_installs_both_fixed_packages_and_runs_actual_smoke(im
     assert "tesseract-ocr-kor" in source
     assert source.index("RUN pip install") < source.index("RUN python /usr/local/bin/verify-tesseract.py")
     assert "verify-tesseract.py --builder" not in source
-    assert "libglib2.0-0t64" in source.split("&& dpkg --configure")[0]
+    assert 'libglib2.0-0t64)" ge "2.84.4-3~deb13u4"' in source
+    if image != "tools-worker":
+        assert "libglib2.0-0t64" not in source.split("&& dpkg --configure")[0]
+        assert "ldconfig -p" in source
     assert "forky" not in source

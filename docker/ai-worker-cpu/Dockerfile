@@ -37,14 +37,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libngtcp2-crypto-ossl0="${LIBNGTCP2_VERSION}" \
     libcurl4t64="${LIBCURL_VERSION}" \
     libbrotli1="${LIBBROTLI_VERSION}" \
-    libglib2.0-0t64 \
     /usr/local/share/academy/tesseract/tesseract-ocr.deb \
     /usr/local/share/academy/tesseract/libtesseract5.deb \
     tesseract-ocr-kor \
     libgl1 \
     && dpkg --configure -a \
     && test "$(dpkg-query -W -f='${Version}' libbrotli1)" = "${LIBBROTLI_VERSION}" \
-    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libglib2.0-0t64)" ge "2.84.4-3~deb13u4" \
+    && packages="$(dpkg-query -W -f='${Package}\n')" \
+    && if printf '%s\n' "$packages" | grep -qx 'libglib2.0-0t64'; then \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libglib2.0-0t64)" ge "2.84.4-3~deb13u4"; \
+    else \
+        libs="$(ldconfig -p)" && ! printf '%s\n' "$libs" | grep -q 'libglib-2\.0\.so'; \
+    fi \
     && libcurl_version="$(dpkg-query -W -f='${Version}' libcurl4t64)" \
     && libnghttp3_version="$(dpkg-query -W -f='${Version}' libnghttp3-9)" \
     && libngtcp2_version="$(dpkg-query -W -f='${Version}' libngtcp2-16)" \
