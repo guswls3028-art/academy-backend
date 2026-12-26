@@ -1,5 +1,7 @@
 from django.urls import path
 
+from apps.billing.statement_views import BillingStatementView, OverdueNoticeListView
+
 from apps.billing.views import (
     # 플랫폼 관리자
     AdminTenantSubscriptionListView,
@@ -34,6 +36,8 @@ from apps.billing.views import (
 )
 
 urlpatterns = [
+    path("overdue-notices/", OverdueNoticeListView.as_view(), name="billing-overdue-notices"),
+    path("statement/", BillingStatementView.as_view(), name="billing-statement"),
     path("payment-notices/", TenantPaymentNoticeListView.as_view(), name="billing-payment-notices"),
     path("admin/payment-notices/", AdminPaymentNoticeListView.as_view(), name="billing-admin-payment-notices"),
     # ── 플랫폼 관리자 (Superuser) ──
