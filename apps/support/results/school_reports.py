@@ -18,6 +18,7 @@ from apps.domains.results.models import StudentReportedScore
 from apps.domains.students.models import Student, StudentTag, Tag
 from apps.support.results.student_reported_scores import (
     lock_student_score_submission_references,
+    owned_score_evidence,
     serialize_reported_score,
     validate_student_score_submission,
 )
@@ -125,10 +126,7 @@ def _active_scores(tenant):
         tenant=tenant, student__tenant=tenant, student__deleted_at__isnull=True,
     ).filter(
         Q(direct_entry=True, source=SCHOOL, evidence_file__isnull=True, status=DIRECT_ENTRY_STATUS)
-        | Q(direct_entry=False, status__in=(StudentReportedScore.Status.PENDING, StudentReportedScore.Status.VERIFIED),
-            evidence_file__tenant=tenant, evidence_file__scope="student",
-            evidence_file__r2_key__startswith=f"tenants/{tenant.pk}/",
-            evidence_file__student_ps=F("student__ps_number"))
+        | (owned_score_evidence(tenant) & Q(status__in=(StudentReportedScore.Status.PENDING, StudentReportedScore.Status.VERIFIED)))
     )
 
 

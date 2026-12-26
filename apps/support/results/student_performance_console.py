@@ -26,7 +26,7 @@ from apps.domains.results.utils.initial_exam_score import (
     project_initial_exam_score,
 )
 from apps.domains.students.models import Student
-from apps.support.results.student_reported_scores import serialize_reported_score
+from apps.support.results.student_reported_scores import owned_score_evidence, serialize_reported_score
 
 
 PERFORMANCE_DAY_OPTIONS = (30, 90, 180, 365)
@@ -151,6 +151,16 @@ def _display_names(student_rows: list[dict[str, Any]]) -> dict[int, str]:
         else:
             output[int(row["id"])] = name
     return output
+
+
+def _console_scores(tenant):
+    return StudentReportedScore.objects.filter(
+        owned_score_evidence(tenant)
+        | Q(evidence_file__isnull=True, status__in=(
+            StudentReportedScore.Status.REJECTED, StudentReportedScore.Status.VOIDED,
+        )),
+        tenant=tenant, student__tenant=tenant, student__deleted_at__isnull=True,
+    )
 
 
 def _build_student_performance_console_uncached(
@@ -378,20 +388,7 @@ def _build_student_performance_console_uncached(
         results_by_student[student_id].append(result)
 
     reported_rows = list(
-        StudentReportedScore.objects.filter(
-            tenant=tenant,
-            student_id__in=selected_student_ids,
-            student__tenant=tenant,
-        ).filter(
-            Q(evidence_file__tenant=tenant)
-            | Q(
-                evidence_file__isnull=True,
-                status__in=(
-                    StudentReportedScore.Status.REJECTED,
-                    StudentReportedScore.Status.VOIDED,
-                ),
-            )
-        ).select_related("evidence_file")
+        _console_scores(tenant).filter(student_id__in=selected_student_ids).select_related("evidence_file")
     )
     reported_by_student: defaultdict[int, list[dict[str, Any]]] = defaultdict(list)
     reported_subjects: set[str] = set()
@@ -655,7 +652,7 @@ def _performance_data_version(*, tenant: Any) -> tuple[tuple[int, str], ...]:
             str(session_exam_relations["latest_id"] or ""),
         ),
         stamp(Result.objects.filter(enrollment__tenant=tenant, target_type="exam")),
-        stamp(StudentReportedScore.objects.filter(tenant=tenant)),
+        stamp(_console_scores(tenant)),
     )
 
 
@@ -700,7 +697,7 @@ def build_student_performance_console(
         review_page_size,
     )
     digest = hashlib.sha256(repr(key_parts).encode("utf-8")).hexdigest()
-    cache_key = f"student-performance-console:v4:{tenant.id}:{digest}"
+    cache_key = f"student-performance-console:v5:{tenant.id}:{digest}"
     cached = cache.get(cache_key)
     if isinstance(cached, dict):
         return cached

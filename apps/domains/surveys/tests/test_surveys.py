@@ -156,6 +156,26 @@ class SurveyJourneyTests(TestCase):
         score.save(update_fields=["academic_year"])
         self.assertEqual(self.submit(survey, answers={}, score_submission_ids=[score.id], expected_version=1).status_code, 400)
 
+    def test_score_history_requires_the_original_owned_attachment(self):
+        survey = self.publish(self.draft(kind="school_score", questions=[], score_defaults={"source": "school_exam", "academic_year": 2026}))
+        evidence = self.file()
+        score = StudentReportedScore.objects.create(
+            tenant=self.tenant, student=self.student, submitted_by=self.student.user, evidence_file=evidence,
+            source="school_exam", academic_year=2026, semester=2, exam_round="second", subject="수학", score=95, max_score=100,
+        )
+        self.assertEqual(self.submit(survey, answers={}, score_submission_ids=[score.id]).status_code, 200)
+        files = InventoryFile.objects.filter(pk=evidence.id)
+        for field, invalid in (("student_ps", self.second.ps_number), ("r2_key", "tenants/other/wrong.pdf")):
+            with self.subTest(field=field):
+                files.update(**{field: invalid})
+                history = self.call(views.StudentSurveyHistoryView, student_id=self.student.id).data["results"][0]
+                self.assertEqual(history["attachments"], [])
+                self.assertEqual(history["score_submissions"], [])
+                self.assertEqual(self.submit(survey, answers={}, score_submission_ids=[score.id], expected_version=1).status_code, 400)
+                files.update(**{field: getattr(evidence, field)})
+        history = self.call(views.StudentSurveyHistoryView, student_id=self.student.id).data["results"][0]
+        self.assertEqual(history["score_submissions"][0]["evidence_r2_key"], evidence.r2_key)
+
     def test_attachments_cannot_cross_students_or_disappear_after_submission(self):
         survey = self.publish(self.draft(allow_attachments=True))
         foreign_file = self.file(self.second)

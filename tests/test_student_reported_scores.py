@@ -9,8 +9,9 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import transaction
+from django.db import connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import TenantMembership
@@ -37,7 +38,7 @@ from apps.domains.results.views.school_report_views import (
 from apps.domains.results.views.admin_student_performance_view import (
     AdminStudentPerformanceView,
 )
-from apps.support.results.student_reported_scores import create_student_score_submissions
+from apps.support.results.student_reported_scores import create_student_score_submissions, score_submission_map_for_inventory_files
 from apps.domains.results.views.admin_student_reported_score_view import (
     AdminStudentReportedScoreReviewView,
 )
@@ -431,6 +432,76 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
         )
         self.assertEqual(verified_console.data["filter_options"]["reported_subjects"], ["수학"])
 
+    def test_mismatched_original_blocks_cached_console_inventory_and_review_until_restored(self):
+        upload, _ = self._student_upload(extra={"score_items": json.dumps([
+            {"subject": "수학", "score": 88, "max_score": 100}, {"subject": "영어", "score": 90, "max_score": 100},
+        ])})
+        payload = json.loads(upload.content)
+        score_id = payload["scoreSubmission"]["id"]
+        file = InventoryFile.objects.get(pk=payload["id"])
+        files = InventoryFile.objects.filter(pk=file.pk)
+        review_all = {"review_all_evidence": True}
+        self.assertEqual(self._console().data["summary"]["pending_reported_score_count"], 2)
+        for field, invalid in (
+            ("student_ps", "another-student"), ("scope", "admin"),
+            ("r2_key", f"tenants/{self.tenant.pk}0/different.jpg"),
+        ):
+            with self.subTest(field=field):
+                files.update(**{field: invalid})
+                self.assertEqual(self._console().data["pending_reported_scores"], [])
+                self.assertEqual(score_submission_map_for_inventory_files(tenant=self.tenant, file_ids=[file.pk]), {})
+                for action in ("verify", "reject"):
+                    self.assertEqual(self._review(score_id, action, extra=review_all).status_code, 404)
+                self.assertEqual(StudentReportedScore.objects.filter(status="pending").count(), 2)
+                files.update(**{field: getattr(file, field)})
+                self.assertEqual(self._console().data["summary"]["pending_reported_score_count"], 2)
+        self.assertEqual(self._review(score_id, extra=review_all).status_code, 200)
+        self.assertEqual(self._console().data["students"][0]["source_summaries"]["school"]["scored_count"], 2)
+        files.update(student_ps="another-student")
+        self.assertEqual(self._console().data["students"][0]["source_summaries"]["school"]["scored_count"], 0)
+        self.assertEqual(self._review(score_id, "void", extra={"review_note": "정정"}).status_code, 404)
+        self.assertEqual(StudentReportedScore.objects.filter(status="verified").count(), 2)
+
+    def test_deleted_student_cannot_be_reviewed_from_stale_page(self):
+        upload, _ = self._student_upload()
+        score_id = json.loads(upload.content)["scoreSubmission"]["id"]
+        Student.objects.filter(pk=self.student.pk).update(deleted_at=self.student.created_at)
+        self.assertEqual(self._review(score_id).status_code, 404)
+        self.assertEqual(StudentReportedScore.objects.get(pk=score_id).status, "pending")
+
+    def test_integer_and_precision_validation_before_storage(self):
+        for item in (
+            {"grade_rank": 1.9, "grade_scale": "five"}, {"grade_rank": True, "grade_scale": "five"},
+            {"cohort_size": 10.7}, {"cohort_size": True}, {"score": "77.777"},
+            {"subject_average": "100000"}, {"standard_deviation": "0.001"},
+        ):
+            with self.subTest(item=item):
+                response, storage = self._student_upload(extra={
+                    "score_items": json.dumps([{"subject": "수학", **item}]),
+                })
+                storage.assert_not_called()
+                self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(StudentReportedScore.objects.exists())
+        response, storage = self._student_upload(extra={"score": "99.990", "max_score": "99999.99"})
+        self.assertEqual(response.status_code, 200, response.content)
+        storage.assert_called_once()
+
+    def test_group_approval_query_count_does_not_grow_per_subject(self):
+        def approve(count, semester):
+            upload, _ = self._student_upload(extra={
+                "semester": semester,
+                "score_items": json.dumps([{"subject": f"과목{i}", "score": 80, "max_score": 100} for i in range(count)]),
+            })
+            score_id = json.loads(upload.content)["scoreSubmission"]["id"]
+            with CaptureQueriesContext(connection) as queries:
+                response = self._review(score_id, extra={"review_all_evidence": True})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(len(response.data["score_submissions"]), count)
+            return len(queries)
+
+        single = approve(1, 1)
+        self.assertLessEqual(approve(20, 2), single + 1)
+
     def test_five_grade_and_school_achievement_metrics_are_preserved(self):
         upload, _ = self._student_upload(extra={
             "grade_scale": "five",
@@ -718,6 +789,32 @@ class StudentReportedScoreTest(TestCase, ClinicTestMixin):
                 self.assertEqual(response.status_code, 400, response.content)
                 upload.assert_not_called()
         self.assertFalse(StudentReportedScore.objects.exists())
+
+    def test_multipart_first_subject_does_not_supply_another_subjects_missing_metrics(self):
+        first = {
+            "subject": "수학", "score": 93, "max_score": 100, "grade_scale": "nine", "grade_rank": 2,
+            "cohort_size": 40, "achievement_level": "A", "subject_average": 76.5, "standard_deviation": 10,
+        }
+        for missing in ("score", "max_score", "subject"):
+            second = {"subject": "영어", "score": 89, "max_score": 100}
+            del second[missing]
+            response, storage = self._student_upload(extra={**first, "score_items": json.dumps([first, second])})
+            self.assertEqual(response.status_code, 400)
+            storage.assert_not_called()
+
+        second = {"subject": "영어", "score": 89, "max_score": 100, "subject_rank": 50}
+        response, _ = self._student_upload(extra={
+            **first, "school_rank": 5, "score_items": json.dumps([first, second]),
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        math, english = StudentReportedScore.objects.order_by("pk")
+        self.assertEqual((math.grade_rank, math.subject_average, math.school_rank), (2, 76.5, 5))
+        self.assertEqual((english.subject_rank, english.school_rank), (50, 5))
+        self.assertEqual((english.grade_scale, english.achievement_level), ("", ""))
+        self.assertIsNone(english.grade_rank)
+        self.assertIsNone(english.cohort_size)
+        self.assertIsNone(english.subject_average)
+        self.assertIsNone(english.standard_deviation)
 
     def test_invalid_multi_subject_row_rejects_whole_report_before_storage_write(self):
         score_items = json.dumps([

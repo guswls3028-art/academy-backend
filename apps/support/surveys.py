@@ -70,7 +70,10 @@ def response_materials(*, tenant, student, survey, file_ids, score_ids):
         raise ValidationError("성적 취합 설문에서만 성적표를 연결할 수 있습니다.")
     if ids and not (survey.allow_attachments or survey.kind == "school_score"):
         raise ValidationError("이 설문은 첨부파일을 받지 않습니다.")
-    files = list(InventoryFile.objects.select_for_update().filter(tenant=tenant, scope="student", student_ps=student.ps_number, id__in=ids).order_by("id"))
+    files = list(InventoryFile.objects.select_for_update().filter(
+        tenant=tenant, scope="student", student_ps=student.ps_number, id__in=ids,
+        r2_key__startswith=f"tenants/{tenant.pk}/",
+    ).order_by("id"))
     if len(files) != len(ids) or len(files) > 10:
         raise ValidationError("본인의 첨부파일을 최대 10개까지 선택해 주세요.")
     if any(file.content_type not in {"image/png", "image/jpeg", "image/jpg", "application/pdf"} or file.size_bytes > 20 * 1024 * 1024 for file in files):
@@ -79,11 +82,23 @@ def response_materials(*, tenant, student, survey, file_ids, score_ids):
 
 
 def serialize_response_materials(response):
-    files = [file for file in response.attachments.all() if file.tenant_id == response.tenant_id and file.scope == "student" and file.student_ps == response.student.ps_number]
-    scores = [score for score in response.score_submissions.all() if score.tenant_id == response.tenant_id and score.student_id == response.student_id]
+    files = [
+        file for file in response.attachments.all()
+        if file.tenant_id == response.tenant_id and file.scope == "student"
+        and file.student_ps == response.student.ps_number
+        and file.r2_key.startswith(f"tenants/{response.tenant_id}/")
+    ]
+    originals = {file.pk: file for file in files}
+    scores = []
+    for score in response.score_submissions.all():
+        if (score.tenant_id == response.tenant_id and score.student_id == response.student_id
+                and not score.direct_entry and score.evidence_file_id in originals):
+            # Reuse the response's prefetched, ownership-checked original for all its subjects.
+            score.evidence_file = originals[score.evidence_file_id]
+            scores.append(serialize_reported_score(score))
     return {
         "attachments": [{"id": file.id, "name": file.display_name, "size_bytes": file.size_bytes, "content_type": file.content_type, "r2_key": file.r2_key} for file in files],
-        "score_submissions": [serialize_reported_score(score) for score in scores],
+        "score_submissions": scores,
     }
 
 

@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.domains.inventory.models import InventoryFile
@@ -70,6 +71,8 @@ def _integer(
         if required:
             raise ValueError(f"{key} required")
         return None
+    if type(raw) not in (int, str):
+        raise ValueError(f"{key} must be integer")
     try:
         value = int(raw)
     except (TypeError, ValueError):
@@ -96,13 +99,18 @@ def _decimal(
         value = Decimal(str(raw))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"{key} must be number") from None
-    if not isfinite(float(value)):
+    if not value.is_finite():
         raise ValueError(f"{key} must be finite")
+    if value.copy_abs() > Decimal("99999.99"):
+        raise ValueError("점수와 성적 지표는 99999.99 이하로 입력해 주세요.")
+    stored = value.quantize(Decimal("0.01"))
+    if value != stored:
+        raise ValueError("점수와 성적 지표는 99999.99 이하, 소수점 둘째 자리까지 입력해 주세요.")
     if minimum is not None and value < minimum:
         raise ValueError(f"{key} is below minimum")
     if maximum is not None and value > maximum:
         raise ValueError(f"{key} is above maximum")
-    return value
+    return stored
 
 
 def _date(payload: Mapping[str, Any], key: str) -> date | None:
@@ -168,10 +176,6 @@ def validate_student_score_submission(
     subject_average = _decimal(payload, "subject_average", minimum=Decimal("0"), required=False)
     standard_deviation = _decimal(payload, "standard_deviation", minimum=Decimal("0"), required=False)
     cohort_size = _integer(payload, "cohort_size", minimum=1, maximum=100000, required=False)
-    # JSON numeric fractions and booleans must never be silently converted into ranks.
-    for key in ("subject_rank", "school_rank"):
-        if payload.get(key) is not None and type(payload[key]) not in (int, str):
-            raise ValueError(f"{key} must be integer")
     subject_rank = _integer(payload, "subject_rank", minimum=1, maximum=100000, required=False)
     school_rank = _integer(payload, "school_rank", minimum=1, maximum=100000, required=False)
     if subject_rank is not None and cohort_size is not None and subject_rank > cohort_size:
@@ -258,8 +262,8 @@ def validate_student_score_submissions(
         item_payloads: list[Mapping[str, Any]] = [payload]
     else:
         try:
-            parsed_items = json.loads(raw_items)
-        except (TypeError, ValueError):
+            parsed_items = json.loads(raw_items, parse_float=Decimal)
+        except (TypeError, ValueError, InvalidOperation, RecursionError):
             raise ValueError("score_items must be valid JSON") from None
         if not isinstance(parsed_items, list) or not parsed_items:
             raise ValueError("score_items must be a non-empty array")
@@ -271,11 +275,13 @@ def validate_student_score_submissions(
             raise ValueError("score_items entries must be objects")
         if any(set(item).difference(SCORE_ITEM_FIELDS) for item in parsed_items):
             raise ValueError("score_items에는 과목별 성적 항목만 입력할 수 있습니다.")
-        common_payload = {key: payload.get(key) for key in payload}
-        item_payloads = [
-            {**common_payload, **{key: item.get(key) for key in SCORE_ITEM_FIELDS if key in item}}
-            for item in parsed_items
-        ]
+        # Multipart fields mirror the first subject for legacy readers. They are
+        # not defaults for other subjects (especially grades and class averages).
+        common_payload = {
+            key: payload.get(key) for key in payload
+            if len(parsed_items) == 1 or key not in SCORE_ITEM_FIELDS
+        }
+        item_payloads = [{**common_payload, **item} for item in parsed_items]
 
     validated_rows = [
         validate_student_score_submission(
@@ -306,6 +312,7 @@ def _validate_evidence_link(*, evidence_file: Any, validated_rows: list[Mapping[
         or evidence_file.tenant_id != tenant.id
         or student.tenant_id != tenant.id
         or evidence_file.scope != "student"
+        or not evidence_file.r2_key.startswith(f"tenants/{tenant.pk}/")
         or evidence_file.student_ps != student.ps_number
         or submitted_by is None
         or (
@@ -508,10 +515,24 @@ def serialize_reported_score(row: StudentReportedScore | Mapping[str, Any]) -> d
     }
 
 
+def owned_score_evidence(tenant: Any) -> Q:
+    """Match current inventory ownership. A student number change does not rename the R2 key."""
+    return Q(
+        direct_entry=False,
+        student__tenant=tenant,
+        student__deleted_at__isnull=True,
+        evidence_file__tenant=tenant,
+        evidence_file__scope="student",
+        evidence_file__student_ps=F("student__ps_number"),
+        evidence_file__r2_key__startswith=f"tenants/{tenant.pk}/",
+    )
+
+
 def score_submission_map_for_inventory_files(*, tenant: Any, file_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     if not file_ids:
         return {}
     rows = StudentReportedScore.objects.filter(
+        owned_score_evidence(tenant),
         tenant=tenant,
         evidence_file_id__in=file_ids,
     ).select_related("evidence_file").order_by("evidence_file_id", "id")
@@ -639,10 +660,12 @@ def review_student_scores(
 
     # 모든 검수는 학생 행 → 성적 행 순서로 잠근다. 같은 학생의 서로 다른
     # 정정본을 동시에 처리해도 중복 승인과 교착을 함께 방지한다.
-    Student.objects.select_for_update().filter(
+    if not Student.objects.select_for_update().filter(
         tenant=tenant,
         id=target_reference["student_id"],
-    ).exists()
+        deleted_at__isnull=True,
+    ).exists():
+        return None
     target = StudentReportedScore.objects.select_for_update().filter(
         tenant=tenant,
         id=score_id,
@@ -661,9 +684,9 @@ def review_student_scores(
             else "검토 대기 중인 성적만 승인하거나 반려할 수 있습니다."
         )
     row_query = (
-        StudentReportedScore.objects.select_for_update(of=("self",))
+        StudentReportedScore.objects.select_for_update(of=("self", "evidence_file"))
         .select_related("evidence_file")
-        .filter(tenant=tenant, student_id=target["student_id"])
+        .filter(owned_score_evidence(tenant), tenant=tenant, student_id=target["student_id"])
     )
     if review_all_evidence and target["evidence_file_id"]:
         # 한 원본 안에서 일부 과목이 이미 처리된 경우에도 남은 같은 상태의
@@ -682,11 +705,10 @@ def review_student_scores(
         raise ValueError("성적표 원본에서 등급 체계를 확인해 주세요.")
 
     now = timezone.now()
-    for row in rows:
-        if action == "verify":
+    if action == "verify":
+        replacements = Q()
+        for row in rows:
             replacement_identity = {
-                "tenant": tenant,
-                "student": row.student,
                 "source": row.source,
                 "academic_year": row.academic_year,
                 "semester": row.semester,
@@ -694,30 +716,34 @@ def review_student_scores(
                 "exam_name": row.exam_name,
                 "exam_month": row.exam_month,
                 "subject": row.subject,
-                "status": StudentReportedScore.Status.VERIFIED,
             }
             if row.exam_round in (
                 StudentReportedScore.ExamRound.PERFORMANCE,
                 StudentReportedScore.ExamRound.OTHER,
             ):
                 replacement_identity["exam_date"] = row.exam_date
-            StudentReportedScore.objects.filter(
-                **replacement_identity,
-            ).exclude(id=row.id).update(
-                status=StudentReportedScore.Status.REJECTED,
-                reviewed_by=reviewed_by,
-                reviewed_at=now,
-                review_note="새로 확인된 성적표로 대체됨",
-            )
-            row.status = StudentReportedScore.Status.VERIFIED
-        elif action == "reject":
-            row.status = StudentReportedScore.Status.REJECTED
-        else:
-            row.status = StudentReportedScore.Status.VOIDED
-        row.reviewed_by = reviewed_by
-        row.reviewed_at = now
-        row.review_note = normalized_note
-        row.save(update_fields=["status", "reviewed_by", "reviewed_at", "review_note", "updated_at"])
+            replacements |= Q(**replacement_identity)
+        StudentReportedScore.objects.filter(
+            replacements, owned_score_evidence(tenant),
+            tenant=tenant, student_id=target["student_id"], status=StudentReportedScore.Status.VERIFIED,
+        ).update(
+            status=StudentReportedScore.Status.REJECTED, reviewed_by=reviewed_by,
+            reviewed_at=now, updated_at=now, review_note="새로 확인된 성적표로 대체됨",
+        )
+
+    # These locked rows share one transition and audit record, even for a full report.
+    changes = {
+        "status": {
+            "verify": StudentReportedScore.Status.VERIFIED,
+            "reject": StudentReportedScore.Status.REJECTED,
+            "void": StudentReportedScore.Status.VOIDED,
+        }[action],
+        "reviewed_by": reviewed_by, "reviewed_at": now, "updated_at": now, "review_note": normalized_note,
+    }
+    StudentReportedScore.objects.filter(tenant=tenant, pk__in=[row.pk for row in rows]).update(**changes)
+    for row in rows:
+        for field, value in changes.items():
+            setattr(row, field, value)
     return rows
 
 
