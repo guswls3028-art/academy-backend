@@ -4,7 +4,7 @@ set -eu
 output_root="${1:?output directory is required}"
 work_root="$(mktemp -d)"
 trap 'rm -rf "${work_root}"' EXIT INT TERM
-version='5.5.4-1+academy1'
+version='5.5.4-1+academy2'
 base='https://deb.debian.org/debian/pool/main/t/tesseract'
 mkdir -p "${output_root}"
 
@@ -23,8 +23,15 @@ dpkg-source -x "${work_root}/tesseract_5.5.4-1.dsc" "${work_root}/source"
 (
     cd "${work_root}/source"
     test "$(cat VERSION)" = '5.5.4'
-    sed -i "1s/(5.5.4-1)/(5.5.4-1+academy1)/" debian/changelog
-    # Retain Debian build flags, dependency generation, package/source names and tests.
+    sed -i "1s/(5.5.4-1)/(${version})/" debian/changelog
+    # The four ICU-linked training programs are not used to recognize documents.
+    # Remove them from the staging tree before dh_install and dh_shlibdeps.
+    # Keep upstream build/tests and let Debian generate the actual dependencies.
+    printf '\nexecute_after_dh_auto_install:\n' >> debian/rules
+    for tool in combine_lang_model set_unicharset_properties text2image unicharset_extractor; do
+        printf '\trm -- debian/tmp/usr/bin/%s debian/tmp/usr/share/man/man1/%s.1*\n' \
+            "${tool}" "${tool}" >> debian/rules
+    done
     DEB_BUILD_OPTIONS=parallel=2 dpkg-buildpackage --build=binary --unsigned-source --unsigned-changes
 )
 for package in libtesseract5 tesseract-ocr; do
@@ -33,5 +40,12 @@ for package in libtesseract5 tesseract-ocr; do
     test "$(dpkg-deb -f "$1" Package)" = "${package}"
     test "$(dpkg-deb -f "$1" Version)" = "${version}"
     test "$(dpkg-deb -f "$1" Source)" = 'tesseract'
+    deps="$(dpkg-deb -f "$1" Depends Pre-Depends)"
+    case "$deps" in *libicu*) echo "Unexpected ICU runtime dependency in ${package}" >&2; exit 1 ;; esac
+    dpkg-deb --contents "$1" > "${work_root}/${package}.files"
+    if grep -Eq '/(combine_lang_model|set_unicharset_properties|text2image|unicharset_extractor)(\.1(\.gz)?)?$' "${work_root}/${package}.files"; then
+        echo "ICU training helper still packaged in ${package}" >&2
+        exit 1
+    fi
     cp "$1" "${output_root}/${package}.deb"
 done

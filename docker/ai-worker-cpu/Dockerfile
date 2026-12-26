@@ -37,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libngtcp2-crypto-ossl0="${LIBNGTCP2_VERSION}" \
     libcurl4t64="${LIBCURL_VERSION}" \
     libbrotli1="${LIBBROTLI_VERSION}" \
+    libglib2.0-0t64 \
     /usr/local/share/academy/tesseract/tesseract-ocr.deb \
     /usr/local/share/academy/tesseract/libtesseract5.deb \
     tesseract-ocr-kor \
