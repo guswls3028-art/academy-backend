@@ -39,6 +39,7 @@ from apps.billing.serializers import (
     ExtendSubscriptionSerializer,
     InvoiceDetailSerializer,
     InvoiceListSerializer,
+    PaymentNoticeSerializer,
     TaxInvoiceMarkIssuedSerializer,
     TenantSubscriptionSummarySerializer,
 )
@@ -66,6 +67,22 @@ logger = logging.getLogger(__name__)
 # ══════════════════════════════════════════════
 # 1. 플랫폼 관리자 API (Superuser / Tenant 1 owner)
 # ══════════════════════════════════════════════
+
+class AdminPaymentNoticeListView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated, IsSuperuserOnly, IsPlatformAdmin]
+    serializer_class = PaymentNoticeSerializer
+
+    def get_queryset(self):
+        return dashboard.payment_notices(Invoice.objects.all())
+
+
+class TenantPaymentNoticeListView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
+    serializer_class = PaymentNoticeSerializer
+
+    def get_queryset(self):
+        return dashboard.payment_notices(Invoice.objects.filter(tenant=self.request.tenant))
+
 
 class AdminTenantSubscriptionListView(APIView):
     """

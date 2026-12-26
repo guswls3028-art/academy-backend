@@ -21,6 +21,15 @@ from apps.billing.models import (
 # Invoice
 # ──────────────────────────────────────────────
 
+class PaymentNoticeSerializer(serializers.Serializer):
+    tenant_name = serializers.CharField()
+    period_start = serializers.DateField()
+    period_end = serializers.DateField()
+    due_date = serializers.DateField()
+    total_amount = serializers.IntegerField()
+    state = serializers.ChoiceField(choices=("UNPAID", "SUBMITTED", "REJECTED"))
+
+
 class InvoiceStateContractSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     is_terminal = serializers.SerializerMethodField()

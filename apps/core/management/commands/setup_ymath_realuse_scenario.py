@@ -546,6 +546,18 @@ class Command(BaseCommand):
             program.ui_config = ui_config
             program.is_active = True
             program.save()
+            if existing is None and re.fullmatch(r"qa-ymath-realuse-fe-[0-9]+-[0-9]+-[a-f0-9]{12}", tenant_code):
+                # The isolated frontend canary exercises active access with a prior unpaid bill.
+                from apps.billing.models import Invoice
+
+                Invoice.objects.create(
+                    tenant=tenant, invoice_number=f"QA-FE-{tenant.pk}", plan=program.plan,
+                    billing_mode="INVOICE_REQUEST", status="PENDING",
+                    supply_amount=180000, tax_amount=18000, total_amount=198000,
+                    period_start=scenario_started_at - timedelta(days=30),
+                    period_end=scenario_started_at - timedelta(days=1),
+                    due_date=scenario_started_at - timedelta(days=15),
+                )
 
             teacher = self._ensure_user(
                 tenant=tenant,

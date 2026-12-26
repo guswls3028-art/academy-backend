@@ -225,6 +225,18 @@ class SetupYmathRealuseScenarioTests(TestCase):
             )
         return out.getvalue()
 
+    def test_frontend_scenario_has_one_unsettled_bill_until_destroyed(self):
+        from apps.billing.models import Invoice
+
+        code = "qa-ymath-realuse-fe-123-1-abcdef123456"
+        self._call_command(tenant_code=code)
+        self._call_command(tenant_code=code)
+        invoice = Invoice.objects.get(tenant__code=code)
+        self.assertEqual(invoice.status, "PENDING")
+        self.assertTrue(invoice.tenant.program.is_subscription_active)
+        self._call_command(tenant_code=code, destroy=True)
+        self.assertFalse(Invoice.objects.filter(pk=invoice.pk).exists())
+
     def test_creates_idempotent_ymath_shaped_scenario(self):
         first = self._call_command()
         second = self._call_command()
