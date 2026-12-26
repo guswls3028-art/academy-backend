@@ -5,6 +5,29 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+### OCR 런타임의 ICU 76 의존성 제거
+
+2026-12-26 [후보 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/51908955810)에서
+Debian trixie의 `icu 76.1-4`가 [CVE-2026-137326](https://security-tracker.debian.org/tracker/CVE-2026-137326)으로 차단됐다.
+운영 API 패키지의 의존성과 동적 연결을 읽기 전용으로 대조했다.
+`tesseract` 실행 파일과 `libtesseract.so.5`는 ICU를 사용하지 않는다.
+학습 도구 `combine_lang_model`, `set_unicharset_properties`, `text2image`,
+`unicharset_extractor`가 ICU를 불러온다. 앱에서 이 네 명령을 호출하는 경로는 없다.
+
+빌더는 서명 검증한 기존 Tesseract 소스를 그대로 빌드·검사한다. Debian 패키지
+조립 직전에 이 네 학습용 명령과 매뉴얼만 제외하고 실제 공유 라이브러리 의존성을
+다시 생성한다. 두 패키지에 ICU 의존성이나 제외한 파일이 남으면 실패한다.
+API·AI CPU는 GLib을 직접 설치하지 않는다. 전이 의존성으로 설치되면 기존 최소 버전
+검사를 적용하고 패키지가 없으면 동적 라이브러리 캐시에도 GLib이 없는지 확인한다.
+Tools는 기존 GLib 설치와 검증을 유지한다.
+빌더의 개발 라이브러리는 실행 이미지에 복사하지 않는다.
+
+API·AI CPU·Tools는 최종 패키지와 시스템 라이브러리 경로에 ICU 76이 남아 있으면
+이미지 생성을 중지한다. 빌더와 세 실행 이미지는 CLI, ABI, 영문과 한글 OCR,
+한영 혼합 모드의 단어 단위 TSV 출력을 검사한다. ECR 허용 범위와 필수 릴리스
+검증은 그대로 유지한다. 실패하면 기존 운영 이미지를 유지하고 의존성과 각 실행
+검사 결과를 확인한 뒤 새 후보로 재검증한다.
+
 ### shadow 보안 업데이트 DSA-6714-1
 
 2026-12-16 [성적 취합 후보 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/49670234879)에서
@@ -1656,8 +1679,9 @@ images must not install forky binaries or add its apt distribution.
 
 `docker/native-security/build-tesseract.sh` checks the exact SHA256 of the official
 Debian signed DSC and all three source archives, verifies the DSC with Debian's
-maintainer keyring, and uses the unchanged Debian packaging/build/tests on Trixie.
-Only the local package revision becomes5.5.4-1+academy1. Source identity remains
+maintainer keyring, and retains Debian compilation and tests on Trixie.
+Revision `5.5.4-1+academy2` excludes four training utilities before Debian computes
+dependencies as described in the ICU section above. Source identity remains
 `tesseract`; CLI `tesseract` and SONAME `libtesseract.so.5` remain. Debian generates
 native runtime dependencies; no dependency field is weakened or borrowed from forky.
 

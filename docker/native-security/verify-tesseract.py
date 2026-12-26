@@ -1,4 +1,5 @@
 """Benign installed OCR smoke only: trusted system data, no malformed models."""
+import argparse
 import ctypes
 import os
 from pathlib import Path
@@ -7,10 +8,16 @@ import tempfile
 
 from PIL import Image, ImageDraw, ImageFont
 
-VERSION = "5.5.4-1+academy1"
+VERSION = "5.5.4-1+academy2"
 
 
-def verify():
+def verify(*, builder=False):
+    if not builder:
+        packages = subprocess.check_output(
+            ["dpkg-query", "-W", "-f=${Package}\\n"], text=True, timeout=10,
+        ).splitlines()
+        if "libicu76" in packages or any(Path("/usr/lib").glob("*-linux-gnu/libicu*.so.76*")):
+            raise RuntimeError("TESSERACT_UNEXPECTED_SYSTEM_ICU76")
     for package in ("tesseract-ocr", "libtesseract5"):
         version = subprocess.check_output(
             ["dpkg-query", "-W", "-f=${Version}", package], text=True, timeout=10,
@@ -50,8 +57,20 @@ def verify():
             )
             if "".join(output.split()) != "".join(text.split()):
                 raise RuntimeError("TESSERACT_BENIGN_OCR_" + language.upper())
+            if language == "kor":
+                tsv = subprocess.check_output(
+                    ["tesseract", str(path), "stdout", "-l", "kor+eng", "--psm", "6", "tsv"],
+                    text=True, encoding="utf-8", timeout=30, env=environment,
+                    stderr=subprocess.DEVNULL,
+                ).splitlines()
+                if not tsv or not tsv[0].endswith("\tconf\ttext") or not any(
+                    line.startswith("5\t") and line.split("\t")[-1].strip() for line in tsv[1:]
+                ):
+                    raise RuntimeError("TESSERACT_BENIGN_OCR_TSV")
     print("TESSERACT_5_5_4_PACKAGE_ABI_ENG_KOR_OK")
 
 
 if __name__ == "__main__":
-    verify()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--builder", action="store_true", help="Build stage has the training development libraries")
+    verify(builder=parser.parse_args().builder)
