@@ -166,6 +166,9 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
   `apps/billing/tests/test_payment_notices.py`에서 권한·격리·기한·페이지·신고와
   입금 확인 후 재조회를 검증한다. 화면 동작은 프런트 저장소의
   `docs/WORKSPACE-NAVIGATION.md`와 `docs/DEVELOPER-CONSOLE.md`를 참고한다.
+- 격리 개발 검증용으로 새로 생성한 `qa-ymath-realuse-fe-` 릴리스 학원에만
+  이전 기간 합성 청구 한 건을 만든다. 활성 구독 대시보드에서 조회·재방문을 검증한 뒤
+  해당 학원을 회수하면 청구도 함께 삭제된다. 계좌이체나 외부 발송은 실행하지 않는다.
 
 ### 현재 운영 수납 경로: 계좌이체
 
