@@ -9,7 +9,7 @@ from apps.billing.services import bank_transfer_service
 from apps.core.models import Tenant, TenantMembership
 
 
-class PaymentNoticeTests(APITestCase):
+class BillingReadTestCase(APITestCase):
     tenant_url = "/api/v1/billing/payment-notices/"
     admin_url = "/api/v1/billing/admin/payment-notices/"
 
@@ -48,6 +48,8 @@ class PaymentNoticeTests(APITestCase):
         self.client.force_authenticate(user=user)
         return self.client.get(url, params, HTTP_HOST="localhost", HTTP_X_TENANT_CODE=request_tenant.code)
 
+
+class PaymentNoticeTests(BillingReadTestCase):
     def test_roles_scope_and_minimal_fields(self):
         bill = self.invoice(self.school)
         self.invoice(self.other)
@@ -95,6 +97,10 @@ class PaymentNoticeTests(APITestCase):
 
     def test_unsettled_prior_period_survives_newer_payment_and_extension(self):
         older = self.invoice(self.school, -2)
+        # A mismatched legacy transaction cannot affect another tenant's notice.
+        PaymentTransaction.objects.create(
+            tenant=self.other, invoice=older, amount=older.total_amount, status="SUCCESS",
+        )
         self.invoice(self.school, -1, status="PAID")
         self.invoice(self.school, 1)
         self.invoice(self.school, 2, status="OVERDUE")
@@ -103,11 +109,15 @@ class PaymentNoticeTests(APITestCase):
         self.invoice(self.school, -12, paid_at=timezone.now())
         for index, status in enumerate(("SCHEDULED", "FAILED", "VOID"), 5):
             self.invoice(self.school, -index, status=status)
-        for index, status in enumerate(("SUCCESS", "REFUNDED", "PARTIALLY_REFUNDED", "PROCESSING"), 8):
+        for index, status in enumerate(("SUCCESS", "REFUNDED", "PARTIALLY_REFUNDED", "PROCESSING", "PENDING"), 13):
             bill = self.invoice(self.school, -index)
             PaymentTransaction.objects.create(
                 tenant=self.school, invoice=bill, amount=bill.total_amount, status=status,
             )
+        PaymentTransaction.objects.create(
+            tenant=self.school, invoice=self.invoice(self.school, -18), amount=198000,
+            status="FAILED", refunded_amount=15000,
+        )
         program = self.school.program
         program.subscription_expires_at = self.today + timedelta(days=60)
         program.save(update_fields=["subscription_expires_at"])

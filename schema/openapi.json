@@ -1244,6 +1244,40 @@
         ],
         "type": "string"
       },
+      "BillingStatement": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "next": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "previous": {
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/StatementInvoice"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/StatementSummary"
+          }
+        },
+        "required": [
+          "count",
+          "next",
+          "previous",
+          "results",
+          "summary"
+        ],
+        "type": "object"
+      },
       "BlankEnum": {
         "enum": [
           ""
@@ -11356,6 +11390,54 @@
         ],
         "type": "string"
       },
+      "OverdueNotice": {
+        "properties": {
+          "days_overdue": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "due_date": {
+            "format": "date",
+            "type": "string"
+          },
+          "period_end": {
+            "format": "date",
+            "type": "string"
+          },
+          "period_start": {
+            "format": "date",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OverdueNoticeStateEnum"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "total_amount": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days_overdue",
+          "due_date",
+          "period_end",
+          "period_start",
+          "state",
+          "tenant_name",
+          "total_amount"
+        ],
+        "type": "object"
+      },
+      "OverdueNoticeStateEnum": {
+        "description": "* `UNPAID` - UNPAID\n* `REJECTED` - REJECTED\n* `FAILED` - FAILED",
+        "enum": [
+          "UNPAID",
+          "REJECTED",
+          "FAILED"
+        ],
+        "type": "string"
+      },
       "OwnerCodeRequestRequest": {
         "properties": {
           "mode": {
@@ -12141,6 +12223,37 @@
           "results": {
             "items": {
               "$ref": "#/components/schemas/LectureSection"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "results"
+        ],
+        "type": "object"
+      },
+      "PaginatedOverdueNoticeList": {
+        "properties": {
+          "count": {
+            "example": 123,
+            "type": "integer"
+          },
+          "next": {
+            "example": "http://api.example.org/accounts/?page=4",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "previous": {
+            "example": "http://api.example.org/accounts/?page=2",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/OverdueNotice"
             },
             "type": "array"
           }
@@ -26997,6 +27110,178 @@
         ],
         "type": "string"
       },
+      "StatementInvoice": {
+        "properties": {
+          "billing_mode": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "days_overdue": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "deposited_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "due_date": {
+            "format": "date",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "invoice_number": {
+            "type": "string"
+          },
+          "notice_status": {
+            "nullable": true,
+            "type": "string"
+          },
+          "paid_amount": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "paid_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "period_end": {
+            "format": "date",
+            "type": "string"
+          },
+          "period_start": {
+            "format": "date",
+            "type": "string"
+          },
+          "refunded_amount": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "reviewed_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "supply_amount": {
+            "type": "integer"
+          },
+          "tax_amount": {
+            "type": "integer"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "total_amount": {
+            "type": "integer"
+          },
+          "transactions": {
+            "items": {
+              "$ref": "#/components/schemas/StatementTransaction"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "billing_mode",
+          "created_at",
+          "days_overdue",
+          "deposited_at",
+          "due_date",
+          "id",
+          "invoice_number",
+          "notice_status",
+          "paid_amount",
+          "paid_at",
+          "period_end",
+          "period_start",
+          "refunded_amount",
+          "reviewed_at",
+          "status",
+          "submitted_at",
+          "supply_amount",
+          "tax_amount",
+          "tenant_name",
+          "total_amount",
+          "transactions"
+        ],
+        "type": "object"
+      },
+      "StatementSummary": {
+        "properties": {
+          "overdue_amount": {
+            "type": "integer"
+          },
+          "overdue_count": {
+            "type": "integer"
+          },
+          "paid_amount": {
+            "type": "integer"
+          },
+          "refunded_amount": {
+            "type": "integer"
+          },
+          "review_amount": {
+            "type": "integer"
+          },
+          "review_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "overdue_amount",
+          "overdue_count",
+          "paid_amount",
+          "refunded_amount",
+          "review_amount",
+          "review_count"
+        ],
+        "type": "object"
+      },
+      "StatementTransaction": {
+        "properties": {
+          "amount": {
+            "type": "integer"
+          },
+          "processed_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "refunded_amount": {
+            "type": "integer"
+          },
+          "refunded_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "processed_at",
+          "refunded_amount",
+          "refunded_at",
+          "status"
+        ],
+        "type": "object"
+      },
       "Status2d4Enum": {
         "description": "* `ACTIVE` - 활성\n* `INACTIVE` - 비활성\n* `PENDING` - 대기",
         "enum": [
@@ -34679,6 +34964,54 @@
         ]
       }
     },
+    "/api/v1/billing/overdue-notices/": {
+      "get": {
+        "operationId": "billing_overdue_notices_list",
+        "parameters": [
+          {
+            "description": "페이지네이션된 결과 집합 내의 페이지 번호.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "페이지당 반환할 결과 수.",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedOverdueNoticeList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "billing"
+        ]
+      }
+    },
     "/api/v1/billing/payment-notices/": {
       "get": {
         "operationId": "billing_payment_notices_list",
@@ -34754,6 +35087,93 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/billing/statement/": {
+      "get": {
+        "operationId": "billing_statement_retrieve",
+        "parameters": [
+          {
+            "description": "청구 기간 시작일 하한 (포함)",
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "청구서 번호 일부",
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "open",
+                "overdue",
+                "paid",
+                "refunded",
+                "review",
+                "void"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "청구 기간 시작일 상한 (포함)",
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingStatement"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [
