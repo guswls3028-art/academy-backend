@@ -357,8 +357,8 @@ class EnrollmentNoticeWorkerAckTests(TransactionTestCase):
                          [{"job": sha256(job_key.encode()).hexdigest()}] * 2)
 
     def test_distinct_failed_ack_jobs_reach_the_existing_alert_with_only_counts(self):
-        client = self.enterContext(patch("apps.domains.messaging.services.solapi_client.get_solapi_client"))
-        client.return_value.get_balance.return_value = SimpleNamespace(balance=Decimal("25000"))
+        self.enterContext(patch("apps.domains.messaging.services.solapi_client.get_alert_balance",
+                                return_value=(Decimal("25000"), None)))
 
         adapter = self.queue_adapter()
         adapter.sqs.delete_message.side_effect = OSError("synthetic")

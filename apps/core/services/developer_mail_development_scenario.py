@@ -1,4 +1,6 @@
 """Verify support intake and mail receipts inside one rollback-only development transaction."""
+from decimal import Decimal
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.management.base import CommandError
@@ -16,6 +18,31 @@ from apps.core.models import (
 from apps.core.services.developer_mail import acknowledge_mail, claim_mail
 from apps.domains.community.api.views.support_ticket_views import SupportTicketListCreateView
 from apps.domains.community.models import CommunityNotification, PostEntity, PostReply
+
+
+def _exercise_reminders(tenant, post_id):
+    from apps.core.management.commands.check_dev_alerts import rule_messaging_delivery_health
+    from apps.core.services.platform_inbox import acknowledge_support_reminder, support_reminder_candidates
+    from apps.domains.messaging.services import solapi_client
+
+    thread = support_reminder_candidates().filter(tenant=tenant, pk=post_id)
+    if not thread.exists():
+        raise CommandError("Missing support reminder before acknowledgement")
+    target = dict(tenant_id=tenant.pk, post_id=post_id, latest_reply_id=0)
+    audit = acknowledge_support_reminder(**target)
+    if thread.exists() or acknowledge_support_reminder(**target).pk != audit.pk:
+        raise CommandError("Support reminder acknowledgement was lost or duplicated")
+    if PostReply.objects.filter(post_id=post_id).exists():
+        raise CommandError("Reminder acknowledgement posted a reply")
+
+    with (override_settings(MESSAGING_PROVIDER_LOW_BALANCE_ALERT_THRESHOLD=10_000),
+          patch.object(solapi_client, "get_alert_balance") as read):
+        for amount, floor, expected in (("800", None, "10000"), ("800", 200, None), ("200", 200, "200")):
+            read.return_value = (Decimal(amount), floor)
+            result = rule_messaging_delivery_health() or {}
+            thresholds = [row["alert_threshold"] for row in result.get("rows", []) if "provider_balance" in row]
+            if thresholds != ([] if expected is None else [expected]):
+                raise CommandError("Unexpected provider balance warning")
 
 
 def _exercise_inbox(factory, tenant, teacher, post_ids, lead_id):
@@ -147,6 +174,7 @@ def run(*, release, production_database):
                 if not events.filter(kind="contact", key=str(lead_id)).exists():
                     raise CommandError("Developer mail contact event missing")
                 _exercise_inbox(factory, tenant, user, post_ids, lead_id)
+                _exercise_reminders(tenant, post_ids[1])
                 _exercise_delivery(events)
             transaction.set_rollback(True)
     finally:

@@ -6,6 +6,7 @@ Solapi 알림톡 클라이언트 — 인증 정보, Mock 모드.
 
 import logging
 import os
+from decimal import Decimal
 from typing import Optional
 
 from django.conf import settings
@@ -27,6 +28,19 @@ def _is_mock_mode() -> bool:
     if getattr(settings, "DEBUG", False):
         return True
     return os.environ.get("DEBUG", "").lower() in ("true", "1", "yes")
+
+
+def get_alert_balance() -> tuple[Decimal, int | None] | None:
+    """Read balance and verified auto-recharge floor together. The SDK drops the latter."""
+    if _is_mock_mode():
+        return None
+    key, secret = _get_solapi_credentials()
+    if not key or not secret:
+        return None
+
+    from academy.adapters.messaging.solapi_balance_client import read_alert_balance
+
+    return read_alert_balance(key, secret)
 
 
 def get_solapi_client():
