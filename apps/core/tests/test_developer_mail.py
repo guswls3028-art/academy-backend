@@ -15,6 +15,10 @@ from django.utils import timezone
 from apps.core.management.commands import check_dev_alerts as alerts
 from apps.core.models import DeveloperMailEvent, LandingConsultRequest, OpsAuditLog, Tenant
 from apps.core.services import developer_mail as mail
+from apps.core.services.platform_inbox import (
+    SUPPORT_REMINDER_ACK, acknowledge_support_reminder, platform_inbox_summary,
+)
+from apps.domains.community.models import PostEntity, PostReply
 from scripts.v1 import send_developer_mail as sender
 
 
@@ -22,6 +26,81 @@ def run_mail(*args):
     output = StringIO()
     call_command("developer_mail", *args, stdout=output)
     return json.loads(output.getvalue().removeprefix("ACADEMY_MAIL="))
+
+
+class SupportReminderTests(TestCase):
+    def setUp(self):
+        self.tenant = Tenant.objects.create(code="qa-support", name="QA")
+        self.post = PostEntity.objects.create(tenant=self.tenant, support_kind="bug", title="Private")
+        PostEntity.objects.filter(pk=self.post.pk).update(created_at=timezone.now() - timedelta(days=2))
+        self.target = {"tenant_id": self.tenant.pk, "post_id": self.post.pk, "latest_reply_id": 0}
+
+    def test_ack_is_silent_idempotent_and_expires_on_followup(self):
+        self.assertEqual(alerts.rule_unanswered_inbox()["rows"][0]["latest_reply_id"], 0)
+        original = DeveloperMailEvent.objects.get()
+        summary = platform_inbox_summary()
+        audit = acknowledge_support_reminder(**self.target)
+        self.assertEqual(acknowledge_support_reminder(**self.target).pk, audit.pk)
+        self.assertEqual(OpsAuditLog.objects.get(action=SUPPORT_REMINDER_ACK).pk, audit.pk)
+        self.assertEqual(audit.target_tenant_id, self.tenant.pk)
+        self.assertEqual(audit.payload, {"post_id": self.post.pk, "latest_reply_id": 0})
+        self.assertIsNone(alerts.rule_unanswered_inbox())
+        call_command("check_dev_alerts", "--rule", "unanswered_inbox", "--silent", "--queue-mail", stdout=StringIO())
+        self.assertEqual(DeveloperMailEvent.objects.get().pk, original.pk)
+        self.assertFalse(self.post.replies.exists())
+        self.assertEqual(platform_inbox_summary(), summary)
+        followup = PostReply.objects.create(tenant=self.tenant, post=self.post, content="Again")
+        self.assertTrue(DeveloperMailEvent.objects.filter(kind="followup", key=str(followup.pk)).exists())
+        self.assertEqual(alerts.rule_unanswered_inbox()["rows"][0]["latest_reply_id"], followup.pk)
+        with self.assertRaises(ValueError):
+            acknowledge_support_reminder(**self.target)
+        acknowledge_support_reminder(**{**self.target, "latest_reply_id": followup.pk})
+        self.assertIsNone(alerts.rule_unanswered_inbox())
+
+    def test_followup_can_generate_a_distinct_same_day_reminder(self):
+        rule = next(r for r in alerts.RULES if r.key == "unanswered_inbox")
+        reminders = DeveloperMailEvent.objects.filter(kind=rule.key)
+        mail.queue_alerts([(rule, alerts.rule_unanswered_inbox())])
+        first = reminders.get()
+        acknowledge_support_reminder(**self.target)
+        self.assertIsNone(alerts.rule_unanswered_inbox())
+        self.assertEqual(reminders.get().pk, first.pk)
+        PostReply.objects.create(tenant=self.tenant, post=self.post, content="Follow-up")
+        for _ in range(2):
+            mail.queue_alerts([(rule, alerts.rule_unanswered_inbox())])
+        self.assertEqual(reminders.count(), 2)
+
+    def test_wrong_scope_or_unsuccessful_ack_does_not_silence_ticket(self):
+        other = Tenant.objects.create(code="qa-other", name="QA")
+        ordinary = PostEntity.objects.create(tenant=self.tenant, title="Ordinary")
+        for override in ({"tenant_id": other.pk}, {"post_id": ordinary.pk}):
+            with self.assertRaises(PostEntity.DoesNotExist):
+                acknowledge_support_reminder(**{**self.target, **override})
+        for invalid in (None, False, -1, "0"):
+            with self.assertRaises(ValueError):
+                acknowledge_support_reminder(**{**self.target, "latest_reply_id": invalid})
+        self.assertFalse(OpsAuditLog.objects.filter(action=SUPPORT_REMINDER_ACK).exists())
+        for tenant, post, result in (
+            (other, self.post, "success"),
+            (self.tenant, ordinary, "success"),
+            (self.tenant, self.post, "failed"),
+        ):
+            OpsAuditLog.objects.create(
+                action=SUPPORT_REMINDER_ACK, target_tenant=tenant, result=result,
+                payload={"post_id": post.pk, "latest_reply_id": 0},
+            )
+        self.assertEqual(alerts.rule_unanswered_inbox()["total"], 1)
+        acknowledge_support_reminder(**self.target)
+        self.assertIsNone(alerts.rule_unanswered_inbox())
+
+    def test_latest_reply_breaks_timestamp_tie_and_platform_answer_needs_no_ack(self):
+        answer = PostReply.objects.create(tenant=self.tenant, post=self.post, author_role="platform_staff")
+        self.assertIsNone(alerts.rule_unanswered_inbox())
+        with self.assertRaises(ValueError):
+            acknowledge_support_reminder(**{**self.target, "latest_reply_id": answer.pk})
+        followup = PostReply.objects.create(tenant=self.tenant, post=self.post, content="Follow-up")
+        PostReply.objects.filter(pk=followup.pk).update(created_at=answer.created_at)
+        self.assertEqual(alerts.rule_unanswered_inbox()["rows"][0]["latest_reply_id"], followup.pk)
 
 
 class DeveloperMailTests(TestCase):

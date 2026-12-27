@@ -20,6 +20,7 @@ CONTACT = {"contact": "promo-contact", "demo": "promo-demo"}
 TICKETS = {"bug", "feedback", "design"}
 MESSAGING_STATES = {
     "balance_unavailable": "알림톡 잔액 조회에 실패했습니다. 공급사 연결을 확인해 주세요.",
+    "failed": "잔액 부족으로 알림톡 접수가 거절됐습니다. 충전 상태와 발송 내역을 확인해 주세요.",
     "retryable_failed": "잔액 부족으로 알림톡 발송에 실패했습니다.",
     "ambiguous": "발송 결과가 불확실합니다. 중복 전송을 막기 위해 공급사 결과부터 확인해 주세요.",
     "worker_dependency_failure": "발송 프로그램의 필수 구성 요소를 불러오지 못했습니다.",

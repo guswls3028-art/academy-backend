@@ -32,6 +32,9 @@ def _health_key(day, row):
         "id", "job_id", "work_record_ids", "at", "state", "status", "worker", "instance",
         "last_seen", "circuit", "action", "source", "provider_balance_check", "expires_at",
     )
+    # Preserve the daily key for an untouched ticket across an upgrade.
+    if row.get("source") == "support" and row.get("latest_reply_id"):
+        fields += ("inbox_tenant_id", "inbox_id", "latest_reply_id")
     identity = json.dumps([row.get(field) for field in fields], default=str)
     return day + ":" + hashlib.sha256(identity.encode()).hexdigest()
 
@@ -50,7 +53,7 @@ def _alert_context(kind, row):
         if row.get("provider_balance_check"):
             return {"state": "balance_unavailable"}
         if row.get("state") in {
-            "retryable_failed", "ambiguous", "worker_dependency_failure",
+            "failed", "retryable_failed", "ambiguous", "worker_dependency_failure",
             "messaging_queue_ack_failed", "class_attendance_admission_failed",
         }:
             return {"state": row["state"], "count": int(row.get("count", 1))}

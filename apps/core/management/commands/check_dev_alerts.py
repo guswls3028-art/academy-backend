@@ -243,28 +243,11 @@ def rule_audit_failed_24h(threshold: int = 5):
 def rule_unanswered_inbox(min_age_hours: int = 24):
     """생성된 지 N시간 이상 지난 비공개 지원 티켓과 플랫폼 도입 문의."""
     from apps.core.models import LandingConsultRequest
-    from apps.core.services.platform_inbox import PROMO_LEAD_SOURCES
-    from apps.domains.community.models import PostEntity, platform_support_q
-    from django.db.models import F, Max, Q
+    from apps.core.services.platform_inbox import PROMO_LEAD_SOURCES, support_reminder_candidates
 
     since = timezone.now() - timedelta(hours=min_age_hours)
     support_tickets = (
-        PostEntity.objects.filter(post_type="board", created_at__lte=since)
-        .filter(platform_support_q())
-        .annotate(
-            _latest_platform_reply=Max(
-                "replies__created_at",
-                filter=Q(replies__author_role="platform_staff"),
-            ),
-            _latest_requester_reply=Max(
-                "replies__created_at",
-                filter=~Q(replies__author_role="platform_staff"),
-            ),
-        )
-        .filter(
-            Q(_latest_platform_reply__isnull=True)
-            | Q(_latest_requester_reply__gt=F("_latest_platform_reply"))
-        )
+        support_reminder_candidates().filter(created_at__lte=since)
         .select_related("tenant")
         .order_by("-created_at")
     )
@@ -274,6 +257,7 @@ def rule_unanswered_inbox(min_age_hours: int = 24):
             "tenant": p.tenant.code if p.tenant else "—",
             "source": "support",
             "inbox_id": p.pk,
+            "latest_reply_id": p._latest_reply_id,
             "inbox_tenant_id": p.tenant_id,
             "title": (p.title or "")[:60],
             "at": p.created_at.isoformat() if p.created_at else None,
@@ -538,16 +522,18 @@ def rule_circuit_breaker_open():
 
 def rule_messaging_delivery_health(window_minutes: int = 30):
     """Report balance risk, worker dependency failures and failed queue acknowledgements."""
+    from django.db.models import Q
+
     from apps.core.models import OpsAuditLog
     from apps.domains.messaging.models import NotificationLog
-    from apps.domains.messaging.services.solapi_client import get_solapi_client
+    from apps.domains.messaging.services.solapi_client import get_alert_balance
 
     since = timezone.now() - timedelta(minutes=window_minutes)
     failure_groups = (
         NotificationLog.objects.filter(
+            Q(failure_reason="provider_not_enough_balance") | Q(failure_reason__icontains="NotEnoughBalance"),
             sent_at__gte=since,
-            status__in=["retryable_failed", "ambiguous"],
-            failure_reason__icontains="NotEnoughBalance",
+            status__in=["failed", "retryable_failed", "ambiguous"],
         )
         .values("source_tenant__code", "tenant__code", "status")
         .annotate(count=Count("id"))
@@ -600,18 +586,17 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
         str(getattr(settings, "MESSAGING_PROVIDER_LOW_BALANCE_ALERT_THRESHOLD", 10_000))
     )
     try:
-        client = get_solapi_client()
-        if client is None:
+        snapshot = get_alert_balance()
+        if snapshot is None:
             rows.append({"provider_balance_check": "client_unavailable"})
         else:
-            response = client.get_balance()
-            raw_balance = getattr(response, "balance", None)
-            balance = Decimal(str(raw_balance))
-            if balance < threshold:
+            balance, recharge_floor = snapshot
+            # Keep the configured warning when refill is off or cannot be verified.
+            if balance < threshold and (recharge_floor is None or balance <= recharge_floor):
                 rows.append(
                     {
                         "provider_balance": str(balance),
-                        "alert_threshold": str(threshold),
+                        "alert_threshold": str(min(threshold, recharge_floor) if recharge_floor else threshold),
                     }
                 )
     except (InvalidOperation, TypeError, ValueError):

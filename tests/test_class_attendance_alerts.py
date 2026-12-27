@@ -365,7 +365,7 @@ class ClassAlertTests(TestCase):
         ):
             self.assertEqual(run_due_class_alerts(lecture_id=self.lecture.pk), 2)
             self.assertEqual(ClassAttendanceAlertRun.objects.exclude(error="").count(), 2)
-            with patch("apps.domains.messaging.services.solapi_client.get_solapi_client", return_value=None):
+            with patch("apps.domains.messaging.services.solapi_client.get_alert_balance", return_value=None):
                 report = rule_messaging_delivery_health()
         self.assertEqual(report["repeated_failures"]["class_attendance_admission_failed"], 2)
         self.assertIn("class_attendance_admission_failed", [row.get("state") for row in report["rows"]])
