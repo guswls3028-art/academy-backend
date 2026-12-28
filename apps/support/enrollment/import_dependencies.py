@@ -42,6 +42,7 @@ def active_student_for_import_identity(
     ps_number: str = "",
     name: str = "",
     parent_phone: str = "",
+    student_phone: str = "",
     for_update: bool = False,
 ):
     from apps.domains.students.selectors import (
@@ -55,6 +56,7 @@ def active_student_for_import_identity(
             ps_number=ps_number,
             name=name,
             parent_phone=parent_phone,
+            student_phone=student_phone,
             for_update=for_update,
         )
     except AmbiguousStudentImportIdentityError as exc:

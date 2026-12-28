@@ -7,6 +7,7 @@ from typing import Any
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.core.services.jsw_academy import default_recipient
 from apps.core.models import WorkerHeartbeatModel
 from apps.domains.messaging.alimtalk_content_builders import (
     build_manual_replacements,
@@ -229,7 +230,7 @@ def _build_manual_preview_recipients(
 
 
 def build_send_preflight(tenant, data: dict[str, Any]) -> dict[str, Any]:
-    send_to = data.get("send_to") or "parent"
+    send_to = data.get("send_to") or default_recipient(tenant)
     scheduled_send_at = data.get("scheduled_send_at")
     blockers: list[PreflightIssue] = []
     warnings: list[PreflightIssue] = []

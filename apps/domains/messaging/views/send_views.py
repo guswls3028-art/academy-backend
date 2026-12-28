@@ -80,7 +80,7 @@ class SendMessageView(APIView):
             )
 
         ser = SendMessageRequestSerializer(
-            data=request.data, context={"allow_elapsed_schedule_for_replay": True},
+            data=request.data, context={"tenant": tenant, "allow_elapsed_schedule_for_replay": True},
         )
         ser.is_valid(raise_exception=True)
         data = ser.validated_data

@@ -10,6 +10,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
+from apps.core.services.jsw_academy import default_recipient
 from apps.domains.clinic.models import (
     Session,
     SessionParticipant,
@@ -650,7 +651,8 @@ def _persist_self_cancel_notification_outboxes(
     context.setdefault("_source_domain", "clinic")
     context.setdefault("_source_use_case", "clinic.clinic_cancelled")
     targets = []
-    for target in ("parent", "student"):
+    send_to = default_recipient(tenant, "both")
+    for target in (("student",) if send_to == "student" else ("parent", "student")):
         try:
             requested = send_clinic_event_notification(
                 tenant=tenant,
@@ -665,21 +667,22 @@ def _persist_self_cancel_notification_outboxes(
             raise ClinicNotificationOutboxUnavailable()
         targets.append({"target": target, "requested": True})
     return {
-        "requested": 2,
+        "requested": len(targets),
         "failed": 0,
-        "send_to": "both",
+        "send_to": send_to,
         "targets": targets,
     }
 
 
-def _already_cancelled_notification_result() -> dict[str, Any]:
+def _already_cancelled_notification_result(tenant) -> dict[str, Any]:
+    send_to = default_recipient(tenant, "both")
     return {
         "requested": 0,
         "failed": 0,
-        "send_to": "both",
+        "send_to": send_to,
         "targets": [
             {"target": target, "requested": False, "already_requested": True}
-            for target in ("parent", "student")
+            for target in (("student",) if send_to == "student" else ("parent", "student"))
         ],
     }
 
@@ -782,7 +785,7 @@ def change_participant_status(
     ):
         return ParticipantTransitionResult(
             participant=participant,
-            notification_result=_already_cancelled_notification_result(),
+            notification_result=_already_cancelled_notification_result(tenant),
         )
     if expected_checked_in_at is not None and (
         next_status != SessionParticipant.Status.BOOKED

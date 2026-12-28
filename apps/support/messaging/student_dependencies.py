@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import contact_phone, student_contact_phone
 from apps.support.enrollment.notice_contacts import ENROLLMENT_NOTICE_PREFIX, assert_enrollment_notice_delivery
 
@@ -31,8 +32,10 @@ def assert_current_delivery_contact(data, *, business_tenant_id: int) -> None:
     deleted = "deleted" if data.get("event_type") == "withdrawal_complete" else "active"
     student = students_for_tenant(business_tenant_id, deleted=deleted).filter(
         pk=int(student_id),
-    ).only("phone", "parent_phone", "uses_identifier").first()
+    ).select_related("tenant").only("phone", "parent_phone", "uses_identifier", "tenant__code", "tenant__is_active").first()
     destination = contact_phone(data.get("to"))
-    if not destination or student is None or student_contact_phone(student, role) != destination:
+    if not destination or student is None or student_contact_phone(
+        student, role, student_first=jsw_enabled(student.tenant),
+    ) != destination:
         raise ValueError("recipient_contact_changed")
 

@@ -1,13 +1,16 @@
 """Enrollment credential recipients shared by registration and the sending worker."""
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import contact_phone, student_contact_phone
 
 
 ENROLLMENT_NOTICE_PREFIX = "enrollment-notice:"
 
 
-def registration_notice_contact(student, role):
-    phone = student_contact_phone(student, role)
+def registration_notice_contact(student, role, *, student_first=None):
+    if student_first is None:
+        student_first = jsw_enabled(student.tenant)
+    phone = student_contact_phone(student, role, student_first=student_first)
     if not phone:
         return "", None
     if role == "student":
@@ -49,7 +52,8 @@ def assert_enrollment_notice_delivery(data, *, business_tenant_id, recipient_id)
     )
     if recipient.role == "parent":
         students = students.filter(parent__user__tenant_id=business_tenant_id, parent__user__is_active=True)
-    student = students.select_related("parent").only(
+    student = students.select_related("parent", "tenant").only(
+        "tenant__code", "tenant__is_active",
         "phone", "parent_phone", "uses_identifier", "tenant_id", "user_id",
         "parent__tenant_id", "parent__phone", "parent__user_id",
     ).first()

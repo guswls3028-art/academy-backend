@@ -71,13 +71,16 @@ def active_student_by_import_identity(
     ps_number: str = "",
     name: str = "",
     parent_phone: str = "",
+    student_phone: str = "",
     for_update: bool = False,
 ) -> Student | None:
-    """Prefer exact student ID, else require one normalized name/parent match."""
+    """Prefer an exact ID, then match one name and the designated phone role."""
     candidates = students_for_tenant(tenant, deleted="active").order_by("id")
     ps_number = str(ps_number or "").strip()
-    if ps_number:
-        candidates = candidates.filter(ps_number=ps_number)
+    if ps_number or student_phone:
+        candidates = candidates.filter(ps_number=ps_number) if ps_number else candidates.filter(
+            name=name, phone=student_phone, uses_identifier=False,
+        )
         if for_update:
             candidates = candidates.select_for_update()
         matches = list(candidates[:2])
@@ -85,6 +88,8 @@ def active_student_by_import_identity(
         normalized_parent_phone = "".join(
             character for character in str(parent_phone or "") if character.isdigit()
         )
+        if not normalized_parent_phone:
+            return None
         candidates = candidates.filter(name=name)
         if for_update:
             candidates = candidates.select_for_update()

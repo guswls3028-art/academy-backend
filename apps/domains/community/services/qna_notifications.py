@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from django.utils.html import strip_tags
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import student_contact_phone
 from apps.support.community.qna_notification_dependencies import (
     active_staff_profiles_for_qna,
@@ -68,7 +69,7 @@ def notify_qna_answered(post, reply, *, send_to: str = "student", actor_user=Non
     if not student:
         return 0
 
-    phone = student_contact_phone(student, send_to)
+    phone = student_contact_phone(student, send_to, student_first=jsw_enabled(getattr(post, "tenant", None)))
     if not _is_valid_phone(phone):
         logger.info(
             "qna answer alimtalk skipped: post=%s send_to=%s no valid phone",

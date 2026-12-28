@@ -7,6 +7,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import APIException, NotFound
 from drf_spectacular.utils import extend_schema_field
 
+from apps.core.services.jsw_academy import default_recipient
 from apps.core.models import Tenant
 from apps.domains.messaging.effective_templates import resolve_effective_template_status
 from apps.domains.messaging.models import (
@@ -416,7 +417,9 @@ class SendMessageRequestSerializer(serializers.Serializer):
     def validate(self, attrs):
         if "request_id" in self.initial_data:
             raise serializers.ValidationError({"request_id": "요청 본문에는 client_request_id를 사용해 주세요."})
-        send_to = attrs.get("send_to") or "parent"
+        if "send_to" not in self.initial_data:
+            attrs["send_to"] = default_recipient(self.context.get("tenant"))
+        send_to = attrs["send_to"]
         student_ids = attrs.get("student_ids") or []
         if send_to == "staff":
             raise serializers.ValidationError(

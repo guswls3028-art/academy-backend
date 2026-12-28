@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import student_contact_phone
 from apps.support.messaging.student_dependencies import students_for_tenant
 
@@ -59,11 +60,12 @@ def resolve_student_message_recipients(
     }
 
     recipients: list[StudentMessageRecipient] = []
+    student_first = jsw_enabled(tenant)
     for student_id in unique_ids:
         student = students_by_id.get(student_id)
         if not student:
             continue
-        phone = student_contact_phone(student, send_to)
+        phone = student_contact_phone(student, send_to, student_first=student_first)
         recipients.append(
             StudentMessageRecipient(
                 student_id=student.id,

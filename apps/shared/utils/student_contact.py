@@ -11,7 +11,12 @@ def contact_phone(value: str | None) -> str:
     return phone if len(phone) in (10, 11) else ""
 
 
-def student_contact_phone(student, role: str) -> str:
+def student_contact_phone(student, role: str, *, student_first: bool = False) -> str:
+    """Explicit parent requests never fall back to the student's private number."""
+    if role == "student" and student_first and (
+        getattr(student, "uses_identifier", False) or not getattr(student, "phone", None)
+    ):
+        role = "parent"
     if role == "parent":
         return contact_phone(getattr(student, "parent_phone", None))
     if role == "student" and not getattr(student, "uses_identifier", False):

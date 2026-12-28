@@ -14,6 +14,7 @@ from rest_framework import serializers
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 
+from apps.core.services.jsw_academy import default_recipient, jsw_enabled
 from ..contracts import participant_tenant_scope
 from ..models import SessionParticipant, SessionParticipantPlanItem
 from ..serializers import (
@@ -131,7 +132,7 @@ class ClinicPlanReplaceSerializer(serializers.Serializer):
 
 
 def _validated_send_to(request, *, default: str) -> str:
-    value = request.data.get("send_to", default)
+    value = request.data.get("send_to", default_recipient(request.tenant, default))
     if value not in CLINIC_RECIPIENT_TARGETS:
         raise serializers.ValidationError(
             {"send_to": "send_to는 student, parent, both 중 하나여야 합니다."}
@@ -145,7 +146,7 @@ def _schedule_change_send_to(request, *, default: str) -> str:
         getattr(request, "tenant", None),
     )
     if role == "student":
-        return "both"
+        return default_recipient(request.tenant, "both")
     return _validated_send_to(request, default=default)
 
 
@@ -169,15 +170,20 @@ def _send_clinic_notification(
     trigger,
     context=None,
     *,
-    send_to="both",
+    send_to=None,
     include_target_results=False,
 ):
     """Queue the exact approved clinic Alimtalk for selected recipients only."""
     event_context = dict(context or {})
     event_context.setdefault("_source_domain", "clinic")
     event_context.setdefault("_source_use_case", f"clinic.{trigger}")
+    automatic = send_to is None
+    if automatic:
+        send_to = default_recipient(tenant, "both")
     targets = ("parent", "student") if send_to == "both" else (send_to,)
-    if send_to == "both" and trigger == "clinic_reservation_created" and event_context.get("_booking_teacher_id"):
+    if send_to == "both" and jsw_enabled(tenant) and (student.uses_identifier or not student.phone):
+        targets = ("student",)
+    if (automatic or send_to == "both") and trigger == "clinic_reservation_created" and event_context.get("_booking_teacher_id"):
         targets += ("clinic_teacher",)
     requested = 0
     failed = 0
@@ -406,7 +412,7 @@ class ParticipantViewSet(
 
         request_student = _get_request_student_for_clinic(request)
         send_to = (
-            "both"
+            default_recipient(request.tenant, "both")
             if request_student is not None
             and next_status == SessionParticipant.Status.CANCELLED
             else _schedule_change_send_to(request, default="parent")
@@ -447,7 +453,7 @@ class ParticipantViewSet(
                 result.notification.student,
                 result.notification.trigger,
                 result.notification.context,
-                send_to=("both" if result.notification.context.get("_reservation_state") == "approved"
+                send_to=(None if result.notification.context.get("_reservation_state") == "approved"
                          and "send_to" not in request.data else send_to),
                 include_target_results=request_student is not None,
             )
@@ -523,7 +529,7 @@ class ParticipantViewSet(
         """Record departure independently from self-study completion."""
         payload = ClinicCheckoutRequestSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        send_to = payload.validated_data.get("send_to", "parent")
+        send_to = payload.validated_data.get("send_to", default_recipient(request.tenant))
         result = checkout_participant(
             tenant=getattr(request, "tenant", None),
             participant_id=self.get_object().pk,

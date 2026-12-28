@@ -13,6 +13,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from apps.core.services.jsw_academy import default_recipient
 from apps.domains.attendance.models import (
     Attendance,
     ClassAttendanceAlertDelivery,
@@ -164,6 +165,7 @@ def state(session, scope):
 
 def prepare(session, scope, *, manual=False):
     tenant = session.lecture.tenant
+    send_to = default_recipient(tenant)
     if is_messaging_disabled(tenant.pk):
         raise ValidationError(get_messaging_disabled_reason(tenant.pk))
     roster = cohort(session, scope)
@@ -178,7 +180,7 @@ def prepare(session, scope, *, manual=False):
                 origin_type="class_attendance_alert",
                 origin_id=str(session.pk),
                 message_mode="alimtalk",
-                target_type="parent",
+                target_type__in=("parent", "student"),
                 status="failed",
                 success=False,
                 failure_reason="recipient_contact_changed",
@@ -214,7 +216,7 @@ def prepare(session, scope, *, manual=False):
         labels = dict(Attendance._meta.get_field("status").choices)
         for row in rows:
             student = row.enrollment.student
-            phone = student_contact_phone(student, "parent")
+            phone = student_contact_phone(student, send_to, student_first=send_to == "student")
             status = statuses[row.enrollment_id]
             membership = getattr(row, "schedule_membership", None)
             slot = membership.schedule if membership else session
@@ -251,7 +253,7 @@ def prepare(session, scope, *, manual=False):
                     "phone_raw": phone,
                     "status": status,
                     "excluded": excluded,
-                    "exclude_reason": "발송 가능한 학부모 연락처가 없습니다." if excluded else "",
+                    "exclude_reason": "발송 가능한 연락처가 없습니다." if excluded else "",
                     "message_body": text,
                     "full_message_body": render_alimtalk_preview_text(TYPE_ATTENDANCE, replacements),
                     "alimtalk_replacements": replacements,
@@ -263,7 +265,7 @@ def prepare(session, scope, *, manual=False):
                 "solapi_template_id": template,
                 "route_key": route_key,
                 "message_mode": "alimtalk",
-                "send_to": "parent",
+                "send_to": send_to,
                 "recipients": recipients,
             }
         )
@@ -343,7 +345,7 @@ def manual_preview(session, scope, actor):
             "eligible": not r["excluded"],
             "reason": r["exclude_reason"]
             or (
-                f"연락처 변경으로 이전 발송이 중단됐습니다. 학부모 번호 {mask_phone(r['phone_raw'])}를 확인해 주세요."
+                f"연락처 변경으로 이전 발송이 중단됐습니다. 수신 번호 {mask_phone(r['phone_raw'])}를 확인해 주세요."
                 if r["replaces_delivery_id"]
                 else ""
             ),
@@ -358,7 +360,7 @@ def manual_preview(session, scope, actor):
         notification_type="class_attendance_alert",
         session_type="class_attendance",
         session_id=session.pk,
-        send_to="parent",
+        send_to=default_recipient(session.lecture.tenant),
         created_by_id=actor.pk,
         payload={"scope": scope, "digest": fingerprint(groups)},
         expires_at=now + timedelta(minutes=5),

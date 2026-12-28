@@ -67,7 +67,7 @@ def lecture_enroll_from_excel_rows(
     """
     엑셀 파싱된 행을 기존 학생 명부와 매칭해 강의 수강 등록 + 차시 등록·출결.
     학생번호가 있으면 exact 우선 매칭하고, 없으면 exact 이름과 정규화한
-    학부모 전화번호 조합으로만 매칭한다.
+    전화번호 조합으로만 매칭한다. 정성원영어의 기본 번호는 학생 본인 번호다.
     차시를 지정하면 해당 차시만 등록한다. 생략하면 1차시를 사용하되 기존 퇴원은 유지한다.
     API(lecture_enroll_from_excel)와 워커(EXCEL_PARSING)에서 공통 호출.
 
@@ -79,6 +79,9 @@ def lecture_enroll_from_excel_rows(
     if not tenant:
         raise EnrollmentImportError("학원 정보를 확인할 수 없습니다.")
 
+    from apps.core.services.jsw_academy import jsw_enabled
+
+    student_first = jsw_enabled(tenant)
     lecture = enroll_repo.get_lecture_by_id_tenant_id(lecture_id, tenant)
     if not lecture:
         raise EnrollmentImportError("해당 학원의 강의가 아닙니다.")
@@ -106,10 +109,11 @@ def lecture_enroll_from_excel_rows(
 
             parent_phone = (raw.get("parent_phone") or raw.get("parentPhone") or "")
             parent_phone = normalize_excel_phone(parent_phone)
+            student_phone = normalize_excel_phone(raw.get("phone") or raw.get("studentPhone") or "") if student_first else ""
 
             if not ps_number and (
                 not name
-                or not re.fullmatch(r"010[0-9]{8}", parent_phone)
+                or not re.fullmatch(r"010[0-9]{8}", student_phone or parent_phone)
             ):
                 reason = []
                 if not name:
@@ -120,7 +124,11 @@ def lecture_enroll_from_excel_rows(
                     reason.append("phone_not_010")
                 reason_str = ",".join(reason) or "unknown"
                 skipped_reasons.append(f"row{row_index}:{reason_str}")
-                exclude("invalid_row", "학생 이름과 학부모 전화번호(010 포함 11자리)를 확인해 주세요.")
+                exclude(
+                    "invalid_row",
+                    "학생 이름과 학생 전화번호 또는 휴대폰 미소지 시 학부모 전화번호를 확인해 주세요."
+                    if student_first else "학생 이름과 학부모 전화번호(010 포함 11자리)를 확인해 주세요.",
+                )
                 logger.debug(
                     "[lecture_enroll_excel] row=%s skip name=%r parent_phone_len=%s reason=%s",
                     row_index,
@@ -132,7 +140,7 @@ def lecture_enroll_from_excel_rows(
             key = (
                 ("ps_number", ps_number)
                 if ps_number
-                else ("name_parent", name, parent_phone)
+                else ("name_phone", name, student_phone) if student_phone else ("name_parent", name, parent_phone)
             )
             if key in seen:
                 exclude("duplicate_in_file", "이 파일에서 이미 처리한 학생입니다.")
@@ -151,6 +159,7 @@ def lecture_enroll_from_excel_rows(
                     ps_number=ps_number,
                     name=name,
                     parent_phone=parent_phone,
+                    student_phone=student_phone,
                     for_update=True,
                 )
             except StudentImportIdentityAmbiguousError:

@@ -12,6 +12,7 @@ import uuid
 from datetime import timedelta
 from typing import Optional
 
+from apps.core.services.jsw_academy import default_recipient, jsw_enabled
 from academy.adapters.db.django import repositories_enrollment as enroll_repo
 from django.db import transaction
 from django.utils import timezone
@@ -35,7 +36,7 @@ def build_attendance_preview(
     tenant,
     session_id: int,
     notification_type: str,
-    send_to: str = "parent",
+    send_to: str | None = None,
 ) -> dict:
     """
     출결 알림 미리보기 데이터 생성.
@@ -137,12 +138,15 @@ def build_attendance_preview(
     now = timezone.localtime()
 
     recipients = []
+    student_first = jsw_enabled(tenant)
+    if send_to is None:
+        send_to = "student" if student_first else "parent"
     for att in attendances:
         student = att.enrollment.student
         name = (student.name or "").strip()
         name_2 = name[-2:] if len(name) >= 2 else name  # 성(첫 글자) 제외 = 이름만
 
-        phone = student_contact_phone(student, send_to)
+        phone = student_contact_phone(student, send_to, student_first=student_first)
 
         excluded = False
         exclude_reason = ""
@@ -227,7 +231,7 @@ def build_student_list_preview(
     tenant,
     trigger: str,
     student_ids: list[int],
-    send_to: str = "parent",
+    send_to: str | None = None,
     context_per_student: dict = None,
     shared_context: dict = None,
 ) -> dict:
@@ -288,7 +292,7 @@ def build_student_list_preview(
     resolved_recipients = resolve_student_message_recipients(
         tenant,
         student_ids,
-        send_to=send_to,
+        send_to=send_to if send_to is not None else default_recipient(tenant),
         withdrawn_only=trigger == "withdrawal_complete",
     )
 

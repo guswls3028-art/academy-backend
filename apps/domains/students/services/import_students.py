@@ -25,6 +25,7 @@ from academy.adapters.db.django import repositories_core as core_repo
 from academy.adapters.db.django import repositories_enrollment as enroll_repo
 from academy.adapters.db.django import repositories_students as student_repo
 
+from apps.core.services.jsw_academy import jsw_enabled
 from .account_notifications import send_parent_account_credentials_notice
 from .creation import create_student_account
 from .custom_fields import (
@@ -35,6 +36,7 @@ from .custom_fields import (
 from .identity import (
     StudentIdentityError,
     canonical_student_phone,
+    validate_student_first_contact,
     derive_student_omr_code,
     normalize_student_phone,
     phone_digits,
@@ -169,6 +171,7 @@ def _normalize_import_row(
     *,
     tenant,
     raw: dict[str, Any],
+    student_first: bool,
     valid_school_types: frozenset[str],
     custom_field_definitions=None,
 ) -> _NormalizedImportRow:
@@ -178,8 +181,17 @@ def _normalize_import_row(
 
     parent_value = raw.get("parent_phone")
     student_value = raw.get("phone")
-    parent_phone = _valid_parent_phone(raw.get("parentPhone") if parent_value in (None, "") else parent_value)
+    parent_value = raw.get("parentPhone") if parent_value in (None, "") else parent_value
+    parent_phone = "" if student_first and not parent_value else _valid_parent_phone(parent_value)
     phone = _valid_student_phone(raw.get("studentPhone") if student_value in (None, "") else student_value)
+    if student_first:
+        try:
+            validate_student_first_contact(
+                phone=phone, parent_phone=parent_phone,
+                no_phone=raw.get("no_phone", raw.get("uses_identifier", False)) is True,
+            )
+        except StudentIdentityError as exc:
+            raise StudentImportRowError(next(iter(exc.detail.values()))) from exc
     phone = canonical_student_phone(phone=phone, parent_phone=parent_phone)
 
     school_val = str(raw.get("school") or "").strip() or None
@@ -224,7 +236,7 @@ def _normalize_import_row(
         "name": name,
         "phone": phone,
         "parent_phone": parent_phone,
-        "uses_identifier": bool(raw.get("uses_identifier", False)) or not bool(phone),
+        "uses_identifier": not phone or (not student_first and bool(raw.get("uses_identifier"))),
         "gender": gender,
         "school_type": school_type,
         "elementary_school": elementary_school,
@@ -289,12 +301,15 @@ def resolve_student_import_row(
     custom_field_definitions=None,
     source_job_id: str = "",
     locked_user_ids: set[int] | None = None,
+    student_first: bool | None = None,
 ) -> StudentImportRowResolution:
     """Resolve one imported row to an active student in one tenant."""
     initial_password = initial_password or ""
 
+    if student_first is None:
+        student_first = jsw_enabled(tenant)
     normalized = _normalize_import_row(
-        tenant=tenant,
+        student_first=student_first, tenant=tenant,
         raw=row,
         valid_school_types=valid_school_types or student_import_valid_school_types(tenant),
         custom_field_definitions=custom_field_definitions,
@@ -334,7 +349,7 @@ def resolve_student_import_row(
             "이름과 학부모 전화번호가 같은 활성 학생이 여러 명입니다. "
             "학생 목록에서 중복을 정리한 뒤 다시 등록해 주세요."
         ),
-    )
+    ) if normalized.parent_phone else None
     if existing:
         return StudentImportRowResolution(
             student=existing,
@@ -350,6 +365,7 @@ def resolve_student_import_row(
             deleted_at__isnull=False,
             name=normalized.name,
             parent_phone=normalized.parent_phone,
+            **({} if normalized.parent_phone else {"phone": normalized.phone}),
         ),
         ambiguous_detail=(
             "이름과 학부모 전화번호가 같은 삭제 학생이 여러 명입니다. "
@@ -357,6 +373,11 @@ def resolve_student_import_row(
         ),
     )
     if deleted_student:
+        if student_first and (deleted_student.phone or "") != (normalized.phone or ""):
+            raise StudentImportRowError(
+                "삭제 이력의 학생 전화번호가 다릅니다. 학생 정보를 확인하고 직접 복구해 주세요.",
+                conflict_student_id=deleted_student.pk,
+            )
         with transaction.atomic():
             restored_result = restore_student(
                 deleted_student,
@@ -366,7 +387,7 @@ def resolve_student_import_row(
                 parent_initial_password_mode=parent_initial_password_mode,
                 locked_user_ids=locked_user_ids,
             )
-            if restored_result.parent_credentials_initialized:
+            if restored_result.parent_credentials_initialized and not student_first:
                 delivered = send_parent_account_credentials_notice(
                     student=restored_result.student,
                     parent=restored_result.student.parent,
@@ -455,7 +476,7 @@ def resolve_student_import_row(
     )
 
 
-def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_definitions):
+def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_definitions, student_first):
     # Standalone imports commit one row at a time. Only an outer transaction
     # retains earlier row locks and therefore needs the whole batch union.
     if not transaction.get_connection().in_atomic_block:
@@ -467,14 +488,15 @@ def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_d
     for raw in rows:
         try:
             normalized = _normalize_import_row(
-                tenant=tenant, raw=dict(raw) if isinstance(raw, dict) else {},
+                student_first=student_first, tenant=tenant, raw=dict(raw) if isinstance(raw, dict) else {},
                 valid_school_types=valid_school_types,
                 custom_field_definitions=custom_field_definitions,
             )
         except ValueError:
             continue  # The row loop keeps its original validation/reporting.
-        parent_phones.add(normalized.parent_phone)
-        student_refs |= Q(name=normalized.name, parent_phone=normalized.parent_phone)
+        if normalized.parent_phone:
+            parent_phones.add(normalized.parent_phone)
+            student_refs |= Q(name=normalized.name, parent_phone=normalized.parent_phone)
         if normalized.phone:
             student_refs |= Q(phone=normalized.phone)
     for parent_phone in sorted(parent_phones):
@@ -533,9 +555,10 @@ def import_students_from_rows(
     total = len(students_data)
     skipped_empty = 0
     valid_school_types = student_import_valid_school_types(tenant)
+    student_first = jsw_enabled(tenant)
     custom_field_definitions = active_custom_field_definitions(tenant)
     locked_user_ids = _lock_import_batch_users(
-        tenant=tenant, rows=students_data, valid_school_types=valid_school_types,
+        student_first=student_first, tenant=tenant, rows=students_data, valid_school_types=valid_school_types,
         custom_field_definitions=custom_field_definitions,
     )
 
@@ -549,7 +572,7 @@ def import_students_from_rows(
         raw_name = str(row.get("name") or "").strip()
         display_name = raw_name or "(이름 없음)"
         parent_phone = _digits(row.get("parent_phone") or row.get("parentPhone"))
-        if not raw_name and not parent_phone:
+        if not raw_name and not parent_phone and not (row.get("phone") or row.get("studentPhone")):
             skipped_empty += 1
             continue
 
@@ -564,6 +587,7 @@ def import_students_from_rows(
                 parent_initial_password=parent_initial_password,
                 parent_initial_password_mode=parent_initial_password_mode,
                 identity_policy="phone_if_available",
+                student_first=student_first,
                 valid_school_types=valid_school_types,
                 custom_field_definitions=custom_field_definitions,
                 source_job_id=source_job_id,
@@ -687,6 +711,7 @@ def resolve_student_import_conflicts(
     resolved_rows: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
     valid_school_types = student_import_valid_school_types(tenant)
+    student_first = jsw_enabled(tenant)
     custom_field_definitions = active_custom_field_definitions(tenant)
 
     for resolution in resolutions:
@@ -746,6 +771,7 @@ def resolve_student_import_conflicts(
                 }
                 normalized = _normalize_import_row(
                     tenant=tenant,
+                    student_first=student_first,
                     raw=restoration_row,
                     valid_school_types=valid_school_types,
                     custom_field_definitions=custom_field_definitions,
@@ -758,7 +784,7 @@ def resolve_student_import_conflicts(
                         parent_initial_password=parent_initial_password,
                         parent_initial_password_mode=parent_initial_password_mode,
                     )
-                    if restored_result.parent_credentials_initialized:
+                    if restored_result.parent_credentials_initialized and not student_first:
                         delivered = send_parent_account_credentials_notice(
                             student=restored_result.student,
                             parent=restored_result.student.parent,
@@ -793,6 +819,7 @@ def resolve_student_import_conflicts(
                     password_mode=password_mode,
                     parent_initial_password_mode=parent_initial_password_mode,
                     identity_policy="phone_if_available",
+                    student_first=student_first,
                     valid_school_types=valid_school_types,
                     custom_field_definitions=custom_field_definitions,
                 )

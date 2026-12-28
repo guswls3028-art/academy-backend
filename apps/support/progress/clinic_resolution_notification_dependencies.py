@@ -1,6 +1,7 @@
 """Build a notice from the committed assessment, never a clinic booking ID."""
 from __future__ import annotations
 
+from apps.core.services.jsw_academy import jsw_enabled
 import logging
 from decimal import Decimal
 
@@ -103,7 +104,8 @@ def send_clinic_resolution_notification(
         return
 
     context = _result_context(link)
-    for send_to in ("parent", "student"):
+    targets = ("student",) if jsw_enabled(link.enrollment.tenant) else ("parent", "student")
+    for send_to in targets:
         try:
             send_event_notification(
                 tenant=link.enrollment.tenant,

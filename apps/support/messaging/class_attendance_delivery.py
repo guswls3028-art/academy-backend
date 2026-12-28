@@ -1,5 +1,6 @@
 """Recheck the stored class, current checked status, consent and parent before provider admission."""
 
+from apps.core.services.jsw_academy import default_recipient
 from apps.domains.attendance.models import Attendance, ClassAttendanceAlertDelivery, ClassAttendanceAlertRule
 from django.db.models import F
 from apps.domains.results.services.weekly_guide_access import guide_membership, weekly_guide_enabled
@@ -29,13 +30,14 @@ def class_attendance_delivery_is_current(data, tenant_id, business_key):
     session = record.session
     tenant = session.lecture.tenant
     student = record.enrollment.student
+    role = default_recipient(tenant)
     if (
         str(data.get("target_id")) != str(student.pk)
         or record.enrollment.lecture_id != session.lecture_id
         or data.get("origin_type") != "class_attendance_alert"
         or str(data.get("origin_id")) != str(session.pk)
-        or data.get("target_type") != "parent"
-        or data.get("to") != student_contact_phone(student, "parent")
+        or data.get("target_type") != role
+        or data.get("to") != student_contact_phone(student, role, student_first=role == "student")
         or data.get("event_type") != record.outbox.trigger
         or session.session_type != "REGULAR"
         or (session.section_id and session.section.section_type == "CLINIC")

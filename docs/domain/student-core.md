@@ -1,6 +1,31 @@
 # Student Domain Core SSOT
 
+## 정성원영어 학생 연락처
+
+정성원영어의 활성 학원과 프로그램에서만 아래 예외를 적용한다.
+`jsw_enabled`가 학원 ID와 코드 `jeongseongwon-lab`을 함께 확인한다.
+격리 개발 환경에서는 전용 기능이 켜진 일회용 QA 학원으로 검증한다.
+기존 계정과 발송 이력은 일괄 변경하지 않는다.
+
+- 직원 등록·수정, 공개 가입, JSON 일괄 등록은 학생 본인 `phone`을 입력한다.
+  `parent_phone`은 선택이며 생략하면 신규 학부모 계정을 만들지 않는다.
+  학생에게 휴대폰이 없을 때만 `no_phone=true`, 빈 학생 번호, 유효한 학부모 번호를 보낸다.
+  같은 번호를 두 칸에 입력하거나 대체 번호를 쓰면 해당 필드의 오류를 고쳐 다시 제출한다.
+  학부모 번호는 학생 계정의 로그인 ID나 본인 번호로 복사하지 않는다.
+- 번호 변경은 잠근 학생의 현재 정보와 합쳐 검증한다. 직원이 학부모 번호를 비우면
+  이 자녀와의 연결만 해제한다. 형제자매의 연결·계정·비밀번호는 보존한다.
+  학생 본인은 학부모 연결을 변경할 수 없다.
+- 가입·등록·삭제 이력 확인에서 빈 학부모 번호로 동명이인을 묶지 않는다.
+  엑셀의 번호 열과 복구 조건은 [학생 생성](student-creation.md)을 따른다.
+- 첫 수강의 기본 안내는 학생 계정 한 건이다. 권한 있는 직원이 학부모의 이번 발송을
+  선택하면 학부모 계정에 따로 안내한다. 휴대폰이 없는 학생에게는 학생 안내만
+  등록된 학부모 번호로 보낸다. [알림톡 정책](../ssot/messaging-policy.md)을 적용한다.
+- `tests/test_jsw_contacts.py`에서 등록·승인·수정·일괄 입력과 재조회, 형제자매 접근,
+  기본·선택 발송 및 워커의 수신처 재검증과 학원 격리를 확인한다.
+
 ## 수강 등록과 계정 안내
+
+위 연락처 예외를 제외한 일반 규칙은 다음과 같다.
 
 강의 수강을 확정하는 교직원은 학생·학부모별로 첫 수강 자동, 이번에 발송, 이번에는 미발송을 선택한다.
 기본 자동은 계정 안내 대기가 있는 신규 학생의 첫 일반 강의 활성 수강에만 적용한다.
@@ -198,7 +223,8 @@ Required invariants:
   identity mirror. The persisted `Student.user_id` selects the account lock
   before the student row lock; an in-memory attempt to relink the account or
   tenant fails closed. Username collisions roll back every identity copy.
-- student phone is optional; parent phone is required on creation/import/signup.
+- The standard policy requires a parent phone on creation, import and signup.
+  The JSW contact exception above requires the student phone unless the student has no device.
 - phone fields are normalized to numeric `010XXXXXXXX` 11-digit strings.
 - Public JWT login NFKC-normalizes and trims the submitted identifier. It removes
   spaces, hyphens, dots, and parentheses only when the compact value is exactly an
@@ -253,8 +279,8 @@ this order:
 Multiple candidates at any lookup boundary fail the row closed instead of
 choosing the first record. No cross-tenant fallback exists. Resolving an active
 duplicate never rewrites the existing student's name, phone, parent phone,
-login ID, password, token version, or pending account notice. A parent phone is
-required but may be shared by siblings or twins; the student phone is optional.
+login ID, password, token version, or pending account notice. Siblings and twins
+may share a parent phone. A blank parent phone never counts as a match.
 The worker result must expose every source row as created, duplicate, restored,
 or failed so a partial result cannot look like silent omission.
 `created` remains the backward-compatible count, while `created_rows`,
@@ -507,7 +533,7 @@ Student account Alimtalk is system-critical but still fail-closed:
 - account triggers use exact approved owner templates.
 - no SMS fallback.
 - `password_reset_*` must not fall back to `registration_approved_*`.
-- any student/parent account ID or password change sends a SYSTEM_AUTO account
+- Outside the JSW parent-link exception above, a student/parent ID or password change sends a SYSTEM_AUTO account
   notice. ID-only changes, parent phone relinks, and first-time student phone
   registration use `registration_approved_*` with password phrase
   실제 로그인 가능한 비밀번호.
@@ -1208,8 +1234,10 @@ the independent analytics projection does not acquire this board publication dat
 학생 기기 푸시는 학부모 알림톡, 문자, 과금과 별개이다.
 [학생과 교직원 화면 계약](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/STUDENT-PARENT-APP-CONTRACT.md)을 함께 본다.
 
-- 본인만 `/api/v1/student/push/`의 공개키 조회와 기기 상태 확인·등록·해제를 사용한다.
-  학부모와 대리보기는 제외한다. 상태 확인만으로 구독하지 않는다. 기기 주소를 학원·계정·학생에 묶고
+- 미제출 알림은 학생 전용이다. 정성원영어에서는 연결된 자녀가 있는 학부모가
+  `?chat=1`로 [본인의 개인 대화 알림](community.md)만 별도로 신청할 수 있다.
+- 학생 본인만 미제출 알림용 `/api/v1/student/push/`의 공개키 조회와 기기 상태 확인·등록·해제를 사용한다.
+  대리보기는 제외한다. 상태 확인만으로 구독하지 않는다. 기기 주소를 학원·계정·학생에 묶고
   다른 계정의 주소를 재배정하지 않는다. 수신 해제 시 기기 주소와 암호화 키를 삭제한다.
 - 학원 내 원장·관리자·강사·직원은 `/api/v1/teacher-app/push/` 아래 다음 경로에서 GET으로
   최신 예약을 확인하고 PUT으로 조회한 번호·상태와 새 시각을 보낸다. 취소는 시각을 비워 보낸다.

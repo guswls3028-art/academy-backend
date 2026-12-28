@@ -363,7 +363,7 @@ class RegistrationRequestViewSet(ModelViewSet):
             tenant=tenant, display_username=student_phone,
         ):
             return Response({"username": ["학생 전화번호 대신 다른 로그인 아이디를 입력해 주세요."]}, status=400)
-        pending = Q(name=identity.name, parent_phone=identity.parent_phone)
+        pending = Q(name=identity.name, parent_phone=identity.parent_phone) if identity.parent_phone else Q(pk__in=[])
         login_id = identity.username or student_phone
         if login_id:
             pending |= Q(username=login_id)

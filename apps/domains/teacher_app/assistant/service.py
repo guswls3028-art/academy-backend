@@ -14,6 +14,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.support.teacher_app.ops_assistant_dependencies import (
     AccessMode,
     Attendance,
@@ -34,6 +35,7 @@ from apps.support.teacher_app.ops_assistant_dependencies import (
     find_parent_account_user,
     lock_student_creation_tenant_reference,
     normalize_student_phone,
+    validate_student_first_contact,
     parent_account_needs_password,
     resolve_access_mode,
     resolve_student_import_row,
@@ -55,11 +57,11 @@ def _issue(code: str, message: str, *, blocking: bool = True) -> dict:
     return {"code": code, "message": message, "blocking": blocking}
 
 
-def _account_notice_template_issues(*, student_phone: str, parent_phone: str) -> list[dict]:
+def _account_notice_template_issues(*, student_phone: str, parent_phone: str, student_first=False) -> list[dict]:
     digits_student = "".join(char for char in str(student_phone or "") if char.isdigit())
     digits_parent = "".join(char for char in str(parent_phone or "") if char.isdigit())
-    triggers = ["registration_approved_parent"]
-    if digits_student and digits_student != digits_parent:
+    triggers = [] if student_first else ["registration_approved_parent"]
+    if student_first or (digits_student and digits_student != digits_parent):
         triggers.append("registration_approved_student")
     missing = []
     owner_id = get_owner_tenant_id()
@@ -150,14 +152,22 @@ def _student_match(*, tenant, row: dict) -> tuple[dict, list[dict], list[str]]:
     if not name:
         issues.append(_issue("student_name_missing", "학생 이름을 입력해 주세요."))
 
+    student_first = jsw_enabled(tenant)
     student_phone, phone_issues = _normalize_phone(
         str(row.get("student_phone") or ""), required=False, field_name="student_phone", label="학생 전화번호"
     )
     parent_phone, parent_issues = _normalize_phone(
-        str(row.get("parent_phone") or ""), required=True, field_name="parent_phone", label="학부모 전화번호"
+        str(row.get("parent_phone") or ""), required=not student_first, field_name="parent_phone", label="학부모 전화번호"
     )
     issues.extend(phone_issues)
     issues.extend(parent_issues)
+    if student_first and not issues:
+        try:
+            validate_student_first_contact(
+                phone=student_phone, parent_phone=parent_phone, no_phone=row.get("no_phone") is True,
+            )
+        except StudentIdentityError as exc:
+            issues.append(_issue("invalid_contact", next(iter(exc.detail.values()))))
     if not student_phone and not parent_phone:
         issues.append(
             _issue(
@@ -354,6 +364,7 @@ def build_preview_row(*, tenant, source_row: dict, override: dict | None = None)
     if row.get("send_account_notice"):
         issues.extend(
             _account_notice_template_issues(
+                student_first=jsw_enabled(tenant),
                 student_phone=str(row.get("student_phone") or ""),
                 parent_phone=str(row.get("parent_phone") or ""),
             )
@@ -414,7 +425,7 @@ def build_preview_row(*, tenant, source_row: dict, override: dict | None = None)
         "session_target": session_target,
         "video_targets": video_targets,
         "attendance_target": "ONLINE" if row.get("open_video") else None,
-        "notice_targets": ["student", "parent"] if row.get("send_account_notice") else [],
+        "notice_targets": (["student"] if jsw_enabled(tenant) else ["student", "parent"]) if row.get("send_account_notice") else [],
         "correction_options": correction_options,
         "issues": issues,
         "can_confirm": not any(issue["blocking"] for issue in issues),
@@ -674,7 +685,7 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
                     profile_changed = list(updated.changed_fields)
                     if updated.parent_relinked or updated.parent_credentials_initialized:
                         profile_changed.append("parent.link")
-                    if updated.parent_credentials_initialized:
+                    if updated.parent_credentials_initialized and not jsw_enabled(tenant):
                         delivered = send_parent_account_credentials_notice(
                             student=student,
                             parent=updated.student.parent,
@@ -694,6 +705,7 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
                     {
                         "name": row["name"],
                         "phone": row.get("student_phone", ""),
+                        "uses_identifier": jsw_enabled(tenant) and row.get("no_phone") is True,
                         "parent_phone": row.get("parent_phone", ""),
                         "school_type": row.get("school_type", "HIGH"),
                         "school": row.get("school", ""),
@@ -737,8 +749,8 @@ def execute_proposal(*, tenant, actor, payload: dict, overrides: list[dict]) -> 
 
             notice_origin_id = str(student.pending_account_notice_origin_id or "")
             notice_expected = (
-                int(bool(student.parent_phone))
-                + int(bool(student.phone) and student.phone != student.parent_phone)
+                (1 if jsw_enabled(tenant) else int(bool(student.parent_phone))
+                 + int(bool(student.phone) and student.phone != student.parent_phone))
                 if student.pending_account_notice_since
                 else 0
             )

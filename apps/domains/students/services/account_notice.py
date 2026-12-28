@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from apps.core.services.jsw_academy import jsw_enabled
 from ..models import Student
 from apps.core.services.account_credentials import account_notice_password
 from apps.shared.utils.student_contact import student_contact_phone
@@ -101,6 +102,8 @@ def stage_pending_account_notice(
 
 
 def _expected_recipient_count(student: Student) -> int:
+    if jsw_enabled(student.tenant):
+        return int(bool(student_contact_phone(student, "student", student_first=True)))
     phone = student_contact_phone(student, "student")
     parent_phone = student_contact_phone(student, "parent")
     return int(bool(parent_phone)) + int(bool(phone and phone != parent_phone))
@@ -122,7 +125,11 @@ def initial_account_notice_state(student: Student) -> dict:
     if not active_student_enrollment_exists(tenant_id=student.tenant_id, student_id=student.id):
         return {
             "status": "awaiting_enrollment",
-            "message": "첫 수강 확정 전입니다. 수강이 확정되면 학생·학부모 계정 안내를 자동으로 요청합니다.",
+            "message": (
+                "첫 수강이 확정되면 학생 계정 정보를 학생에게 안내합니다. 휴대폰이 없는 학생은 학부모 번호를 사용합니다."
+                if jsw_enabled(student.tenant) else
+                "첫 수강 확정 전입니다. 수강이 확정되면 학생·학부모 계정 안내를 자동으로 요청합니다."
+            ),
         }
     return {
         "status": "action_required",

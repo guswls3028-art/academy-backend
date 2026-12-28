@@ -16,12 +16,14 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 
 from apps.core.models import Program
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.core.models.user import user_display_username
 from apps.core.services.login_identifier import normalize_login_identifier
 from apps.domains.students.models import STUDENT_LOGIN_ID_MAX_LENGTH, Student, StudentInventoryNamespaceConflict
 from apps.domains.students.services.identity import (
     StudentIdentityError,
     canonical_student_phone,
+    validate_student_first_contact,
     derive_student_omr_code,
     normalize_student_phone,
     phone_digits,
@@ -234,8 +236,20 @@ def _update_student_profile_after_tenant_gate(
             {"parent_phone": "학부모 계정 연결 변경은 학원에 요청해 주세요."}
         )
 
-    if any(field in data for field in PHONE_FIELDS):
+    student_first = jsw_enabled(tenant)
+    if student_first:
+        # Server derives identifier mode from the locked contacts, never an unrelated PATCH.
+        data.pop("uses_identifier", None)
+    if any(field in data for field in PHONE_FIELDS) or (student_first and "no_phone" in data):
         try:
+            if student_first:
+                current_phone = None if old_uses_identifier else student.phone
+                data["phone"] = normalize_phone(data.get("phone", current_phone), field_label="학생 전화번호")
+                parent = normalize_phone(data.get("parent_phone", old_parent_phone), field_label="학부모 전화번호")
+                validate_student_first_contact(
+                    phone=data["phone"], parent_phone=parent,
+                    no_phone=data.get("no_phone", old_uses_identifier and not data["phone"]) is True,
+                )
             data["phone"] = canonical_student_phone(
                 phone=data.get("phone", student.phone),
                 parent_phone=data.get("parent_phone", student.parent_phone),
@@ -275,9 +289,9 @@ def _update_student_profile_after_tenant_gate(
                     merged[str(key)] = custom_value
             value = merged
         elif field in PHONE_FIELDS:
-            value = normalize_phone(value, required=(field == "parent_phone"), field_label=("학부모 전화번호" if field == "parent_phone" else "전화번호"))
+            value = normalize_phone(value, required=(field == "parent_phone" and not student_first), field_label=("학부모 전화번호" if field == "parent_phone" else "전화번호"))
             if field == "parent_phone" and not value:
-                continue
+                value = ""
         elif field == "gender":
             value = (str(value or "").strip().upper()[:1] or None)
             value = value if value in ("M", "F") else None
@@ -353,6 +367,11 @@ def _update_student_profile_after_tenant_gate(
                 or linked_parent.user_id is None
             )
         )
+        if not new_parent_phone and linked_parent:
+            # Remove access to this child only. Other children can share the same account.
+            student.parent = None
+            student.save(update_fields=["parent_id", "updated_at"])
+            parent_relinked = True
         if parent_link_needs_sync:
             try:
                 parent_result = ensure_parent_account_for_student(
@@ -424,8 +443,11 @@ def lock_student_profile_for_update(
     desired_parent_phone = None
     desired_parent_user_id = None
     if "parent_phone" in data:
-        phone = normalize_phone(data["parent_phone"], required=True, field_label="학부모 전화번호")
-        if (
+        phone = normalize_phone(
+            data["parent_phone"], required=bool(data["parent_phone"]) or not jsw_enabled(tenant),
+            field_label="학부모 전화번호",
+        )
+        if phone and (
             phone != (snapshot["parent_phone"] or "")
             or snapshot["parent_id"] is None
             or phone_digits(snapshot["parent__phone"]) != phone_digits(phone)

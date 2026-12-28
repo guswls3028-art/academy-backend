@@ -35,6 +35,7 @@ class TeacherOpsConfirmRowSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(default=True)
     name = serializers.CharField(max_length=100, trim_whitespace=True)
     student_phone = serializers.CharField(max_length=32, allow_blank=True, required=False)
+    no_phone = serializers.BooleanField(required=False)
     parent_phone = serializers.CharField(max_length=32, allow_blank=True, required=False)
     initial_password = serializers.CharField(
         min_length=4,
