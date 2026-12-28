@@ -1,3 +1,4 @@
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.apps import apps
@@ -74,6 +75,79 @@ class ReviewChatTests(TestCase):
 
     def send(self, me, room, text="QA message", key=None):
         return self.api(me, "post", f"rooms/{room}/messages/", {"client_id": str(key or uuid4()), "body": text})
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    @patch("apps.support.teacher_app.chat_push.deliver")
+    def test_opted_in_chat_devices_receive_only_current_unread_staff_messages(self, deliver):
+        from base64 import b64encode
+
+        from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, generate_private_key
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        from apps.core.models import Program
+        from apps.support.teacher_app.chat_push import dispatch_chat_pushes
+
+        jobs = apps.get_model("teacher_app", "ChatPushDelivery").objects
+        parent = apps.get_model("parents", "Parent").objects.create(
+            tenant=self.tenant, user=self.parent.user, name="QA parent", phone="01000007123")
+        student = self.student.user.student_profile
+        student.parent = parent
+        student.save(update_fields=["parent"])
+        point = generate_private_key(SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+
+        def device(member, verb="subscribe", suffix=None):
+            client = APIClient()
+            client.force_authenticate(member.user)
+            return client.post(f"/api/v1/student/push/{verb}/?chat=1", {
+                "endpoint": "https://web.push.apple.com/qa-" + str(suffix or member.pk),
+                "p256dh_key": b64encode(point).decode(), "auth_key": b64encode(bytes(16)).decode(),
+            }, format="json", secure=True, HTTP_HOST=HOST)
+
+        with self.settings(STUDENT_VAPID_PUBLIC_KEY="test", STUDENT_VAPID_PRIVATE_KEY="test"):
+            self.assertEqual(device(self.student).status_code, 403)
+            Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": True})
+            self.assertEqual(device(self.teacher).status_code, 403)
+            for member in (self.student, self.peer, self.parent):
+                self.assertEqual(device(member).status_code, 200)
+                self.assertEqual(device(member, "status").json(), {"subscribed": True})
+            self.assertEqual(device(self.parent, suffix=self.student.pk).status_code, 409)
+            room = self.open(self.teacher, self.student).json()["rooms"][0]["id"]
+            key = uuid4()
+            mid = self.send(self.teacher, room, key=key).json()["id"]
+            self.send(self.teacher, room, key=key)
+            self.assertEqual(jobs.count(), 1)
+            self.api(self.student, "post", f"rooms/{room}/read/", {"message_id": mid})
+            self.assertEqual(dispatch_chat_pushes(), 0)
+            deliver.assert_not_called()
+            self.send(self.teacher, f"section-{self.section.pk}")
+            self.send(self.teacher, room)
+            self.assertEqual(jobs.count(), 2)
+            self.assertEqual(dispatch_chat_pushes(), 0)
+            deliver.assert_called_once()
+            self.assertEqual(deliver.call_args.args[0].user_id, self.student.user_id)
+            self.send(self.teacher, f"lecture-{self.lecture.pk}")
+            self.enrolled.status = "INACTIVE"
+            self.enrolled.save(update_fields=["status"])
+            self.assertEqual(device(self.peer, "unsubscribe").status_code, 200)
+            self.assertEqual(dispatch_chat_pushes(), 0)
+            self.assertEqual(deliver.call_count, 1)
+            parent_room = self.open(self.teacher, self.parent).json()["rooms"][0]["id"]
+            self.send(self.teacher, parent_room)
+            self.assertEqual(dispatch_chat_pushes(), 0)
+            self.assertEqual(deliver.call_args.args[0].user_id, self.parent.user_id)
+            self.send(self.teacher, parent_room)
+            student.parent = None
+            student.save(update_fields=["parent"])
+            self.assertEqual(device(self.parent, "status").status_code, 403)
+            self.assertEqual(dispatch_chat_pushes(), 0)
+            self.assertEqual(deliver.call_count, 2)
+            self.assertFalse(jobs.exists())
+            error = RuntimeError()
+            error.response = type("Rejected", (), {"status_code": 503})()
+            deliver.side_effect = error
+            self.send(self.teacher, room)
+            self.assertEqual([dispatch_chat_pushes() for _ in range(4)], [0, 0, 1, 0])
+            self.assertFalse(jobs.exists())
 
     def test_private_round_trip_unread_idempotency_and_staff_privacy(self):
         response = self.open(self.student, self.teacher)

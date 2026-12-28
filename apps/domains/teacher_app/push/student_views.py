@@ -12,10 +12,11 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core.permissions import IsStudent
+from apps.core.services.jsw_academy import jsw_enabled
+from apps.core.services.tenant_access import get_authorized_tenant_role
 from apps.support.student_app.permission_dependencies import student_for_tenant_user
 
-from .models import PushSubscription, StudentPushDevice
+from .models import ChatPushDevice, PushSubscription, StudentPushDevice
 from .serializers import PushSubscribeSerializer, PushUnsubscribeSerializer
 
 
@@ -45,11 +46,24 @@ class StudentPushKeySerializer(serializers.Serializer):
 
 
 class StudentPushView(APIView):
-    permission_classes = [IsAuthenticated, IsStudent]
+    permission_classes = [IsAuthenticated]
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         if getattr(request, "student_support_session_id", None):
+            raise PermissionDenied()
+        role = get_authorized_tenant_role(request.user, getattr(request, "tenant", None))
+        self.chat = request.query_params.get("chat") == "1"
+        if self.chat and not jsw_enabled(request.tenant):
+            raise PermissionDenied()
+        if role == "parent" and self.chat:
+            from apps.support.community.review_chat_access import linked_parent
+
+            if not linked_parent(request.tenant, request.user):
+                raise PermissionDenied()
+            self.student = None
+            return
+        if role != "student":
             raise PermissionDenied()
         self.student = student_for_tenant_user(request.tenant, request.user)
         if not self.student:
@@ -58,6 +72,11 @@ class StudentPushView(APIView):
     def device(self, request):
         serializer = PushUnsubscribeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if self.student is None:
+            return ChatPushDevice.objects.filter(
+                tenant=request.tenant, user=request.user, learning_device=None,
+                endpoint=serializer.validated_data["endpoint"],
+            )
         return StudentPushDevice.objects.filter(
             tenant=request.tenant, user=request.user, student=self.student,
             endpoint=serializer.validated_data["endpoint"],
@@ -75,7 +94,13 @@ class StudentPushKeyView(StudentPushView):
 class StudentPushStatusView(StudentPushView):
     @extend_schema(request=PushUnsubscribeSerializer, responses=StudentDeviceStatusSerializer)
     def post(self, request):
-        return Response({"subscribed": self.device(request).exists()})
+        devices = self.device(request)
+        if self.chat:
+            if not settings.STUDENT_VAPID_PRIVATE_KEY or not settings.STUDENT_VAPID_PUBLIC_KEY:
+                return Response({"detail": "현재 기기 알림을 설정할 수 없어요."}, status=503)
+            if self.student:
+                devices = devices.filter(chatpushdevice__user=request.user, chatpushdevice__tenant=request.tenant)
+        return Response({"subscribed": devices.exists()})
 
 
 class StudentPushSubscribeView(StudentPushView):
@@ -90,11 +115,20 @@ class StudentPushSubscribeView(StudentPushView):
             return Response({"detail": "이 기기에서 알림을 다시 등록해 주세요."}, status=409)
         try:
             with transaction.atomic():
-                StudentPushDevice.objects.update_or_create(
-                    tenant=request.tenant, user=request.user, student=self.student,
-                    endpoint=attrs["endpoint"],
-                    defaults={"auth_key": attrs["auth_key"], "p256dh_key": attrs["p256dh_key"]},
-                )
+                keys = {"auth_key": attrs["auth_key"], "p256dh_key": attrs["p256dh_key"]}
+                owner = dict(tenant=request.tenant, user=request.user, endpoint=attrs["endpoint"])
+                if self.student:
+                    if ChatPushDevice.objects.filter(endpoint=attrs["endpoint"], learning_device=None).exists():
+                        raise IntegrityError()
+                    device, _ = StudentPushDevice.objects.update_or_create(
+                        **owner, student=self.student, defaults=keys,
+                    )
+                    if self.chat:
+                        ChatPushDevice.objects.get_or_create(**owner, learning_device=device)
+                else:
+                    if StudentPushDevice.objects.filter(endpoint=attrs["endpoint"]).exists():
+                        raise IntegrityError()
+                    ChatPushDevice.objects.update_or_create(**owner, learning_device=None, defaults=keys)
         except IntegrityError:
             return Response({"detail": "이 기기에서 알림을 다시 등록해 주세요."}, status=409)
         return Response({"subscribed": True})

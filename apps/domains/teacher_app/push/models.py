@@ -100,6 +100,32 @@ class StudentPushDevice(TimestampModel):
     auth_key = models.CharField(max_length=200)
 
 
+class ChatPushDevice(models.Model):
+    """Explicit opt-in. Students reuse their learning device keys, parents have their own."""
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    endpoint = models.URLField(max_length=500, unique=True)
+    learning_device = models.OneToOneField(StudentPushDevice, null=True, on_delete=models.CASCADE)
+    p256dh_key = models.CharField(max_length=200, blank=True)
+    auth_key = models.CharField(max_length=200, blank=True)
+
+
+class ChatPushDelivery(models.Model):
+    """A pending signal only. Never snapshot message text, recipient names or device keys."""
+
+    device = models.ForeignKey(ChatPushDevice, on_delete=models.CASCADE)
+    message_id = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    claimed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["device", "message_id"], name="chat_push_per_device"),
+        ]
+
+
 class StudentReminder(TimestampModel):
     class State(models.TextChoices):
         SCHEDULED = "scheduled"

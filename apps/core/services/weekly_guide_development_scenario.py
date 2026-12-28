@@ -132,7 +132,8 @@ def check_student_reminder(tenant, session, enrollment, actor):
         force_authenticate(request, user=user)
         match = resolve(path.split("?", 1)[0])
         response = match.func(request, **match.kwargs)
-        require(response.status_code == 200, "Student reminder API failed.")
+        expected = (200, 201) if path.endswith("/messages/") else (200,)
+        require(response.status_code in expected, "Student reminder API failed.")
         return response.data
 
     homework = Homework.objects.create(tenant=tenant, session=session, title="푸시 확인용 과제")
@@ -218,6 +219,39 @@ def check_student_reminder(tenant, session, enrollment, actor):
         _run_one(saved["id"], float("inf"))
         require(provider.call_count == len(targets) and call("get", actor, path)["accepted"] == 0,
                 "An in-person-only student received a push.")
+        # Sealed, rolled back fixture. Never drain another development tenant's queue.
+        from apps.core.models import Program, TenantMembership
+        from apps.core.services.jsw_academy import jsw_enabled
+        from apps.domains.teacher_app.models import ChatPushDelivery
+        from apps.support.teacher_app.chat_push import dispatch_chat_pushes
+
+        require(tenant.code.startswith("qa-"), "Unexpected chat notification fixture.")
+        program = Program.objects.get(tenant=tenant, is_active=True)
+        program.feature_flags = {**(program.feature_flags or {}), "jsw_academy": True}
+        program.save(update_fields=["feature_flags"])
+        require(jsw_enabled(tenant), "Chat notification fixture requires isolated development.")
+        require(not call("post", student, "/api/v1/student/push/status/?chat=1", device)["subscribed"],
+                "Learning opt-in enabled chat without consent.")
+        call("post", student, "/api/v1/student/push/subscribe/?chat=1", device)
+        member = TenantMembership.objects.get(tenant=tenant, user=student, is_active=True)
+        chat = "/api/v1/community/review-chat/"
+        direct = call("post", actor, chat + "direct/", {"member_ids": [member.pk]})["rooms"][0]["id"]
+        message = {"client_id": str(uuid4()), "body": "합성 메시지"}
+        path = f"{chat}rooms/{direct}/messages/"
+        sent = call("post", actor, path, message)
+        require(call("post", actor, path, message)["id"] == sent["id"], "Chat retry duplicated a message.")
+        require(dispatch_chat_pushes(tenant_id=tenant.pk) == 0 and provider.call_count == len(targets) + 1
+                and provider.call_args.args[0].url == device["endpoint"]
+                and not ChatPushDelivery.objects.filter(device__tenant=tenant).exists(),
+                "Synthetic chat notification not delivered exactly once.")
+
+        def unread():
+            rooms = call("get", student, chat + "rooms/")["rooms"]
+            return next(row["unread_count"] for row in rooms if row["id"] == direct)
+
+        require(unread() == 1, "Missing chat badge.")
+        call("post", student, f"{chat}rooms/{direct}/read/", {"message_id": sent["id"]})
+        require(unread() == 0, "Unread state did not persist.")
         call("post", student, "/api/v1/student/push/unsubscribe/", device)
         require(not call("post", student, "/api/v1/student/push/status/", device)["subscribed"],
                 "Synthetic subscription was not removed.")
