@@ -357,7 +357,7 @@ class StudentPermanentDeletionResultSerializer(serializers.Serializer):
 
 
 class StudentContactFields:
-    """Keep the original DRF contract unless the request belongs to JSW."""
+    """정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다."""
 
     @cached_property
     def student_first(self):

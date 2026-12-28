@@ -5,7 +5,7 @@ from binascii import Error
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
@@ -43,6 +43,12 @@ class StudentDeviceStatusSerializer(serializers.Serializer):
 
 class StudentPushKeySerializer(serializers.Serializer):
     public_key = serializers.CharField()
+
+
+CHAT_PARAMETERS = [
+    OpenApiParameter("chat", str, enum=["1"], required=False,
+                     description="정성원영어 학생·학부모 본인의 메시지 알림 기기 설정"),
+]
 
 
 class StudentPushView(APIView):
@@ -84,7 +90,7 @@ class StudentPushView(APIView):
 
 
 class StudentPushKeyView(StudentPushView):
-    @extend_schema(responses=StudentPushKeySerializer)
+    @extend_schema(parameters=CHAT_PARAMETERS, responses=StudentPushKeySerializer)
     def get(self, request):
         if not settings.STUDENT_VAPID_PRIVATE_KEY or not settings.STUDENT_VAPID_PUBLIC_KEY:
             return Response({"detail": "현재 기기 알림을 설정할 수 없어요."}, status=503)
@@ -92,7 +98,7 @@ class StudentPushKeyView(StudentPushView):
 
 
 class StudentPushStatusView(StudentPushView):
-    @extend_schema(request=PushUnsubscribeSerializer, responses=StudentDeviceStatusSerializer)
+    @extend_schema(parameters=CHAT_PARAMETERS, request=PushUnsubscribeSerializer, responses=StudentDeviceStatusSerializer)
     def post(self, request):
         devices = self.device(request)
         if self.chat:
@@ -104,7 +110,7 @@ class StudentPushStatusView(StudentPushView):
 
 
 class StudentPushSubscribeView(StudentPushView):
-    @extend_schema(request=StudentDeviceSerializer, responses=StudentDeviceStatusSerializer)
+    @extend_schema(parameters=CHAT_PARAMETERS, request=StudentDeviceSerializer, responses=StudentDeviceStatusSerializer)
     def post(self, request):
         data = StudentDeviceSerializer(data=request.data)
         data.is_valid(raise_exception=True)
@@ -135,7 +141,7 @@ class StudentPushSubscribeView(StudentPushView):
 
 
 class StudentPushUnsubscribeView(StudentPushView):
-    @extend_schema(request=PushUnsubscribeSerializer, responses=StudentDeviceStatusSerializer)
+    @extend_schema(parameters=CHAT_PARAMETERS, request=PushUnsubscribeSerializer, responses=StudentDeviceStatusSerializer)
     def post(self, request):
         self.device(request).delete()
         return Response({"subscribed": False})
