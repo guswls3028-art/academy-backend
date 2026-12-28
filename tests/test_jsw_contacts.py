@@ -14,6 +14,7 @@ from apps.core.services.jsw_academy import TENANT_CODE, TENANT_ID, jsw_enabled
 from apps.domains.clinic.views.participant_views import _send_clinic_notification
 from apps.domains.enrollment.models import EnrollmentNoticeRecipient
 from apps.domains.enrollment.services import lecture_enroll_from_excel_rows
+from apps.domains.enrollment.test_support import create_enrollment_fixture
 from apps.domains.lectures.test_support import create_lecture_fixture
 from apps.domains.messaging.serializers import SendMessageRequestSerializer
 from apps.domains.messaging.services.notification_service import send_event_notification
@@ -249,6 +250,40 @@ class StudentFirstContactTests(TestCase):
             self.assertEqual(dispatch.call_args.kwargs["event_type"], "registration_approved_student")
             self.assertEqual(dispatch_pending_account_notice(student_id=student.pk)["status"], "skip")
         self.assertEqual(dispatch.call_count, 2)
+
+    @patch("apps.domains.messaging.policy.get_owner_tenant_id", return_value=1)
+    @patch("apps.domains.messaging.selectors.get_auto_send_config", return_value=_make_config("registration_approved_student"))
+    @patch("apps.domains.messaging.services.registration_service._dispatch_registration_durably", return_value=True)
+    def test_legacy_first_enrollment_rechecks_guardian_student_and_enrollment(self, dispatch, config, owner):
+        self.create(no_phone=True, parent_phone="01055556666")
+        student = Student.objects.get(tenant=self.tenant)
+        lecture = create_lecture_fixture(tenant=self.tenant, title="기본 수강", name="기본 수강", subject="MATH")
+        enrollment = create_enrollment_fixture(tenant=self.tenant, lecture=lecture, student=student, status="ACTIVE")
+        result = dispatch_pending_account_notice(student_id=student.pk)
+        self.assertEqual(result["enqueued"], 1)
+        payload = dispatch.call_args.kwargs
+        self.assertEqual(payload["to"], "01055556666")
+        self.assertFalse(payload["domain_object_id"])
+
+        def check(**changes):
+            assert_current_delivery_contact({**payload, **changes}, business_tenant_id=self.tenant.pk)
+
+        check()
+        for target in ("parent:1", "student:", "student:9223372036854775808", "student:999999"):
+            with self.assertRaisesRegex(ValueError, "recipient_contact_changed"):
+                check(target_id=target)
+        # An ordinary account change may legitimately precede the first enrollment.
+        check(source_use_case="students.registration_approved.student", target_id="student:999999")
+        for updates in (dict(parent_phone="01033334444"), dict(phone="01011112222", uses_identifier=False)):
+            Student.objects.filter(tenant=self.tenant, pk=student.pk).update(**updates)
+            with self.assertRaisesRegex(ValueError, "recipient_contact_changed"):
+                check()
+        check(to="01011112222")
+        enrollment.status = "INACTIVE"
+        enrollment.save(update_fields=["status"])
+        with self.assertRaisesRegex(ValueError, "recipient_contact_changed"):
+            check(to="01011112222")
+        self.assertEqual(dispatch.call_count, 1)
 
     @patch("apps.domains.messaging.policy.get_owner_tenant_id", return_value=1)
     @patch("apps.domains.messaging.policy.is_messaging_disabled", return_value=False)

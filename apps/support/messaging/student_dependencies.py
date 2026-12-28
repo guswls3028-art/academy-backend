@@ -23,6 +23,12 @@ def assert_current_delivery_contact(data, *, business_tenant_id: int) -> None:
         return
 
     role = data.get("target_type")
+    if (role == "account" and data.get("event_type") == "registration_approved_student"
+            and data.get("source_use_case") == "students.welcome.student"):
+        from apps.support.enrollment.notice_contacts import assert_legacy_student_welcome_contact
+
+        assert_legacy_student_welcome_contact(data, business_tenant_id=business_tenant_id)
+        return
     if role not in ("student", "parent"):
         return
     student_id = str(data.get("target_id") or "")
