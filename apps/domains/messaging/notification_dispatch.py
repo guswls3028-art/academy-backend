@@ -17,7 +17,7 @@ from academy.adapters.db.django import repositories_enrollment as enroll_repo
 from django.db import transaction
 from django.utils import timezone
 
-from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
+from apps.domains.messaging.policy import SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER
 from apps.shared.utils.student_contact import student_contact_phone
 
 logger = logging.getLogger(__name__)
@@ -613,6 +613,10 @@ def execute_notification_batch(
                             "actor_id": staff_id} if class_alert_session_id is not None else {}),
                         **({OUTBOX_GUARD_KEY: guard} if guard is not None else {}),
                         **({
+                            "event_type": (
+                                SCHOOL_REPORT_MEMO if "teacher_memo" in payload["school_report_source"]
+                                else SCHOOL_REPORT_REQUEST_TRIGGER
+                            ),
                             "origin_type": SCHOOL_REPORT_REQUEST_TRIGGER,
                             "origin_id": "{academic_year}:{semester}:{exam_round}".format(**payload["school_report_source"]),
                             "actor_id": payload["school_report_actor_id"],

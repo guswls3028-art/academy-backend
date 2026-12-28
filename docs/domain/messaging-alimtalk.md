@@ -230,6 +230,7 @@
 | `assignment_due_hours_before` | attendance | manual | 과제 마감 안내를 강의/차시 컨텍스트 봉투에 담음 |
 | `assignment_not_submitted` | attendance | manual | 과제 미제출 안내를 강의/차시 컨텍스트 봉투에 담음 |
 | `retake_assigned` | clinic_info | manual | 재시험 안내를 보강/클리닉 컨텍스트 봉투에 담음 |
+| `school_report_memo` | score | [학교 성적표 취합](school-report-collection.md)에서 교직원이 직접 작성한 학생 제출 안내만 허용한다. 기본 제출 버튼 양식과 분리한다. |
 | `exam_score_published` | score | manual (정책: 저장≠발송) | "[성적표 안내]" prefix 의미 일치 |
 | `monthly_report_generated` | score | manual | ⚠️ 월간 집계를 강의명/차시명 단일 변수에 매핑 — 의미 약함 |
 | `withdrawal_complete` | notice_withdrawal | manual | NONE 고정 본문 시스템 안내 |

@@ -22627,6 +22627,21 @@
           "alimtalk_available": {
             "type": "boolean"
           },
+          "alimtalk_eligible_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "alimtalk_memo_available": {
+            "type": "boolean"
+          },
+          "alimtalk_requested_today_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "already_requested_count": {
             "type": "integer"
           },
@@ -22695,6 +22710,9 @@
         },
         "required": [
           "alimtalk_available",
+          "alimtalk_eligible_ids",
+          "alimtalk_memo_available",
+          "alimtalk_requested_today_ids",
           "already_requested_count",
           "count",
           "eligible_ids",
