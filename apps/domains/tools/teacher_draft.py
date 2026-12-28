@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import logging
+import re
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -74,7 +75,7 @@ def context_for(task, data):
 
 def photo_input(upload):
     if not upload or not 0 < upload.size <= 8 * 1024 * 1024:
-        raise ValidationError({"detail": "한 문항의 답안 사진을 8MB 이하로 올려 주세요."})
+        raise ValidationError({"detail": "한 문항의 사진을 8MB 이하로 올려 주세요."})
     try:
         with Image.open(upload) as source:
             if (source.format not in ("PNG", "JPEG", "WEBP") or min(source.size) < 48
@@ -90,7 +91,7 @@ def photo_input(upload):
                 raise ValueError
             return base64.b64encode(output.getvalue()).decode("ascii")
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
-        raise ValidationError({"detail": "답안 한 칸만 선명하게 자른 JPG, PNG, WEBP 사진으로 다시 시도해 주세요."}) from None
+        raise ValidationError({"detail": "해당 문항만 선명하게 자른 JPG, PNG, WEBP 사진으로 다시 시도해 주세요."}) from None
 
 
 class TeacherDraftBase(APIView):
@@ -115,12 +116,21 @@ class TeacherDraftCreate(TeacherDraftBase):
         if task not in TASKS or str(data.get("privacy_confirmed")).lower() != "true":
             raise ValidationError({"detail": "요청 종류와 개인정보 제외 여부를 확인해 주세요."})
         context = context_for(task, data)
-        if task != "grading" and request.FILES:
-            raise ValidationError({"detail": "답안 사진은 서술형 채점에서만 받습니다."})
         body = {"context": context}
-        if task == "grading":
+        if request.FILES and task in ("feedback", "reply"):
+            if str(data.get("problem_photo_confirmed")).lower() != "true":
+                raise ValidationError({"detail": "보낼 문제 사진과 전송 범위를 확인해 주세요."})
+            context["problem_photo_confirmed"] = True
+            if task == "feedback":
+                context["problem_number"] = serializers.IntegerField(min_value=1, max_value=9999).run_validation(
+                    data.get("problem_number"))
+                if not re.search(rf"(?<!\d){context['problem_number']}\s*번", context["assessment"]):
+                    raise ValidationError({"detail": "성적 요약에 있는 문항 번호를 적어 주세요."})
+        if task == "clinic" and request.FILES:
+            raise ValidationError({"detail": "일정에는 사진을 첨부할 수 없습니다."})
+        if task == "grading" or request.FILES:
             if set(request.FILES) != {"image"} or len(request.FILES.getlist("image")) != 1:
-                raise ValidationError({"detail": "검토할 답안 사진을 한 장씩 요청해 주세요."})
+                raise ValidationError({"detail": "검토할 사진을 한 장씩 요청해 주세요."})
             body["photo"] = photo_input(request.FILES.get("image"))
         tenant, owner = str(request.tenant.pk), str(request.user.pk)
         lock = f"teacher-draft:{tenant}:{owner}:{task}"

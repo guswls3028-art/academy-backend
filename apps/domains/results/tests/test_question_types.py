@@ -272,6 +272,47 @@ class QuestionTypesTests(TestCase):
         path = self.path + f"report/?lecture_id={(lecture or self.lecture).pk}"
         return path + (f"&enrollment_id={enrollment.pk}" if enrollment else "")
 
+    def test_feedback_context_scopes_history_and_manual_explanations(self):
+        tid = self.add_type(name="시제")["items"][0]["id"]
+        self.put([tid, tid, tid, tid])
+        me, peer = self.learner(1), self.learner(2)
+        self.record(me, [("manual", False), ("manual", False), ("manual", True), ("manual", False)])
+        path = BASE + f"exams/{self.exam.pk}/enrollments/{me.pk}/feedback-context/"
+        self.sessions[0].order = 2
+        self.sessions[0].regular_order = 2
+        self.sessions[0].save()
+        previous = apps.get_model("lectures", "Session").objects.create(lecture=self.lecture, order=1, title="QA")
+        self.another.sessions.set([previous])
+        for learner in (me, peer):
+            apps.get_model("exams", "ExamEnrollment").objects.create(exam=self.another, enrollment=learner)
+            result = Result.objects.create(target_type="exam", target_id=self.another.pk, enrollment=learner,
+                                           total_score=35, max_score=100, submitted_at=timezone.now())
+            for q, mark in zip(self.questions, [25, 10, 0, 0]):
+                ResultItem.objects.create(result=result, question=q, score=mark, max_score=25, is_correct=mark == 25,
+                                          source="online_pending" if q.number == 4 else "manual", answer="private")
+        for q, text in zip(self.questions, ["yesterday", "010-0000-0000", "correct", "unapproved"]):
+            ExamQuestionTypeAssignment.objects.create(exam=self.another, question=q, definition_id=tid)
+            apps.get_model("exams", "QuestionExplanation").objects.create(
+                question=q, text=text, source="ai_extracted" if q.number == 4 else "manual",
+            )
+        response = self.client.get(path, secure=True)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(response.json(), {
+            "history": [{"numbers": [1, 2, 3, 4], "exams": 1, "correct": 1, "partial": 1, "wrong": 1}],
+            "references": ["1번 · yesterday"],
+        })
+        self.another.sessions.add(self.sessions[0])
+        self.assertEqual(self.get_json(path)["history"], [])
+        self.another.sessions.set([previous])
+        apps.get_model("exams", "ExamEnrollment").objects.filter(exam=self.another, enrollment=me).delete()
+        self.assertEqual(self.get_json(path)["history"], [])
+        other = self.learner(3, explicit=False)
+        self.assertEqual(self.client.get(path.replace(f"/{me.pk}/feedback", f"/{other.pk}/feedback"),
+                                         secure=True).status_code, 404)
+        self.client.force_authenticate(user=self.actor("not_staff", "student"))
+        self.assertEqual(self.client.get(path, secure=True).status_code, 403)
+
     def test_report_counts_graded_items_only_for_this_lecture_and_enrollment(self):
         self.add_type(unit="단원 1")
         types = self.add_type(unit="단원 2")["items"]

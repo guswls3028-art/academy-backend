@@ -13,10 +13,6 @@ def verify_teacher_drafts(http, tenant, seal):
     require(tenant.code.startswith("qa-ymath-realuse-wn-") and seal.target_tenant_id == tenant.pk,
             "Expected a sealed disposable teacher scenario")
     path = "tools/teacher-drafts/jobs/"
-    image = Image.new("RGB", (500, 160), "white")
-    ImageDraw.Draw(image).text((30, 50), "I goed home.", fill="black")
-    buf = io.BytesIO()
-    image.save(buf, "PNG")
     ids = []
     for task, inputs in (
         ("feedback", {"assessment": "1번 어법 오답, 2번 독해 정답"}),
@@ -24,7 +20,17 @@ def verify_teacher_drafts(http, tenant, seal):
         ("clinic", {"instruction": "내일 16:00 201호 60분 정원 8명"}),
         ("grading", {"rubric": "Deduct 0.5 for spelling", "answer_key": "I went home.", "max_score": 2}),
     ):
-        files = {"image": ("answer.png", buf.getvalue(), "image/png")} if task == "grading" else None
+        if task == "feedback":
+            inputs.update(problem_number="1", problem_photo_confirmed="true",
+                          reference="1번은 yesterday를 확인합니다.", reference_confirmed="true")
+        files = None
+        if task in ("grading", "feedback"):
+            image = Image.new("RGB", (500, 160), "white")
+            sample = "I goed home." if task == "grading" else "Yesterday I ___ home."
+            ImageDraw.Draw(image).text((30, 50), sample, fill="black")
+            buf = io.BytesIO()
+            image.save(buf, "PNG")
+            files = {"image": ("sample.png", buf.getvalue(), "image/png")}
         ticket = api(http, "POST", path, expected=202, files=files,
                      data={**inputs, "privacy_confirmed": "true", "task": task})
         job_id = ticket["job_id"]
@@ -35,6 +41,8 @@ def verify_teacher_drafts(http, tenant, seal):
                 and result == api(http, "GET", status)["result"], "Teacher draft did not persist")
         if task == "grading":
             require(result["score"] == 1.5 and result["transcript"] == "I goed home.", "Blind transcription mismatch")
+        if task == "feedback":
+            require(result.get("transcript") == "Yesterday I ___ home.", "Reviewed problem is missing")
         if task == "clinic":
             require(result["location"] == "201호" and result["capacity"] == 8, "Clinic plan mismatch")
         ids.append(job_id)

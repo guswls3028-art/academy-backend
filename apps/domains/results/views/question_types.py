@@ -120,6 +120,32 @@ class _StaffTypesView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndMember, IsTeacherOrAdmin]
 
 
+class FeedbackHistorySerializer(serializers.Serializer):
+    numbers = serializers.ListField(child=serializers.IntegerField())
+    exams = serializers.IntegerField()
+    correct = serializers.IntegerField()
+    partial = serializers.IntegerField()
+    wrong = serializers.IntegerField()
+
+
+class FeedbackContextSerializer(serializers.Serializer):
+    history = FeedbackHistorySerializer(many=True)
+    references = serializers.ListField(child=serializers.CharField())
+
+
+class FeedbackContextView(_StaffTypesView):
+    @extend_schema(responses=FeedbackContextSerializer)
+    def get(self, request, exam_id: int, enrollment_id: int):
+        from rest_framework.exceptions import NotFound
+        from apps.core.services.learning_features import learning_features_enabled
+        from apps.domains.results.services.feedback_context import feedback_context
+
+        if not learning_features_enabled(request.tenant):
+            raise NotFound()
+        context = feedback_context(request.tenant, exam_id, enrollment_id)
+        return Response(context, headers={"Cache-Control": "private, no-store"})
+
+
 class QuestionTypesView(_StaffTypesView):
     @extend_schema(responses=QuestionTypeCatalogSerializer)
     def get(self, request):
