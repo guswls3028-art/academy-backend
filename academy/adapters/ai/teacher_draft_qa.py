@@ -15,6 +15,8 @@ def isolated_response(task, data, image):
             or not tenant or not re.fullmatch(r"qa-ymath-realuse-(?:fe|wn)-\d+-\d+-[a-f0-9]{12}", tenant.code)):
         raise PermissionError
     source = json.loads(data)
+    if task == "problem_reading" and image and image.startswith(b"\xff\xd8") and source == {}:
+        return json.dumps({"readable": True, "transcript": "Yesterday I ___ home.", "confidence": "high"})
     if task == "transcription" and image and image.startswith(b"\xff\xd8") and source == {}:
         return json.dumps({"readable": True, "transcript": "I goed home.", "confidence": "high"})
     if task == "grading" and source.get("transcript") == "I goed home." and source.get("rubric"):

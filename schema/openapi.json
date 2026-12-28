@@ -7045,6 +7045,57 @@
         ],
         "type": "string"
       },
+      "FeedbackContext": {
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackHistory"
+            },
+            "type": "array"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "history",
+          "references"
+        ],
+        "type": "object"
+      },
+      "FeedbackHistory": {
+        "properties": {
+          "correct": {
+            "type": "integer"
+          },
+          "exams": {
+            "type": "integer"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "type": "integer"
+          },
+          "wrong": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "correct",
+          "exams",
+          "numbers",
+          "partial",
+          "wrong"
+        ],
+        "type": "object"
+      },
       "FieldTypeEnum": {
         "description": "* `text` - 텍스트\n* `number` - 숫자\n* `date` - 날짜\n* `select` - 선택",
         "enum": [
@@ -62504,6 +62555,52 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/feedback-context/": {
+      "get": {
+        "operationId": "results_admin_exams_enrollments_feedback_context_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackContext"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

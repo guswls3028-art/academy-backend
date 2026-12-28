@@ -41,7 +41,7 @@ def handle_teacher_draft(job):
         if Path(path).stat().st_size > 5_000_000:
             raise ValueError
         data = json.loads(Path(path).read_bytes())
-        photo = base64.b64decode(data["photo"], validate=True) if task == "grading" else None
+        photo = base64.b64decode(data["photo"], validate=True) if "photo" in data else None
         consume_ai_quota(kind="teacher_draft", cost=2 if photo else 1)
         result = generate_teacher_draft(task, data["context"], image=photo, mime="image/jpeg" if photo else "")
         return AIResult.done(job.id, {**result, "review_status": "teacher_review_required"})

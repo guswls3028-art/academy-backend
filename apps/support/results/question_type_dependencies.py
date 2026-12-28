@@ -1,6 +1,6 @@
 """Scope for teaching staff working with live regular exams and their rosters."""
 
-from django.db.models import Exists, OuterRef
+from django.db.models import Count, Exists, Max, OuterRef
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import NotFound
 
@@ -42,3 +42,28 @@ def type_roster(tenant, exam, lecture_id):
     ).filter(
         Exists(assigned.filter(enrollment_id=OuterRef("pk"))) | (~Exists(assigned) & Exists(legacy))
     )
+
+
+def feedback_exams(tenant, exam, enrollment_id):
+    """Use only earlier, unambiguous rounds in the same enrollment's lecture."""
+    target = get_object_or_404(Enrollment.objects.filter(
+        tenant=tenant, lecture__tenant=tenant, lecture__is_active=True, lecture__is_system=False,
+    ), pk=enrollment_id)
+    if not type_roster(tenant, exam, target.lecture_id).filter(pk=target.pk).exists():
+        raise NotFound()
+    rounds = list(exam.sessions.filter(lecture_id=target.lecture_id).values_list("order", flat=True)[:2])
+    if not rounds:
+        raise NotFound()
+    if len(rounds) != 1:
+        return []
+    explicit = ExamEnrollment.objects.filter(exam_id=OuterRef("pk"))
+    legacy = session_memberships_for_access(tenant_id=tenant.pk).filter(
+        session__exams=OuterRef("pk"), session__lecture_id=target.lecture_id, enrollment=target,
+    )
+    return list(Exam.objects.filter(
+        tenant=tenant, exam_type=Exam.ExamType.REGULAR, is_active=True, sessions__lecture_id=target.lecture_id,
+    ).filter(
+        Exists(explicit.filter(enrollment=target)) | (~Exists(explicit) & Exists(legacy))
+    ).annotate(
+        linked=Count("sessions"), round_order=Max("sessions__order"),
+    ).filter(linked=1, round_order__lt=rounds[0]).select_related("sheet").order_by("-round_order", "-pk")[:5])

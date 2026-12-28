@@ -93,6 +93,30 @@ class TeacherDraftJobs(TestCase):
             ]}).status_code, 400)
         upload.assert_not_called()
 
+    def test_optional_problem_requires_deliberate_confirmation_and_only_one_photo(self):
+        photo = BytesIO()
+        Image.new("RGB", (500, 200), "white").save(photo, "PNG")
+
+        def image():
+            return SimpleUploadedFile("name.png", photo.getvalue())
+
+        confirmed = {**self.question, "problem_photo_confirmed": "true"}
+        feedback = {**confirmed, "task": "feedback", "assessment": "1번 오답"}
+        with patch.object(tool, "upload_fileobj_to_r2_storage") as put, \
+             patch.object(tool, "dispatch_tools_ai_job", return_value={"ok": True, "job_id": "synthetic"}) as send:
+            for data in (self.question, feedback, {**confirmed, "task": "clinic", "instruction": "내일 10시"}):
+                self.assertEqual(self.call({**data, "image": image()}).status_code, 400)
+            self.assertEqual(self.call({**confirmed, "image": [image(), image()]}).status_code, 400)
+            self.assertEqual(self.call({**feedback, "problem_number": "2", "image": image()}).status_code, 400)
+            put.assert_not_called()
+            for data in (confirmed, {**feedback, "problem_number": "1"}):
+                self.assertEqual(self.call({**data, "image": image()}).status_code, 202)
+                body = json.loads(put.call_args.kwargs["fileobj"].getvalue())
+                self.assertTrue(body["context"]["problem_photo_confirmed"])
+                self.assertTrue(body["photo"].startswith("/9j/"))
+                self.assertEqual(set(send.call_args.kwargs["payload"]),
+                                 {"request_user_id", "tenant_id", "draft_input_key", "task"})
+
     def test_photo_and_context_do_not_enter_queue(self):
         photo = BytesIO()
         Image.new("RGB", (500, 200), "white").save(photo, "PNG")
