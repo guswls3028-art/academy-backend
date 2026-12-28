@@ -79,15 +79,26 @@ if (-not $productionWorkflow.Contains("scripts/lint/check_safe_method_writes.py"
     $failures += "Production workflow is missing the safe-method write boundary."
 }
 foreach ($jobName in @('django-contract', 'postgresql-contract')) {
+    $regression = $jobName.Replace('-contract', '-regression')
+    $matrix = [regex]::Match($qualityWorkflow, ('(?ms)^  ' + [regex]::Escape($regression) + ':\r?\n(?:(?!^  [a-zA-Z0-9_-]+:).)*')).Value
+    foreach ($required in @('needs: change-scope', "if: needs.change-scope.outputs.prose_only == 'false'",
+        'fail-fast: false', 'suite: [domains, integration]')) {
+        if (-not $matrix.Contains($required)) {
+            $failures += "$regression must run both isolated suites for executable changes: $required"
+        }
+    }
     $job = [regex]::Match($qualityWorkflow, ('(?ms)^  ' + [regex]::Escape($jobName) + ':\r?\n(?:(?!^  [a-zA-Z0-9_-]+:).)*')).Value
     foreach ($required in @(
-        'needs: change-scope',
+        "needs: [change-scope, $regression]",
         'if: always() && !cancelled()',
         'SCOPE_RESULT: ${{ needs.change-scope.result }}',
         'PROSE_ONLY: ${{ needs.change-scope.outputs.prose_only }}',
+        ('REGRESSION: ${{ needs.' + $regression + '.result }}'),
         'test "$SCOPE_RESULT" = success',
         'test "$PROSE_ONLY" = true || test "$PROSE_ONLY" = false',
-        "if: needs.change-scope.outputs.prose_only != 'true'"
+        'if [ "$PROSE_ONLY" = true ]; then',
+        'test "$REGRESSION" = skipped',
+        'test "$REGRESSION" = success'
     )) {
         if (-not $job.Contains($required)) {
             $failures += "$jobName must fail closed on missing/failed change classification: $required"

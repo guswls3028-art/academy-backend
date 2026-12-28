@@ -15,6 +15,8 @@ APP_COVERAGE_SHARDS = {
     "shared",
     "support",
 }
+
+
 def test_quality_gate_runs_the_default_collected_suite_under_coverage() -> None:
     workflow = QUALITY_GATE.read_text(encoding="utf-8")
     normalized_workflow = " ".join(workflow.replace("\\", "").split())
@@ -28,10 +30,17 @@ def test_quality_gate_runs_the_default_collected_suite_under_coverage() -> None:
     assert (
         "python -m coverage run --parallel-mode --source=apps,academy -m pytest "
         "-q --tb=short apps/api apps/billing apps/core apps/shared apps/support "
-        "apps/domains tests --ignore=tests/test_smoke.py "
+        "tests --ignore=tests/test_smoke.py "
         "--ignore=tests/test_critical_academy_journey.py"
     ) in normalized_workflow
-    assert "python -m coverage combine" in workflow
+    assert "python -m coverage run --source=apps,academy -m pytest -q --tb=short apps/domains" in workflow
+    assert "name: django-coverage-${{ matrix.suite }}" in workflow
+    assert "COVERAGE_FILE: coverage.data" in workflow
+    assert workflow.count("python -m coverage combine") == 2
+    assert (
+        "python -m coverage combine coverage-parts/django-coverage-domains/coverage.data "
+        "coverage-parts/django-coverage-integration/coverage.data"
+    ) in normalized_workflow
     assert (
         "python -m coverage report --fail-under=60.5 --skip-covered --show-missing"
         in workflow
@@ -41,7 +50,7 @@ def test_quality_gate_runs_the_default_collected_suite_under_coverage() -> None:
 def test_quality_gate_runs_production_shape_postgresql_contracts() -> None:
     workflow = QUALITY_GATE.read_text(encoding="utf-8")
     normalized_workflow = " ".join(workflow.replace("\\", "").split())
-    postgresql_job = workflow.split("  postgresql-contract:", maxsplit=1)[1]
+    postgresql_job = workflow.split("  postgresql-regression:", 1)[1].split("  postgresql-contract:", 1)[0]
 
     for required in (
         "postgresql-contract:",
@@ -56,10 +65,15 @@ def test_quality_gate_runs_production_shape_postgresql_contracts() -> None:
 
     expected_command = (
         "python -m pytest -q --tb=short "
-        "apps/api apps/billing apps/core apps/shared apps/support apps/domains tests"
+        "apps/api apps/billing apps/core apps/shared apps/support tests"
     )
     assert expected_command in normalized_workflow
-    assert "Full backend regression on PostgreSQL" in workflow
+    assert (
+        "python -m pytest -q --tb=short apps/domains apps/domains/tools/problem_studio/test_conversions.py "
+        "--junitxml=test-results/postgresql.xml"
+    ) in normalized_workflow
+    assert "name: postgresql-test-results-${{ matrix.suite }}" in postgresql_job
+    assert postgresql_job.count("--junitxml=test-results/postgresql.xml") == 2
     assert postgresql_job.count("sudo apt-get install --yes poppler-utils") == 1
 
 
