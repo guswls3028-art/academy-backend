@@ -222,6 +222,14 @@ def test_weekly_worker_allows_only_the_score_envelope_from_parent_preview():
     assert score_id and _allowed_common_template_ids("weekly_class_guide") == {score_id}
 
 
+def test_school_report_memo_worker_allows_only_the_explicit_grade_envelope():
+    from apps.domains.messaging.alimtalk_content_builders import get_unified_for_category, get_template_type
+
+    _, score_id = get_unified_for_category("grades")
+    assert score_id and _allowed_common_template_ids("school_report_memo") == {score_id}
+    assert get_template_type("school_report_request") is None
+
+
 def test_worker_rejects_contradictory_legacy_tenant_binding() -> None:
     with pytest.raises(ValueError, match="legacy_business_tenant_mismatch"):
         _normalize_worker_tenants(2, 3, owner_tenant_id=1)

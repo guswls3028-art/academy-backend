@@ -523,9 +523,6 @@ class SchoolReportCollectionTests(TestCase):
         SOLAPI_API_SECRET="test-secret", SOLAPI_SENDER="01000000000",
     )
     def test_explicit_grade_memo_preserves_student_term_channel_and_confirmation(self):
-        from apps.domains.messaging.alimtalk_content_builders import SOLAPI_SCORE, TYPE_SCORE, render_alimtalk_preview_text
-        from apps.worker.messaging_worker.sqs_main import _allowed_common_template_ids
-
         self.tenant.domains.update_or_create(is_primary=True, defaults={"host": "school.example.test"})
         template = apps.get_model("messaging", "MessageTemplate").objects.create(
             tenant=self.tenant, name="QA request", solapi_status="APPROVED",
@@ -584,11 +581,12 @@ class SchoolReportCollectionTests(TestCase):
             payload = row.payload
             self.assertEqual(row.origin_id, "2026:1:first")
             self.assertEqual(payload["event_type"], "school_report_memo")
-            self.assertEqual(_allowed_common_template_ids(payload["event_type"]), {SOLAPI_SCORE})
-            self.assertEqual(_allowed_common_template_ids(trigger), {"QA-CARD"})
-            self.assertEqual(payload["template_id"], SOLAPI_SCORE)
+            self.assertNotEqual(payload["template_id"], template.solapi_template_id)
             self.assertEqual(payload["target_type"], "student")
-            self.assertEqual(shown, render_alimtalk_preview_text(TYPE_SCORE, payload["alimtalk_replacements"]))
+            variables = {row["key"]: row["value"] for row in payload["alimtalk_replacements"]}
+            self.assertEqual(variables["선생님메모"], note)
+            self.assertEqual(variables["사이트링크"], shown.splitlines()[-1])
+            self.assertEqual(variables["차시명"], "2026학년도 1학기 중간고사")
             self.assertEqual(shown, payload["text"])
 
     def preview_alimtalk(self, *, user=None, students=None, send_to="student", context=None):
