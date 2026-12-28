@@ -9,7 +9,7 @@ from apps.api.common.models import TimestampModel
 
 from .push.models import (
     StudentReminder, StudentReminderDelivery, StudentReminderSelection, PushNotificationConfig, PushSubscription,
-    StudentPushDevice,
+    StudentPushDevice, ChatPushDelivery, ChatPushDevice,
 )
 
 
@@ -57,6 +57,8 @@ __all__ = [
     "StudentReminderDelivery",
     "StudentReminderSelection",
     "StudentPushDevice",
+    "ChatPushDevice",
+    "ChatPushDelivery",
     "PushNotificationConfig",
     "PushSubscription",
     "TeacherOpsExecution",

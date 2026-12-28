@@ -1,5 +1,7 @@
 # PATH: apps/domains/students/serializers.py
 
+from functools import cached_property
+
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
@@ -23,6 +25,7 @@ from apps.domains.students.services.custom_fields import (
 from apps.domains.students.services.identity import (
     StudentIdentityError,
     canonical_student_phone,
+    validate_student_first_contact,
     derive_student_omr_code,
     normalize_student_phone,
     phone_digits,
@@ -353,7 +356,41 @@ class StudentPermanentDeletionResultSerializer(serializers.Serializer):
     storage_cleanup = StudentStorageCleanupSerializer()
 
 
-class StudentBulkItemSerializer(serializers.Serializer):
+class StudentContactFields:
+    """정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다."""
+
+    @cached_property
+    def student_first(self):
+        from apps.core.services.jsw_academy import jsw_enabled
+
+        return jsw_enabled(getattr(self.context.get("request"), "tenant", None))
+
+    def get_fields(self):
+        fields = super().get_fields()
+        if self.student_first:
+            if "parent" in fields:
+                fields["parent"].read_only = True
+            for field in ("phone", "parent_phone"):
+                fields[field] = serializers.RegexField(
+                    r"^010[-. ]?[0-9]{4}[-. ]?[0-9]{4}$", max_length=20,
+                    required=False, allow_blank=True, allow_null=field == "phone",
+                    error_messages={"invalid": "010으로 시작하는 휴대폰 번호 11자리를 입력해 주세요."},
+                )
+            fields["no_phone"] = serializers.BooleanField(required=False, write_only=True)
+        return fields
+
+    def check_contacts(self, attrs):
+        if self.student_first:
+            try:
+                validate_student_first_contact(
+                    phone=attrs.get("phone"), parent_phone=attrs.get("parent_phone"),
+                    no_phone=attrs.get("no_phone", False),
+                )
+            except StudentIdentityError as exc:
+                raise serializers.ValidationError(exc.detail) from exc
+
+
+class StudentBulkItemSerializer(StudentContactFields, serializers.Serializer):
     """엑셀 일괄 등록용 단일 학생 데이터"""
 
     name = serializers.CharField(allow_blank=False, trim_whitespace=True, max_length=100)
@@ -385,7 +422,15 @@ class StudentBulkItemSerializer(serializers.Serializer):
             raise serializers.ValidationError("전화번호는 010XXXXXXXX 11자리여야 합니다.")
         return v if v else None
 
+    def validate(self, attrs):
+        self.check_contacts(attrs)
+        if self.student_first:
+            attrs["uses_identifier"] = attrs.pop("no_phone", False)
+        return attrs
+
     def validate_parent_phone(self, value):
+        if self.student_first and not value:
+            return ""
         v = str(value or "").replace(" ", "").replace("-", "").replace(".", "")
         if not v or len(v) != 11 or not v.startswith("010"):
             raise serializers.ValidationError("학부모 전화번호는 010XXXXXXXX 11자리여야 합니다.")
@@ -442,7 +487,7 @@ class ParentInitialPasswordChoiceSerializer(serializers.Serializer):
         return attrs
 
 
-class StudentCreateSerializer(serializers.ModelSerializer):
+class StudentCreateSerializer(StudentContactFields, serializers.ModelSerializer):
     initial_password_mode = serializers.ChoiceField(choices=("fixed", "phone_last4", "random"), write_only=True, required=False)
     parent_initial_password_mode = serializers.ChoiceField(choices=("fixed", "phone_last4", "random"), write_only=True, required=False)
     parent_initial_password = serializers.CharField(write_only=True, required=False, allow_blank=True, min_length=4, trim_whitespace=False)
@@ -473,6 +518,8 @@ class StudentCreateSerializer(serializers.ModelSerializer):
     )
 
     def validate_parent_phone(self, value):
+        if self.student_first and not value:
+            return ""
         try:
             return normalize_student_phone(
                 value,
@@ -527,7 +574,8 @@ class StudentCreateSerializer(serializers.ModelSerializer):
         if tenant is None:
             raise serializers.ValidationError("Tenant가 resolve되지 않았습니다.")
 
-        parent_phone = str(self._require(attrs, "parent_phone")).strip()
+        self.check_contacts(attrs)
+        parent_phone = attrs.get("parent_phone", "") if self.student_first else self._require(attrs, "parent_phone")
         name = str(self._require(attrs, "name")).strip()
         try:
             phone_str = canonical_student_phone(
@@ -598,7 +646,7 @@ class StudentCreateSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class StudentUpdateSerializer(serializers.ModelSerializer):
+class StudentUpdateSerializer(StudentContactFields, serializers.ModelSerializer):
     ps_number = serializers.CharField(max_length=STUDENT_LOGIN_ID_MAX_LENGTH, help_text="PS 번호 (학원 학생 ID)")
     custom_fields = serializers.DictField(required=False)
     parent_initial_password_mode = serializers.ChoiceField(choices=("fixed", "phone_last4", "random"), required=False, write_only=True)
@@ -660,7 +708,7 @@ class StudentUpdateSerializer(serializers.ModelSerializer):
             try:
                 attrs["parent_phone"] = normalize_student_phone(
                     attrs.get("parent_phone"),
-                    required=True,
+                    required=not self.student_first or bool(attrs.get("parent_phone")),
                     field_name="parent_phone",
                     field_label="학부모 전화번호",
                 )
@@ -715,7 +763,7 @@ def _normalize_phone(value):
         raise serializers.ValidationError(exc.detail) from exc
 
 
-class RegistrationRequestCreateSerializer(ParentInitialPasswordChoiceSerializer):
+class RegistrationRequestCreateSerializer(StudentContactFields, ParentInitialPasswordChoiceSerializer):
     """학생이 로그인 페이지에서 제출하는 가입 신청 (필수 필드만)"""
 
     name = serializers.CharField(max_length=50, trim_whitespace=True)
@@ -757,6 +805,8 @@ class RegistrationRequestCreateSerializer(ParentInitialPasswordChoiceSerializer)
     origin_middle_school = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=100)
 
     def validate_parent_phone(self, value):
+        if self.student_first and not value:
+            return ""
         try:
             return normalize_student_phone(
                 value,
@@ -787,7 +837,9 @@ class RegistrationRequestCreateSerializer(ParentInitialPasswordChoiceSerializer)
             )
         attrs = super().validate(attrs)
         attrs.pop("password_confirmation", None)
-        attrs["parent_phone"] = attrs["parent_phone"]
+        self.check_contacts(attrs)
+        attrs.pop("no_phone", None)
+        attrs.setdefault("parent_phone", "")
         attrs["phone"] = attrs.get("phone") or None
         attrs["username"] = normalize_login_identifier(attrs.get("username"))
         if attrs["username"] and attrs["username"] == attrs["parent_phone"]:
@@ -810,6 +862,9 @@ class RegistrationRequestCreateSerializer(ParentInitialPasswordChoiceSerializer)
             "address": "주소",
         }
         school_type = attrs.get("school_type") or "HIGH"
+        if self.student_first:
+            signup_required.pop("parent_phone")
+            signup_required.pop("phone")
         if school_type == "HIGH":
             signup_required["high_school"] = "고등학교명"
             signup_required["origin_middle_school"] = "출신중학교"

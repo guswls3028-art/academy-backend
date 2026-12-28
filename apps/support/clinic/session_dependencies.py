@@ -7,6 +7,7 @@ in progress.
 
 from __future__ import annotations
 
+from apps.core.services.jsw_academy import jsw_enabled
 from datetime import datetime, timedelta
 from typing import Iterable
 from uuid import UUID, uuid4
@@ -425,6 +426,10 @@ def send_clinic_reminder_for_participant(
     if until is None or current >= until:
         return {"status": "booking_closed", "sent": 0, "skipped": 1, "detail": "종료된 시간대는 재촉할 수 없습니다."}
     targets = _clinic_recipient_targets(send_to)
+    if send_to == "both" and jsw_enabled(participant.tenant) and (
+        participant.student.uses_identifier or not participant.student.phone
+    ):
+        targets = ("student",)
     plan_key = request_id.hex if request_id else f"{current.strftime('%Y%m%d%H%M%S%f')}:{uuid4().hex}"
     repeat_times = []
     if repeat_interval_minutes is not None or repeat_until is not None:

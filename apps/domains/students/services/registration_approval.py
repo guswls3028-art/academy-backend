@@ -9,6 +9,7 @@ from django.db.models import Count, Q
 from apps.core.models import TenantMembership
 from apps.core.models.user import user_internal_username
 from apps.core.services.login_identifier import normalize_login_identifier
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.core.services.password import adopt_password_hash
 from apps.core.services.account_credentials import account_notice_password, recover_password, remember_account_password
 from apps.shared.utils.student_contact import student_contact_phone
@@ -105,6 +106,8 @@ def registration_identity_query(tenant, reg: StudentRegistrationRequest) -> Q:
         parent_phone=phone_digits(reg.parent_phone),
     )
     student_phone = phone_digits(reg.phone)
+    if not phone_digits(reg.parent_phone):
+        query = Q(pk__in=[])
     if student_phone and student_phone != phone_digits(reg.parent_phone):
         query |= Q(phone=student_phone) | Q(user__phone=student_phone)
     requested_id = normalize_login_identifier(reg.username)
@@ -123,6 +126,8 @@ def _deleted_recovery_identity_query(reg: StudentRegistrationRequest) -> Q:
     )
     student_phone = phone_digits(reg.phone)
     parent_phone = phone_digits(reg.parent_phone)
+    if not parent_phone and not student_phone:
+        return Q(pk__in=[])
     if student_phone and student_phone != parent_phone:
         query &= Q(phone=student_phone) | Q(user__phone=student_phone)
     return query
@@ -157,25 +162,22 @@ def _lock_deleted_recovery_graph(
         )
 
     parent_phone = phone_digits(reg.parent_phone)
-    parent = find_parent_account(
-        tenant=tenant,
-        parent_phone=parent_phone,
-    )
-    if parent is None or parent.user_id is None:
+    parent = find_parent_account(tenant=tenant, parent_phone=parent_phone) if parent_phone else None
+    if (parent_phone and (parent is None or parent.user_id is None)) or (not parent_phone and not jsw_enabled(tenant)):
         raise RegistrationApprovalError(
             "선택한 학생의 기존 학부모 계정 연결을 먼저 확인해 주세요.",
             status_code=409,
         )
 
     User = get_user_model()
-    user_ids = sorted({candidate["user_id"], parent.user_id})
+    user_ids = sorted({candidate["user_id"], parent.user_id}) if parent else [candidate["user_id"]]
     locked_users = {
         user.id: user
         for user in User.objects.select_for_update().filter(pk__in=user_ids).order_by("id")
     }
     student_user = locked_users.get(candidate["user_id"])
-    parent_user = locked_users.get(parent.user_id)
-    if student_user is None or parent_user is None:
+    parent_user = locked_users.get(parent.user_id) if parent else None
+    if student_user is None or (parent and parent_user is None):
         raise RegistrationApprovalError(
             "선택한 학생·학부모 로그인 계정 연결을 먼저 확인해 주세요.",
             status_code=409,
@@ -185,8 +187,8 @@ def _lock_deleted_recovery_graph(
     parent = locked_parent_account_by_phone_for_registration(
         tenant_id=tenant.id,
         phone=parent_phone,
-    )
-    if parent is None or (parent.id, parent.user_id) != (parent_snapshot.id, parent_user.id):
+    ) if parent_phone else None
+    if parent_phone and (parent is None or (parent.id, parent.user_id) != (parent_snapshot.id, parent_user.id)):
         raise RegistrationApprovalError(
             "선택한 학부모 계정 연결이 승인 중 변경되었습니다. 다시 확인해 주세요.",
             status_code=409,
@@ -207,7 +209,7 @@ def _lock_deleted_recovery_graph(
             "선택한 삭제 학생 정보가 승인 중 변경되었습니다. 목록을 새로 확인해 주세요.",
             status_code=409,
         )
-    if student.parent_id not in (None, parent.id):
+    if student.parent_id not in (None, getattr(parent, "id", None)):
         raise RegistrationApprovalError(
             "선택한 학생의 학부모 연결이 가입 신청과 일치하지 않습니다.",
             status_code=409,
@@ -247,14 +249,15 @@ def _lock_deleted_recovery_graph(
             "선택한 삭제 학생의 로그인 계정 상태가 예상과 다릅니다.",
             status_code=409,
         )
-    _validate_active_login_user(
-        tenant=tenant,
-        user=parent_user,
-        expected_username=f"p_{tenant.id}_{parent_phone}",
-        expected_phone=parent_phone,
-        role="parent",
-        label="학부모",
-    )
+    if parent:
+        _validate_active_login_user(
+            tenant=tenant,
+            user=parent_user,
+            expected_username=f"p_{tenant.id}_{parent_phone}",
+            expected_phone=parent_phone,
+            role="parent",
+            label="학부모",
+        )
     student.user = student_user
     return student
 
@@ -270,8 +273,9 @@ def lock_registration_identity(*, tenant, name, parent_phone, phone, username) -
     parent_phone = phone_digits(parent_phone)
     student_phone = phone_digits(phone)
     requested_id = normalize_login_identifier(username)
-    keys = {f"{prefix}name-parent:{name}:{parent_phone}"}
+    keys = set()
     if parent_phone:
+        keys.add(f"{prefix}name-parent:{name}:{parent_phone}")
         # A different submission can supply this guardian contact as its
         # student's own phone. Recheck both roles after the first commit.
         keys.add(f"{prefix}identity-value:{parent_phone}")
@@ -381,21 +385,25 @@ def _validate_existing_student_graph(
             status_code=409,
         )
 
-    if parent is None or student.parent_id != parent.id:
-        raise RegistrationApprovalError(
-            "기존 학생의 학부모 계정 연결을 먼저 확인해 주세요.",
-            status_code=409,
-        )
-    if parent.tenant_id != tenant.id or phone_digits(parent.phone) != registration_parent_phone:
-        raise RegistrationApprovalError(
-            "기존 학부모 계정 연결이 가입 신청 정보와 일치하지 않습니다.",
-            status_code=409,
-        )
-    if locked_parent_user is None or parent.user_id != locked_parent_user.id:
-        raise RegistrationApprovalError(
-            "기존 학생의 학부모 로그인 계정 연결을 먼저 확인해 주세요.",
-            status_code=409,
-        )
+    student_only = not registration_parent_phone and jsw_enabled(tenant)
+    if student_only and (student.parent_id or parent or not phone_digits(reg.phone)):
+        raise RegistrationApprovalError("기존 학부모 계정 연결을 확인해 주세요.", status_code=409)
+    if not student_only:
+        if parent is None or student.parent_id != parent.id:
+            raise RegistrationApprovalError(
+                "기존 학생의 학부모 계정 연결을 먼저 확인해 주세요.",
+                status_code=409,
+            )
+        if parent.tenant_id != tenant.id or phone_digits(parent.phone) != registration_parent_phone:
+            raise RegistrationApprovalError(
+                "기존 학부모 계정 연결이 가입 신청 정보와 일치하지 않습니다.",
+                status_code=409,
+            )
+        if locked_parent_user is None or parent.user_id != locked_parent_user.id:
+            raise RegistrationApprovalError(
+                "기존 학생의 학부모 로그인 계정 연결을 먼저 확인해 주세요.",
+                status_code=409,
+            )
 
     stored_student_phone = phone_digits(student.phone)
     stored_user_phone = phone_digits(locked_user.phone)
@@ -412,14 +420,15 @@ def _validate_existing_student_graph(
         role="student",
         label="학생",
     )
-    _validate_active_login_user(
-        tenant=tenant,
-        user=locked_parent_user,
-        expected_username=f"p_{tenant.id}_{registration_parent_phone}",
-        expected_phone=registration_parent_phone,
-        role="parent",
-        label="학부모",
-    )
+    if not student_only:
+        _validate_active_login_user(
+            tenant=tenant,
+            user=locked_parent_user,
+            expected_username=f"p_{tenant.id}_{registration_parent_phone}",
+            expected_phone=registration_parent_phone,
+            role="parent",
+            label="학부모",
+        )
     registration_student_phone = phone_digits(reg.phone)
     existing_identity_phones = {
         value
@@ -533,7 +542,7 @@ def _validate_unlinked_account_graph(*, tenant, reg: StudentRegistrationRequest)
     parent = find_parent_account(
         tenant=tenant,
         parent_phone=registration_parent_phone,
-    )
+    ) if registration_parent_phone else None
     student_phone = phone_digits(reg.phone)
     same_phone_user_ids = []
     if student_phone:
@@ -555,7 +564,7 @@ def _validate_unlinked_account_graph(*, tenant, reg: StudentRegistrationRequest)
     parent = locked_parent_account_by_phone_for_registration(
         tenant_id=tenant.id,
         phone=registration_parent_phone,
-    )
+    ) if registration_parent_phone else None
     if (
         (parent.id, parent.user_id) if parent else None
     ) != (

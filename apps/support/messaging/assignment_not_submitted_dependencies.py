@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from apps.core.services.jsw_academy import jsw_enabled
 from datetime import date
 from typing import Any
 
@@ -84,10 +85,11 @@ def missing_homework_confirmation_valid(tenant, payload, *, confirmed_guards=Non
         return False
     reviewed = {recipient["student_id"]: recipient["phone"] for recipient in recipients}
     still_missing = missing_homework_assignments(tenant=tenant, homework=homework, student_ids=reviewed, lock=True)
+    student_first = jsw_enabled(tenant)
     current = {}
     for row in still_missing:
         student = row.enrollment.student
-        current[student.pk] = student_contact_phone(student, payload["send_to"])
+        current[student.pk] = student_contact_phone(student, payload["send_to"], student_first=student_first)
     if reviewed != current:
         return False
     if confirmed_guards is not None:

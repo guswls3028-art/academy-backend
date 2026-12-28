@@ -243,6 +243,13 @@ def send(me, key, client_id, body):
     )
     if message.body != body:
         raise RetryConflict()
+    if created and me.role in STAFF_ROLES and key != "staff":
+        from apps.core.services.jsw_academy import jsw_enabled
+
+        if jsw_enabled(me.tenant):
+            from apps.support.teacher_app.student_push import queue_chat_pushes
+
+            queue_chat_pushes(message, me, room)
     return message_row(me, message), created
 
 

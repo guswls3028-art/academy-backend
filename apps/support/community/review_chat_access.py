@@ -26,3 +26,24 @@ def group_targets(member):
         )
         sections = sections.filter(pk__in=allocated.values("class_section_id"))
     return lectures, sections
+
+
+def linked_parent(tenant, user):
+    from apps.domains.parents.models import Parent
+
+    return Parent.objects.filter(
+        tenant=tenant, user=user, students__tenant=tenant, students__deleted_at__isnull=True,
+    ).exists()
+
+
+def student_recipients(room):
+    enrolled = active_enrollments(room.tenant_id)
+    if room.section_id:
+        allocated = SectionAssignment.objects.filter(
+            tenant_id=room.tenant_id, class_section_id=room.section_id,
+            class_section__lecture_id=F("enrollment__lecture_id"),
+        )
+        enrolled = enrolled.filter(pk__in=allocated.values("enrollment_id"))
+    else:
+        enrolled = enrolled.filter(lecture_id=room.lecture_id)
+    return enrolled.values("student__user_id")

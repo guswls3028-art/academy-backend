@@ -17,7 +17,7 @@ class SendMessagePreflightView(APIView):
 
     def post(self, request):
         tenant = request.tenant
-        serializer = SendMessageRequestSerializer(data=request.data)
+        serializer = SendMessageRequestSerializer(data=request.data, context={"tenant": tenant})
         serializer.is_valid(raise_exception=True)
         return Response(build_send_preflight(tenant, serializer.validated_data))
 

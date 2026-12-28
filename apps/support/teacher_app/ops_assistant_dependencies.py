@@ -18,7 +18,7 @@ from apps.domains.students.services.account_notifications import (
     send_parent_account_credentials_notice,
 )
 from apps.domains.students.services.creation import create_student_account
-from apps.domains.students.services.identity import StudentIdentityError, normalize_student_phone
+from apps.domains.students.services.identity import StudentIdentityError, normalize_student_phone, validate_student_first_contact
 from apps.domains.students.services.import_students import resolve_student_import_row
 from apps.domains.students.services.profile import (
     StudentProfileUpdateError,
@@ -52,6 +52,7 @@ __all__ = [
     "find_parent_account_user",
     "lock_student_creation_tenant_reference",
     "normalize_student_phone",
+    "validate_student_first_contact",
     "parent_account_needs_password",
     "resolve_access_mode",
     "resolve_student_import_row",

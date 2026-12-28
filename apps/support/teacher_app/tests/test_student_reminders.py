@@ -317,6 +317,7 @@ class StudentReminderTest(StudentReminderFixture, TestCase):
         self.assertEqual(send.call_count, 2)
         self.assertEqual(self.preview()["state"], "finished")
 
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_isolated_development_check_rolls_back(self):
         from apps.core.services.weekly_guide_development_scenario import check_student_reminder
 

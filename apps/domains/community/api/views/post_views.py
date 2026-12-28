@@ -6,6 +6,7 @@ import uuid
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.domains.community.services.html_sanitizer import sanitize_html
 from apps.domains.community.services.deletion import (
     CommunityDeleteScopeError,
@@ -973,7 +974,7 @@ class PostViewSet(viewsets.ModelViewSet):
             post_author_role = getattr(post, "author_role", "") or "student"
             if post_author_role == "parent":
                 send_targets = ("parent",)
-            elif post.post_type == "counsel":
+            elif post.post_type == "counsel" and not jsw_enabled(request.tenant):
                 send_targets = ("student", "parent")
             else:  # qna + student
                 send_targets = ("student",)

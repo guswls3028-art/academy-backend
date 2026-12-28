@@ -22,6 +22,7 @@ from rest_framework.exceptions import APIException, NotFound, ValidationError
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
 
+from apps.core.services.jsw_academy import default_recipient, jsw_enabled
 from apps.core.parsing import parse_bool
 from apps.api.common.query_params import parse_query_bool
 from apps.api.common.upload_validation import (
@@ -375,7 +376,7 @@ class StudentViewSet(ModelViewSet):
             "parent_phone" in result.changed_fields
             or result.parent_relinked
             or result.parent_credentials_initialized
-        ):
+        ) and not jsw_enabled(self.request.tenant):
             if not send_parent_account_credentials_notice(
                 student=student,
                 parent=getattr(student, "parent", None),
@@ -396,14 +397,14 @@ class StudentViewSet(ModelViewSet):
             if e.code == "already_deleted":
                 return Response({"detail": e.detail}, status=400)
             raise ValidationError(e.detail)
-        # 퇴원 알림 발송 (학부모)
+        # 퇴원 안내는 학원의 기본 수신 대상으로 발송한다.
         _student = deletion.student  # closure 캡처용
         _tenant = request.tenant
         _student_id = student.id
         _deleted_at = deletion.student.deleted_at.isoformat()
         transaction.on_commit(lambda: send_event_notification(
             tenant=_tenant, trigger="withdrawal_complete",
-            student=_student, send_to="parent",
+            student=_student, send_to=default_recipient(_tenant),
             context={
                 "강의명": "-",
                 "차시명": "-",
@@ -743,7 +744,7 @@ class StudentViewSet(ModelViewSet):
                         parent_initial_password=password_options.get("parent_initial_password"),
                         parent_initial_password_mode=password_options.get("parent_initial_password_mode"),
                     )
-                    if result.parent_credentials_initialized:
+                    if result.parent_credentials_initialized and not jsw_enabled(tenant):
                         delivered = send_parent_account_credentials_notice(
                             student=result.student,
                             parent=result.student.parent,
@@ -1045,7 +1046,7 @@ class StudentViewSet(ModelViewSet):
                 "parent_phone" in changed_fields
                 or result.parent_relinked
                 or result.parent_credentials_initialized
-            ):
+            ) and not jsw_enabled(tenant):
                 if not send_parent_account_credentials_notice(
                     student=student,
                     parent=getattr(student, "parent", None),

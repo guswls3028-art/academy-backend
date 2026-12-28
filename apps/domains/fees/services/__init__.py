@@ -19,6 +19,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum, Q
 from django.utils import timezone
 
+from apps.core.services.jsw_academy import default_recipient
 from ..models import (
     FeeTemplate,
     StudentFee,
@@ -727,7 +728,7 @@ def _send_payment_complete_notification(
             tenant=tenant,
             trigger="payment_complete",
             student=student,
-            send_to="parent",
+            send_to=default_recipient(tenant),
             context={
                 "강의명": "-",
                 "차시명": "-",

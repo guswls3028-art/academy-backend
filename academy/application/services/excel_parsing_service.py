@@ -613,6 +613,7 @@ def parse_student_excel_file(
     *,
     validation_errors_out: list[dict[str, Any]] | None = None,
     validate_profile: bool = True,
+    student_first: bool = False,
 ) -> tuple[list[dict[str, Any]], str]:
     """
     로컬 엑셀 파일을 파싱하여 강의 수강 등록용 행 리스트와 강의 제목 반환.
@@ -662,7 +663,11 @@ def parse_student_excel_file(
 
     header_row = rows[header_idx]
     col = _build_header_map(header_row)
-    if col.get("name") is None or col.get("parent_phone") is None:
+    if student_first:
+        # Never infer a guardian contact from the only phone column.
+        if "student_phone" not in col or _phone_header_role(str(header_row[col["student_phone"]])) != "student_phone":
+            raise ExcelValidationError("학생 전화번호 열을 명확히 표시해 주세요. 휴대폰이 없으면 해당 칸만 비우고 학부모 전화번호를 입력해 주세요.")
+    elif col.get("name") is None or col.get("parent_phone") is None:
         col = _infer_missing_columns(col, header_row, rows, header_idx)
     name_col = col.get("name")
     parent_col = col.get("parent_phone")
@@ -671,7 +676,7 @@ def parse_student_excel_file(
     if name_col is None:
         raise ExcelValidationError("학생 이름 컬럼을 찾을 수 없습니다. '학생명' 또는 'Student Name'을 명확히 표기해 주세요.")
 
-    if parent_col is None:
+    if parent_col is None and not student_first:
         raise ExcelValidationError(
             "학부모 전화번호 컬럼을 찾을 수 없습니다. "
             "헤더에 '학부모전화', '부모핸드폰', '보호자 전화' 등이 있어야 합니다."
@@ -709,11 +714,24 @@ def parse_student_excel_file(
         if not name and not student_phone_raw and not parent_phone_raw:
             continue
 
+        if student_first and (
+            (not student_phone_raw and not parent_phone_raw)
+            or (student_phone_raw and (not _validate_parent_phone(student_phone_raw)
+                                      or student_phone_raw == parent_phone_raw))
+            or (not student_phone_raw and _cell_str(row, student_col))
+            or (not parent_phone_raw and _cell_str(row, parent_col))
+            or "01000000000" in (student_phone_raw, parent_phone_raw)
+        ):
+            validation_errors.append({
+                "row": r + 1, "name": name or "(이름 없음)",
+                "reason": "학생 본인 번호(010 포함 11자리)를 입력해 주세요. 휴대폰이 없으면 학생 칸을 비우고 학부모 번호만 입력해 주세요.",
+            })
+            continue
         if not _row_looks_like_student(name, parent_phone_raw, student_phone_raw):
             continue
 
         # 학생 행에 한해 parent_phone 검증 (순서 필수: 행 판별 → 검증)
-        if not _validate_parent_phone(parent_phone_raw):
+        if (parent_phone_raw or not student_first) and not _validate_parent_phone(parent_phone_raw):
             display_val = _cell_str(row, parent_col) or parent_phone_raw or "(비어있음)"
             validation_errors.append({
                 "row": r + 1,
@@ -899,10 +917,14 @@ class ExcelParsingService:
         try:
             self._storage.download_to_path(bucket, file_key, str(local_path))
             parsing_errors: list[dict[str, Any]] = []
+            from academy.adapters.db.django.repositories_enrollment import get_tenant_by_id
+            from apps.core.services.jsw_academy import jsw_enabled
+
             rows, lecture_title = parse_student_excel_file(
                 str(local_path),
                 validation_errors_out=parsing_errors,
                 validate_profile=lecture_id is None,
+                student_first=jsw_enabled(get_tenant_by_id(tenant_id)),
             )
             if not rows and not parsing_errors:
                 raise ExcelValidationError("등록할 학생 데이터가 없습니다.")

@@ -4,6 +4,16 @@
 **최종 점검:** 2026-09-10
 **코드 기준:** `apps/domains/parents/services/__init__.py`, `apps/domains/parents/models.py`, `apps/domains/student_app/permissions.py`, `apps/domains/submissions/views/homework_submission_media_view.py`, `apps/api/common/auth_jwt.py`
 
+## 정성원영어의 선택 연락처
+
+[학생 연락처 규칙](student-core.md#정성원영어-학생-연락처)에 따라 학부모 번호를
+제출할 때만 계정을 연결한다. 학생이 휴대폰을 사용하면 학부모 번호가 없어도
+등록·가입 승인·첫 수강과 학생 로그인이 가능하다. 직원이 학부모 번호를 제거할 때
+학생의 `parent_phone`은 빈 문자열, `parent`는 null로 저장한다.
+학부모 계정과 다른 자녀 연결은 그대로 유지한다. 다시 연결할 때는 기존 계정의
+충돌·권한·비밀번호 정책을 적용한다. 자동 발송과 명시적 선택의 차이는
+[알림톡 정책](../ssot/messaging-policy.md#정성원영어-수신자)을 따른다.
+
 ## 1. 계정 생성 규칙
 
 | 항목 | 현재 규칙 |
@@ -123,7 +133,7 @@ Body: { "username": "{학부모전화번호}", "password": "{비밀번호}" }
 
 ## 5. 첫 수강 확정 계정 안내 알림톡
 
-학부모 계정 안내는 `registration_approved_parent` 트리거를 사용한다. 학생 마스터 생성이나 가입 승인만으로는 발송하지 않고, 변경 후 생성된 학생의 첫 ACTIVE 수강이 확정된 뒤 한 번만 발송한다.
+정성원영어는 직원이 학부모 발송을 선택한 경우에만 이 안내를 보낸다. 일반 학원의 학부모 계정 안내는 `registration_approved_parent` 트리거를 사용한다. 학생 마스터 생성이나 가입 승인만으로는 발송하지 않고, 변경 후 생성된 학생의 첫 ACTIVE 수강이 확정된 뒤 한 번만 발송한다.
 이 트리거는 `SYSTEM_AUTO`이므로 legacy `AutoSendConfig.enabled=False`가 남아 있어도 발송을 막지 않는다. 다만 공용 owner의 exact APPROVED 학부모 템플릿이 없으면 발송하지 않고 pending 안내값을 유지한다. 두 번째 이후 수강 등록은 현재 비밀번호를 재발송하지 않는다.
 
 | 변수 | 값 |

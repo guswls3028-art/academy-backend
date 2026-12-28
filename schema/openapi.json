@@ -15671,6 +15671,7 @@
         "type": "object"
       },
       "PatchedStudentUpdateRequest": {
+        "description": "정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다.",
         "properties": {
           "address": {
             "description": "주소 (선택)",
@@ -27634,6 +27635,7 @@
         "type": "object"
       },
       "StudentCreate": {
+        "description": "정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다.",
         "properties": {
           "address": {
             "description": "주소 (선택)",
@@ -27802,6 +27804,7 @@
         "type": "object"
       },
       "StudentCreateRequest": {
+        "description": "정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다.",
         "properties": {
           "address": {
             "description": "주소 (선택)",
@@ -30140,6 +30143,7 @@
         "type": "object"
       },
       "StudentUpdate": {
+        "description": "정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다.",
         "properties": {
           "address": {
             "description": "주소 (선택)",
@@ -30257,6 +30261,7 @@
         "type": "object"
       },
       "StudentUpdateRequest": {
+        "description": "정성원영어는 학생 전화가 기본이며 학부모 전화는 선택이다. 휴대폰이 없는 경우에만 no_phone=true와 학부모 번호를 입력한다.",
         "properties": {
           "address": {
             "description": "주소 (선택)",
@@ -31769,6 +31774,9 @@
             "maxLength": 100,
             "minLength": 1,
             "type": "string"
+          },
+          "no_phone": {
+            "type": "boolean"
           },
           "parent_initial_password": {
             "oneOf": [
@@ -70542,6 +70550,19 @@
     "/api/v1/student/push/status/": {
       "post": {
         "operationId": "student_push_status_create",
+        "parameters": [
+          {
+            "description": "정성원영어 학생·학부모 본인의 메시지 알림 기기 설정",
+            "in": "query",
+            "name": "chat",
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -70590,6 +70611,19 @@
     "/api/v1/student/push/subscribe/": {
       "post": {
         "operationId": "student_push_subscribe_create",
+        "parameters": [
+          {
+            "description": "정성원영어 학생·학부모 본인의 메시지 알림 기기 설정",
+            "in": "query",
+            "name": "chat",
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -70638,6 +70672,19 @@
     "/api/v1/student/push/unsubscribe/": {
       "post": {
         "operationId": "student_push_unsubscribe_create",
+        "parameters": [
+          {
+            "description": "정성원영어 학생·학부모 본인의 메시지 알림 기기 설정",
+            "in": "query",
+            "name": "chat",
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -70686,6 +70733,19 @@
     "/api/v1/student/push/vapid-key/": {
       "get": {
         "operationId": "student_push_vapid_key_retrieve",
+        "parameters": [
+          {
+            "description": "정성원영어 학생·학부모 본인의 메시지 알림 기기 설정",
+            "in": "query",
+            "name": "chat",
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

@@ -157,6 +157,7 @@ def student_filter_tenant_deleted_dup_groups(tenant):
     from django.db.models import Count
     return (
         Student.objects.filter(tenant=tenant, deleted_at__isnull=False)
+        .exclude(parent_phone="")
         .values("tenant_id", "name", "parent_phone")
         .annotate(cnt=Count("id"))
         .filter(cnt__gt=1)
@@ -254,6 +255,7 @@ def student_filter_deleted_dup_groups():
     from apps.domains.students.models import Student
     return (
         Student.objects.filter(deleted_at__isnull=False)
+        .exclude(parent_phone="")
         .values("tenant_id", "name", "parent_phone")
         .annotate(cnt=Count("id"), min_deleted_at=Min("deleted_at"))
         .filter(cnt__gt=1)

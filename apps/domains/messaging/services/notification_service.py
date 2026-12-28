@@ -6,6 +6,7 @@
 import logging
 import re
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import student_contact_phone
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def send_event_notification(
     tenant,
     trigger: str,
     student,
-    send_to: str = "parent",  # "parent" | "student"
+    send_to: str | None = None,  # "parent" | "student"
     context: dict = None,
     send_at=None,
 ) -> bool:
@@ -173,7 +174,10 @@ def send_event_notification(
         if phone and phone in {student_contact_phone(student, role) for role in ("student", "parent")}:
             return True
     else:
-        phone = student_contact_phone(student, send_to)
+        student_first = jsw_enabled(tenant)
+        if send_to is None:
+            send_to = "student" if student_first else "parent"
+        phone = student_contact_phone(student, send_to, student_first=student_first)
     if not phone or len(phone) < 10:
         logger.debug(
             "send_event_notification skipped: trigger=%s no valid phone for send_to=%s",

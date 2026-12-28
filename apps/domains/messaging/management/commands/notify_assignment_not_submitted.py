@@ -20,6 +20,7 @@ from datetime import timedelta
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
+from apps.core.services.jsw_academy import default_recipient
 from apps.support.messaging.assignment_not_submitted_dependencies import (
     missing_homework_assignments,
     homeworks_for_session,
@@ -123,7 +124,7 @@ class Command(BaseCommand):
                             tenant=tenant,
                             trigger="assignment_not_submitted",
                             student=student,
-                            send_to="parent",
+                            send_to=default_recipient(tenant),
                             context={
                                 "강의명": session.lecture.title or "",
                                 "차시명": session.title or session.display_label,

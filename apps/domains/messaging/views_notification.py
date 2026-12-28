@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status as http_status
 from rest_framework.permissions import IsAuthenticated
+from apps.core.services.jsw_academy import default_recipient
 from apps.core.permissions import TenantResolvedAndStaff
 
 from apps.domains.messaging.notification_dispatch import (
@@ -191,7 +192,7 @@ class AttendanceNotificationPreviewView(APIView):
 
         session_id = request.data.get("session_id")
         notification_type = request.data.get("notification_type")  # "check_in" | "absent"
-        send_to = request.data.get("send_to", "parent")
+        send_to = request.data.get("send_to", default_recipient(tenant))
 
         if not session_id or not notification_type:
             return Response(
@@ -371,7 +372,7 @@ class ManualNotificationPreviewView(APIView):
 
         trigger = request.data.get("trigger")
         student_ids = request.data.get("student_ids", [])
-        send_to = request.data.get("send_to", "parent")
+        send_to = request.data.get("send_to", default_recipient(tenant))
         context, context_error = _normalize_context(request.data.get("context") or {}, "context")
         context_source = request.data.get("context_source", None)
         school_report_term = None

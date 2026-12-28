@@ -58,6 +58,21 @@ def canonical_student_phone(*, phone: Any, parent_phone: Any) -> str | None:
     return student_phone
 
 
+def validate_student_first_contact(*, phone, parent_phone, no_phone: bool) -> None:
+    """Only an explicit no-device choice allows a guardian as the contact."""
+    from apps.shared.utils.student_contact import contact_phone
+
+    if parent_phone and not contact_phone(parent_phone):
+        raise StudentIdentityError({"parent_phone": "올바른 학부모 전화번호를 입력해 주세요."})
+    if no_phone:
+        if phone:
+            raise StudentIdentityError({"phone": "휴대폰이 없는 학생은 학부모 전화번호만 입력해 주세요."})
+        if not parent_phone:
+            raise StudentIdentityError({"parent_phone": "학생 휴대폰이 없으면 학부모 전화번호가 필요합니다."})
+    elif not contact_phone(phone) or phone == parent_phone:
+        raise StudentIdentityError({"phone": "학생 본인 전화번호를 입력하거나 휴대폰 없음을 선택해 주세요."})
+
+
 def derive_student_omr_code(
     *,
     phone: Any,

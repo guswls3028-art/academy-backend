@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import contact_phone, student_contact_phone
 from apps.support.enrollment.notice_contacts import ENROLLMENT_NOTICE_PREFIX, assert_enrollment_notice_delivery
 
@@ -22,6 +23,12 @@ def assert_current_delivery_contact(data, *, business_tenant_id: int) -> None:
         return
 
     role = data.get("target_type")
+    if (role == "account" and data.get("event_type") == "registration_approved_student"
+            and data.get("source_use_case") == "students.welcome.student"):
+        from apps.support.enrollment.notice_contacts import assert_legacy_student_welcome_contact
+
+        assert_legacy_student_welcome_contact(data, business_tenant_id=business_tenant_id)
+        return
     if role not in ("student", "parent"):
         return
     student_id = str(data.get("target_id") or "")
@@ -31,8 +38,10 @@ def assert_current_delivery_contact(data, *, business_tenant_id: int) -> None:
     deleted = "deleted" if data.get("event_type") == "withdrawal_complete" else "active"
     student = students_for_tenant(business_tenant_id, deleted=deleted).filter(
         pk=int(student_id),
-    ).only("phone", "parent_phone", "uses_identifier").first()
+    ).select_related("tenant").only("phone", "parent_phone", "uses_identifier", "tenant__code", "tenant__is_active").first()
     destination = contact_phone(data.get("to"))
-    if not destination or student is None or student_contact_phone(student, role) != destination:
+    if not destination or student is None or student_contact_phone(
+        student, role, student_first=jsw_enabled(student.tenant),
+    ) != destination:
         raise ValueError("recipient_contact_changed")
 

@@ -4,6 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.domains.enrollment.models import Enrollment, EnrollmentNoticeRecipient, EnrollmentNoticeRegistration
 from apps.domains.enrollment.selectors import get_lecture_for_tenant_or_404
 from apps.domains.enrollment.services.lifecycle import bulk_create_enrollments
@@ -25,18 +26,19 @@ def can_select_notice_modes(request):
     return can_send_messages(request, request.tenant)
 
 
-def _recipient(registration, student, role, first, now):
+def _recipient(registration, student, role, first, now, *, student_first):
     mode = getattr(registration, role + "_notice")
-    phone, account_id = registration_notice_contact(student, role)
+    phone, account_id = registration_notice_contact(student, role, student_first=student_first)
     status = "queued"
-    if mode == "skip":
+    if mode == "skip" or (student_first and role == "parent" and mode == "auto"):
         status = "skipped"
     elif mode == "auto" and not first:
         status = "not_first"
     elif not phone or not account_id:
         status = "no_recipient"
     elif (role == "student" and mode == "auto" and registration.parent_notice != "skip"
-          and phone == registration_notice_contact(student, "parent")[0]):
+          and (not student_first or registration.parent_notice == "send")
+          and phone == registration_notice_contact(student, "parent", student_first=student_first)[0]):
         status = "shared_recipient"
     initial = mode == "auto" and first and status == "queued"
     return EnrollmentNoticeRecipient(
@@ -77,6 +79,7 @@ def register_with_notices(*, tenant, actor_id, lecture, students, request_id, st
     recipients = []
     consumed = []
     now = timezone.now()
+    student_first = jsw_enabled(tenant)
     for student in roster:
         first = not lecture_obj.is_system and student.pk not in already_active and bool(
             student.pending_account_notice_since or student.pending_account_notice_student_password_ciphertext
@@ -85,7 +88,7 @@ def register_with_notices(*, tenant, actor_id, lecture, students, request_id, st
         if first:
             consumed.append(student.pk)
         for role in ("student", "parent"):
-            recipients.append(_recipient(registration, student, role, first, now))
+            recipients.append(_recipient(registration, student, role, first, now, student_first=student_first))
     EnrollmentNoticeRecipient.objects.bulk_create(recipients)
     if consumed:
         # A later lecture, retry of the old API, or initial-notice recovery must respect this decision.

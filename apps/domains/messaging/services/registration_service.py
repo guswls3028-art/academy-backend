@@ -5,6 +5,7 @@
 
 import logging
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.shared.utils.student_contact import contact_phone, student_contact_phone
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ def send_welcome_messages(
     origin_type: str = "student_account",
     origin_id: str = "",
     first_enrollment_since=None,
-    recipient_roles=("student", "parent"),
+    recipient_roles=None,
     admitted_outboxes=None,
     domain_object_id: str | None = None,
 ):
@@ -139,6 +140,9 @@ def send_welcome_messages(
     from apps.domains.messaging.policy import MessagingPolicyError, get_owner_tenant_id
 
     tenant_id = getattr(created_students[0], "tenant_id", None)
+    student_first = jsw_enabled(getattr(created_students[0], "tenant", None))
+    if recipient_roles is None:
+        recipient_roles = ("student",) if student_first else ("student", "parent")
 
     # site_url이 비어 있으면 테넌트의 primary domain에서 자동 파생
     if not site_url:
@@ -189,7 +193,7 @@ def send_welcome_messages(
     for student in created_students:
         name = (getattr(student, "name", "") or "").strip()
         ps_number = (getattr(student, "ps_number", "") or "").strip()
-        phone = student_contact_phone(student, "student")
+        phone = student_contact_phone(student, "student", student_first=student_first)
         parent_phone = student_contact_phone(student, "parent")
         same_recipient = _same_recipient(phone, parent_phone)
         password_for_student = student_password_by_id.get(
