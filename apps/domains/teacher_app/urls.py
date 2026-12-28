@@ -11,10 +11,13 @@ from .push.views import (
     VapidPublicKeyView,
 )
 from .views import NotificationSummaryView
+from .assistant.notices import NoticeConfirm, NoticePreview
 from .assistant.views import TeacherOpsAnalyzeView, TeacherOpsConfirmView, TeacherOpsExecutionStatusView, TeacherOpsPreviewView
 
 urlpatterns = [
     # BFF
+    path("assistant/notices/preview/", NoticePreview.as_view(), name="teacher-assistant-notice-preview"),
+    path("assistant/notices/confirm/", NoticeConfirm.as_view(), name="teacher-assistant-notice-confirm"),
     path("notifications/summary/", NotificationSummaryView.as_view(), name="teacher-notification-summary"),
     path("ops-assistant/analyze/", TeacherOpsAnalyzeView.as_view(), name="teacher-ops-assistant-analyze"),
     path("ops-assistant/preview/", TeacherOpsPreviewView.as_view(), name="teacher-ops-assistant-preview"),

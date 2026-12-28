@@ -30,7 +30,7 @@ def _number(word: str) -> int:
     return _NATIVE.index(word) + 1 if word in _NATIVE else int(word)
 
 
-def _day(text: str, today: date) -> tuple[date, str]:
+def clinic_day(text: str, today: date) -> tuple[date, str]:
     days = set()
     for year, month, day in _DATE.findall(text):
         current = date(int(year or today.year), int(month), int(day))
@@ -73,7 +73,7 @@ def _clock(match: re.Match, inherited: str = "") -> int:
 
 def clinic_fields(text: str, today: date) -> tuple[dict, str]:
     """Consume each field once so a minute, room or date cannot also prove a headcount."""
-    day, text = _day(text, today)
+    day, text = clinic_day(text, today)
     clocks = list(_CLOCK.finditer(text))
     if len(clocks) not in (1, 2):
         raise ValueError

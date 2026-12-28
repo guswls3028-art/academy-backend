@@ -17,6 +17,13 @@ def isolated_response(task, data, image):
     source = json.loads(data)
     if task == "problem_reading" and image and image.startswith(b"\xff\xd8") and source == {}:
         return json.dumps({"readable": True, "transcript": "Yesterday I ___ home.", "confidence": "high"})
+    if task == "assistant" and source.get("instruction") and not image:
+        text = source["instruction"].lower()
+        intent = next((kind for keyword, kind in (
+            ("클리닉", "clinic_roster"), ("공지", "notice"), ("영상", "video"),
+            ("omr", "omr"), ("학생", "student"), ("오늘", "today"),
+        ) if keyword in text), "help")
+        return json.dumps({"intent": intent})
     if task == "transcription" and image and image.startswith(b"\xff\xd8") and source == {}:
         return json.dumps({"readable": True, "transcript": "I goed home.", "confidence": "high"})
     if task == "grading" and source.get("transcript") == "I goed home." and source.get("rubric"):

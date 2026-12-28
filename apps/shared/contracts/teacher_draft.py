@@ -19,6 +19,19 @@ def contains_contact(value: str) -> bool:
     ))
 
 
+def safe_assistant_instruction(value) -> bool:
+    """Files, shared links and account details stay in the local task flows."""
+    return (
+        isinstance(value, str) and 0 < len(value.strip()) <= 1000 and len(value) <= 1000
+        and not contains_contact(value)
+        and not re.search(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f]|://|www\.|(?:youtu\.be|youtube\.com|drive\.google\.com)/"
+            r"|[a-z]:[\\/]|\\\\|(?:^|\s)(?:~?/|\.\.?/)\S+|(?:비밀번호|암호|password|bearer)\s*[:= ]",
+            value, re.I,
+        )
+    )
+
+
 def points(value) -> Decimal:
     """Only JSON numbers no more precise than the ordinary grading editor."""
     if type(value) not in (int, float):

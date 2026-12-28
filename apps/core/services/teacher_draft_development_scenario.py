@@ -15,6 +15,7 @@ def verify_teacher_drafts(http, tenant, seal):
     path = "tools/teacher-drafts/jobs/"
     ids = []
     for task, inputs in (
+        ("assistant", {"instruction": "내일 클리닉 예약자를 표로 정리해 줘"}),
         ("feedback", {"assessment": "1번 어법 오답, 2번 독해 정답"}),
         ("reply", {"question": "What is the past tense of go?"}),
         ("clinic", {"instruction": "내일 16:00 201호 60분 정원 8명"}),
@@ -43,11 +44,13 @@ def verify_teacher_drafts(http, tenant, seal):
             require(result["score"] == 1.5 and result["transcript"] == "I goed home.", "Blind transcription mismatch")
         if task == "feedback":
             require(result.get("transcript") == "Yesterday I ___ home.", "Reviewed problem is missing")
+        if task == "assistant":
+            require(result["intent"] == "clinic_roster" and result["date"], "Assistant route mismatch")
         if task == "clinic":
             require(result["location"] == "201호" and result["capacity"] == 8, "Clinic plan mismatch")
         ids.append(job_id)
     rows = list(AIJobModel.objects.filter(job_id__in=ids, job_type="teacher_draft", tenant_id=str(tenant.pk)))
-    require(len(rows) == 4 and all(row.status == "DONE" and "draft_input_key" not in row.payload for row in rows),
+    require(len(rows) == 5 and all(row.status == "DONE" and "draft_input_key" not in row.payload for row in rows),
             "Teacher draft inputs not scrubbed")
     require_acks(seal, rows)
     return ids
