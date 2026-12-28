@@ -7,7 +7,7 @@ from apps.core.services.development_qa_queue_ack import require_acks
 from apps.domains.ai.models import AIJobModel
 
 
-def verify_teacher_drafts(http, tenant, seal):
+def verify_teacher_drafts(http, tenant, seal, lesson):
     from apps.core.services.wrong_note_development_scenario import api, poll, require
 
     require(tenant.code.startswith("qa-ymath-realuse-wn-") and seal.target_tenant_id == tenant.pk,
@@ -53,4 +53,17 @@ def verify_teacher_drafts(http, tenant, seal):
     require(len(rows) == 5 and all(row.status == "DONE" and "draft_input_key" not in row.payload for row in rows),
             "Teacher draft inputs not scrubbed")
     require_acks(seal, rows)
+    # Only the consenting staff session can confirm, and retrying the same token
+    # must keep a single lesson-scoped, reloadable post.
+    root = "teacher-app/assistant/notices/"
+    data = {"lecture_id": lesson.lecture_id, "session_id": lesson.pk,
+            "title": "합성 차시 준비물", "content": "필기도구와 복습 노트를 준비하세요."}
+    preview = api(http, "POST", root + "preview/", json=data)
+    require(all(preview[key] == value for key, value in data.items()), "Notice preview changed")
+    token = {"token": preview["token"]}
+    first = api(http, "POST", root + "confirm/", json=token)
+    repeated = api(http, "POST", root + "confirm/", json=token)
+    require(first["replayed"] is False and repeated == {**first, "replayed": True}, "Notice replay mismatch")
+    saved = api(http, "GET", f"community/posts/{first['post_id']}/")
+    require(saved["title"] == data["title"] and saved["post_type"] == "notice", "Notice not readable")
     return ids

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -23,6 +24,10 @@ _TASKS = {
 clinic_roster=특정 날짜의 클리닉 예약자 명단 조회, notice=강의 또는 차시 공지 작성,
 video=수업 영상 업로드나 유튜브 등록, omr=OMR 등록·채점, student=학생 등록·수강 등 학생 업무,
 today=오늘의 업무 요약, help=그 외 또는 실행할 업무가 모호하거나 여러 가지인 경우.
+기존 자료를 조회·수정·삭제하거나 업무 화면에서 작업을 이어가야 할 때는 intent=manage와 destination을 지정하세요.
+destination 값은 notices(기존 공지), videos(기존 영상), attendance(출결), scores(성적),
+clinic(클리닉 일정 생성·변경), students(기존 학생 검색·변경) 중 하나입니다.
+단, 날짜별 클리닉 예약 명단은 항상 clinic_roster, 새 공지 작성은 notice입니다.
 삭제·수정·발송 요청을 새 글 작성이나 등록으로 바꾸지 마세요. 지원하지 않는 작업은 help입니다.
 {"intent":"..."} JSON으로만 답하세요. 공지 작성인 경우에만 제공된 내용으로 맞춤법과 형식을 정리해
 title(120자 이내), content(1500자 이내)를 추가하세요. 공지 내용이 없으면 둘 다 생략하세요.
@@ -60,6 +65,18 @@ index는 1부터 시작하며 누락 없이 기준마다 한 개입니다. earne
 _IMAGE_TYPES = {"image/jpeg": "jpeg", "image/png": "png", "image/webp": "webp"}
 
 
+def _record_usage(provider, inputs, outputs):
+    # Only the provider's counters, never a prompt, response, filename or user.
+    from apps.core.tenant.context import get_current_tenant
+
+    tenant = get_current_tenant()
+    if tenant and type(inputs) is int and type(outputs) is int:
+        logging.getLogger(__name__).info("Teacher assistant inference", extra={
+            "event": "teacher_assistant_usage", "tenant_id": tenant.pk,
+            "model": provider, "input_tokens": inputs, "output_tokens": outputs,
+        })
+
+
 def _request(task: str, data: str, image: bytes | None, mime: str) -> str:
     if os.environ.get("ACADEMY_RUNTIME_ENV") == "development":
         from academy.adapters.ai.teacher_draft_qa import isolated_response
@@ -77,12 +94,15 @@ def _request(task: str, data: str, image: bytes | None, mime: str) -> str:
         model = cfg.PROBLEM_TRANSCRIPTION_MODEL if image else cfg.PROBLEM_STUDIO_EXPLANATION_MODEL
         if task == "assistant":
             model = "gpt-6-luna"
-        return completed_response_text(client.responses.create(
+        response = client.responses.create(
             # JSON mode checks the input messages themselves, including for a photo with an empty {} context.
             model=model, input=[{"role": "system", "content": system}, {"role": "user", "content": content}],
             text={"format": {"type": "json_object"}}, store=False, max_output_tokens=2400 if task == "assistant" else 6000,
             **reasoning_options(model),
-        ))
+        )
+        if task == "assistant" and getattr(response, "usage", None):
+            _record_usage(model, response.usage.input_tokens, response.usage.output_tokens)
+        return completed_response_text(response)
 
     import boto3
     from botocore.config import Config
@@ -99,6 +119,9 @@ def _request(task: str, data: str, image: bytes | None, mime: str) -> str:
         system=[{"text": system}],
         messages=[{"role": "user", "content": blocks}], inferenceConfig={"temperature": 0, "maxTokens": 6000},
     )
+    if task == "assistant":
+        usage = response.get("usage") or {}
+        _record_usage("bedrock", usage.get("inputTokens"), usage.get("outputTokens"))
     if response.get("stopReason") != "end_turn":
         raise RuntimeError
     return "\n".join(block["text"] for block in response["output"]["message"]["content"] if "text" in block)
@@ -229,6 +252,7 @@ def _read_problem(task, context, image, mime):
 
 
 _NEXT_STEP = {
+    "manage": "업무 화면에서 대상을 선택하고 변경 내용을 확인해 주세요.",
     "clinic_roster": "어느 날짜의 클리닉 예약자를 확인할까요?",
     "notice": "어떤 강의나 차시에 공지를 올릴까요?",
     "video": "영상을 올릴 강의와 차시를 선택해 주세요.",
@@ -249,7 +273,13 @@ def _assistant(context):
     if not isinstance(intent, str) or intent not in _NEXT_STEP:
         intent = "help"
     result = {"task": "assistant", "intent": intent, "text": _NEXT_STEP[intent]}
-    if intent == "clinic_roster":
+    if intent == "manage":
+        destination = plan.get("destination")
+        if destination not in ("notices", "videos", "attendance", "scores", "clinic", "students"):
+            result.update(intent="help", text=_NEXT_STEP["help"])
+        else:
+            result["destination"] = destination
+    elif intent == "clinic_roster":
         try:
             target, _ = clinic_day(context["instruction"], today)
         except (ValueError, OverflowError):

@@ -132,7 +132,7 @@ class TeacherDraftCreate(TeacherDraftBase):
                 if not re.search(rf"(?<!\d){context['problem_number']}\s*번", context["assessment"]):
                     raise ValidationError({"detail": "성적 요약에 있는 문항 번호를 적어 주세요."})
         if task in ("clinic", "assistant") and request.FILES:
-            raise ValidationError({"detail": "일정에는 사진을 첨부할 수 없습니다."})
+            raise ValidationError({"detail": "이 요청에는 파일을 첨부할 수 없습니다."})
         if task == "grading" or request.FILES:
             if set(request.FILES) != {"image"} or len(request.FILES.getlist("image")) != 1:
                 raise ValidationError({"detail": "검토할 사진을 한 장씩 요청해 주세요."})
@@ -175,7 +175,7 @@ class TeacherDraftStatus(TeacherDraftBase):
                 fields = {"task", "text", "review_status", "transcript", "score", "confidence",
                           "date", "start_time", "duration_minutes", "location", "capacity"}
                 if stored["task"] == "assistant":
-                    fields = {"task", "text", "review_status", "intent", "date", "title", "content"}
+                    fields = {"task", "text", "review_status", "intent", "destination", "date", "title", "content"}
                 result = {k: v for k, v in stored.items() if k in fields}
                 if stored["task"] == "grading" and isinstance(stored.get("breakdown"), list):
                     result["breakdown"] = [

@@ -116,7 +116,7 @@ def _publish(tenant, actor, payload):
     if not audience:
         raise ValidationError({"detail": "게시 대상을 확인할 수 없어요. 강의와 차시를 다시 선택해 주세요."})
     staff = getattr(actor, "staff", None) or getattr(actor, "staff_profile", None)
-    name = staff.name if staff and staff.tenant_id == tenant.pk else actor.get_full_name()
+    name = staff.name if staff and getattr(staff, "tenant_id", None) == tenant.pk else actor.get_full_name()
     content = sanitize_html("<br>".join(html.escape(line) for line in data["content"].splitlines()))
     post = CommunityService(tenant).create_post({
         "post_type": "notice", "status": "published", "title": data["title"], "content": content,
