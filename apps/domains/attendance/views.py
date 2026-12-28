@@ -185,13 +185,14 @@ class AttendanceViewSet(ModelViewSet):
             )
         return qs
 
-    def _lock_attendance_rows(self, queryset):
+    def _lock_attendance_rows(self, queryset, *, snapshot_rows=None):
         """Keep these five attendance mutations in the roster's parent lock order."""
         tenant = self.request.tenant
         queryset = queryset.filter(tenant=tenant).select_related(
             "enrollment__student", "session__lecture",
         )
-        snapshot_rows = list(queryset.order_by("id"))
+        if snapshot_rows is None:
+            snapshot_rows = list(queryset.order_by("id"))
 
         def identity(row):
             return (
@@ -225,8 +226,10 @@ class AttendanceViewSet(ModelViewSet):
     def get_object(self):
         instance = super().get_object()
         if self.action in {"destroy", "partial_update", "update"}:
+            # DRF already read the filtered row. Compare that identity with the locked read.
             rows = self._lock_attendance_rows(
                 self.filter_queryset(self.get_queryset()).filter(pk=instance.pk),
+                snapshot_rows=[instance],
             )
             if not rows:
                 raise NotFound("출결 기록을 찾을 수 없습니다.")
@@ -277,10 +280,11 @@ class AttendanceViewSet(ModelViewSet):
                 changed = self._restore_attendance(request, instance, new_status, partial=partial)
             else:
                 changed = self._withdraw_attendance(request, instance)
-            if partial:
+            if partial and not {"memo", "planned_arrival_date", "planned_arrival_time"}.intersection(
+                serializer.validated_data
+            ):
                 return Response(self.get_serializer(changed).data)
-            # A full representation may also contain a memo or arrival plan.
-            # Apply it only after the confirmed transition on the same locked row.
+            # PUT and confirmed withdrawal PATCH can include validated edits on this row.
             serializer.instance = changed
         self.perform_update(serializer)
         instance = serializer.instance
