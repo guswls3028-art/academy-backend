@@ -73,6 +73,7 @@ class SubscriptionViewAuthorizationTests(APITestCase):
         for private_field in (
             "plan",
             "monthly_price",
+            "uses_legacy_contract_price",
             "subscription_status",
             "subscription_started_at",
             "subscription_expires_at",
@@ -132,6 +133,29 @@ class SubscriptionViewAuthorizationTests(APITestCase):
         self.assertEqual(response.data["billing_price_policy"], "single")
         self.assertFalse(response.data["is_contract_price"])
         self.assertEqual(response.data["billing_price_integrity"], "ok")
+
+    def test_owner_cannot_grant_or_remove_an_individual_legacy_contract(self):
+        self._authenticate_owner("contract-owner")
+        contract = Program.objects.filter(pk=self.program.pk)
+        contract.update(created_at=datetime(2026, 9, 1, tzinfo=dt_timezone.utc))
+        for approved in (False, True):
+            contract.update(uses_legacy_contract_price=approved)
+            response = self.client.patch(
+                "/api/v1/core/program/",
+                {"display_name": "Updated", "uses_legacy_contract_price": not approved},
+                format="json", **self.headers,
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertNotIn("uses_legacy_contract_price", response.data)
+            self.program.refresh_from_db()
+            self.assertEqual(self.program.uses_legacy_contract_price, approved)
+            response = self.client.get("/api/v1/core/subscription/", **self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["is_billing_price_ready"], approved)
+            if approved:
+                self.assertEqual(response.data["billing_price_policy"], "legacy_contract")
+                self.assertEqual(response.data["monthly_total_amount"], 159_000)
+                self.assertFalse(response.data["has_lifetime_price_guarantee"])
 
     def test_august_signup_exposes_lifetime_price_guarantee(self):
         Program.objects.filter(pk=self.program.pk).update(

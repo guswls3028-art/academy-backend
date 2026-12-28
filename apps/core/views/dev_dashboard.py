@@ -71,7 +71,7 @@ class DevDashboardSummaryView(APIView):
             program
             for program in billing_dashboard.active_programs().filter(
                 plan=Program.Plan.ALL,
-            ).only("plan", "monthly_price", "created_at")
+            ).only("plan", "monthly_price", "created_at", "uses_legacy_contract_price")
             if program.is_billing_price_ready
         ]
         mrr_amounts = Program.aggregate_monthly_amounts(active_programs)
