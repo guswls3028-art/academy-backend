@@ -77,6 +77,10 @@ class Program(TimestampModel):
         default=145_000,
         help_text="월 공급가액(원). 단일 요금제 기준 145,000원.",
     )
+    # 운영자가 승인한 개별 계약만 적용한다. 저장된 금액 자체는 승인 근거가 아니다.
+    uses_legacy_contract_price = models.BooleanField(
+        default=False, db_default=False, editable=False,
+    )
 
     # ✅ 구독 관리
     # 해지 예약은 cancel_at_period_end 플래그로 관리.
@@ -253,6 +257,8 @@ class Program(TimestampModel):
 
     @property
     def expected_monthly_price(self) -> int:
+        if self.uses_legacy_contract_price and not self.has_lifetime_price_guarantee:
+            return self.LEGACY_SINGLE_PLAN_SUPPLY_AMOUNT
         return self.resolve_monthly_price(
             plan=self.Plan.ALL,
             tenant_code=None,
@@ -263,7 +269,7 @@ class Program(TimestampModel):
     def calculate_monthly_amounts(cls, supply_amount: int) -> dict[str, int]:
         """Return a monthly amount breakdown.
 
-        The August and pre-price-change 145,000 won contracts have an explicit
+        The August and legacy 145,000 won contracts have an explicit
         14,000 won tax amount. The standard 180,000 won price and historical
         invoice snapshots use the 10% VAT calculation.
         """
@@ -334,7 +340,7 @@ class Program(TimestampModel):
         return (
             self.has_lifetime_price_guarantee
             or (
-                self.joined_on < self.STANDARD_PRICE_EFFECTIVE_DATE
+                (self.uses_legacy_contract_price or self.joined_on < self.STANDARD_PRICE_EFFECTIVE_DATE)
                 and self.monthly_price == self.LEGACY_SINGLE_PLAN_SUPPLY_AMOUNT
             )
         )

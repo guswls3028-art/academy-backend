@@ -59,8 +59,9 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
 해당 학원은 일반가 198,000원 대신 공급가 145,000원, 부가가치세
 14,000원, 합계 159,000원을 유지한다. API는 이 코호트에
 `billing_price_policy=promotion`, `has_lifetime_price_guarantee=true`,
-`price_guarantee_code=august_2026_lifetime`을 반환한다. 그 외 학원은
-`billing_price_policy=single`이다. 향후 기본가 인상은 8월 보장 코호트를
+`price_guarantee_code=august_2026_lifetime`을 반환한다. 종전 가격 계약은
+`billing_price_policy=legacy_contract`, 일반 계약은 `single`이다.
+향후 기본가 인상은 8월 보장 코호트와 별도 승인된 개별 계약을
 제외한 행만 명시적 rolling migration으로 수렴해야 하며, 임의 일괄 갱신은
 금지한다. 비가격 `Program` 설정 저장도 기존 비보장 계약가를 자동 변경하지
 않는다. 새 기본가와 기존 비보장 계약가가 다른 전환 구간에는
@@ -68,6 +69,21 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
 행을 새 기본가로 수렴시킨 뒤에만 청구를 재개한다. 2026년 7월 26일 이후
 비8월 신규 계약은 공급가 180,000원으로 생성된다. 인보이스와 MRR은
 `monthly_price` 스냅샷을 기준으로 계산한다.
+
+가입일과 무관하게 종전 가격을 별도 승인받은 학원은 운영자가
+`Program.uses_legacy_contract_price=True`와 공급가 145,000원을 함께 적용한다.
+세액 14,000원, 합계 159,000원이며 8월 가입 평생 보장 여부는 그대로 유지한다.
+기본값은 False로 기존 데이터 및 신규 가입가에 영향이 없다. 학원 설정 API에서
+이 값을 변경할 수 없다. 금액만 낮추거나 승인 상태와 금액이 다르면 기존과 같이
+신규 청구를 차단하고 양쪽 대시보드의 월 매출 합산에서 제외한다.
+
+모든 실행 환경이 새 버전으로 교체된 뒤 승인한 학원 ID·코드, 계약 ID와 금액을
+대조하고 한 트랜잭션에서 Program → Invoice 순으로 잠근다. 미발행 예정분은
+결제 시도·입금 신고·증빙이 없는지 확인해 금액만 동기화한다. 예상 상태와 다르면
+전체 변경을 중단한다. 적용 뒤 구독 API, 청구 스냅샷과 월 매출을 다시 확인한다.
+복구 시에도 같은 검증을 거쳐 승인값과 기존 금액을 함께 되돌린다. 회귀 검증은
+`test_subscription_view`, `test_invoice_service`, `test_dev_dashboard_billing_metrics`,
+`test_admin_dashboard_metrics`가 담당한다.
 
 `billing_price_integrity`/`is_billing_price_ready`는 인증된 staff 및
 플랫폼 관리자 응답에만 노출하며, 불일치 상태에서는 새 인보이스 생성을 차단한다.

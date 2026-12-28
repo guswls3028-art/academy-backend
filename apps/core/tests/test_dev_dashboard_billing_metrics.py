@@ -85,6 +85,14 @@ class DevDashboardBillingMetricTests(TestCase):
             monthly_price=145_000,
             subscription_status="active",
         )
+        for code, price in (("mrr-approved", 145_000), ("mrr-mismatch", 180_000)):
+            tenant = Tenant.objects.create(code=code, name=code, is_active=True)
+            Program.objects.filter(tenant=tenant).update(
+                created_at=datetime(2026, 9, 1, tzinfo=dt_timezone.utc),
+                uses_legacy_contract_price=True,
+                monthly_price=price,
+                subscription_status="active",
+            )
         Program.objects.filter(pk=closed.program.pk).update(
             created_at=datetime(2026, 9, 1, tzinfo=dt_timezone.utc),
             monthly_price=180_000,
@@ -118,8 +126,8 @@ class DevDashboardBillingMetricTests(TestCase):
             response = DevDashboardSummaryView.as_view()(request)
 
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["billing"]["mrr"], 325_000)
-        self.assertEqual(response.data["billing"]["mrr_supply_amount"], 325_000)
-        self.assertEqual(response.data["billing"]["mrr_tax_amount"], 32_000)
-        self.assertEqual(response.data["billing"]["mrr_total_amount"], 357_000)
+        self.assertEqual(response.data["billing"]["mrr"], 470_000)
+        self.assertEqual(response.data["billing"]["mrr_supply_amount"], 470_000)
+        self.assertEqual(response.data["billing"]["mrr_tax_amount"], 46_000)
+        self.assertEqual(response.data["billing"]["mrr_total_amount"], 516_000)
         self.assertIsNone(response.data["billing"]["vat_rate_percent"])
