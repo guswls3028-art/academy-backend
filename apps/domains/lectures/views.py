@@ -1,7 +1,7 @@
 # PATH: apps/domains/lectures/views.py
 
 from django.db import transaction, IntegrityError
-from django.db.models import Case, Count, F, IntegerField, Max, OuterRef, Q, Subquery, Value, When
+from django.db.models import Count, F, IntegerField, Max, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce
 from django.db.models.deletion import RestrictedError
 from django.shortcuts import get_object_or_404
@@ -556,6 +556,7 @@ class SessionViewSet(ModelViewSet):
             qs = qs.filter(lecture_id=lecture)
 
         raw_date = self.request.query_params.get("date")
+        date = None
         if raw_date:
             try:
                 date = parse_date(raw_date)
@@ -579,31 +580,8 @@ class SessionViewSet(ModelViewSet):
             "include_progress",
             default=False,
         ):
-            section_total = (
-                SectionAssignment.objects
-                .filter(class_section_id=OuterRef("section_id"), enrollment__status="ACTIVE")
-                .order_by()
-                .values("class_section_id")
-                .annotate(total=Count("id"))
-                .values("total")[:1]
-            )
-            lecture_total = active_enrollment_total_by_lecture_ref(
-                OuterRef("lecture_id")
-            )
-            qs = qs.annotate(
-                attendance_filled=Count("attendances", distinct=True),
-                attendance_total=Case(
-                    When(
-                        section_id__isnull=False,
-                        then=Coalesce(Subquery(section_total), Value(0)),
-                    ),
-                    default=Coalesce(Subquery(lecture_total), Value(0)),
-                    output_field=IntegerField(),
-                ),
-            )
-            if raw_date:
-                from apps.support.lectures.schedule_queries import staff_schedule_progress_annotations
-                qs = qs.annotate(**staff_schedule_progress_annotations(tenant=self.request.tenant, day=date))
+            from apps.support.lectures.schedule_queries import staff_schedule_progress_annotations
+            qs = qs.annotate(**staff_schedule_progress_annotations(tenant=self.request.tenant, day=date))
 
         return qs.order_by("order", "id")
 

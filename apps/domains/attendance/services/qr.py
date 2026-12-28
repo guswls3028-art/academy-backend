@@ -4,7 +4,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import F, FilteredRelation, Q
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 
@@ -82,15 +82,19 @@ def resolve(*, tenant, student, point, now=None):
     now = now or timezone.now().astimezone(KST)
     choices = []
     if point.kind == "class":
-        for membership in class_roster(tenant=tenant, student=student, point=point, now=now):
-            row = Attendance.objects.filter(
-                tenant=tenant, session=membership.session, enrollment=membership.enrollment,
-            ).first()
-            status = row.status if row else "UNSET"
+        # One optional row per (tenant, enrollment, session). Keep unmarked sessions selectable.
+        roster = class_roster(tenant=tenant, student=student, point=point, now=now).annotate(
+            mark=FilteredRelation("enrollment__attendances", condition=Q(
+                enrollment__attendances__tenant=tenant, enrollment__attendances__session_id=F("session_id"),
+            )),
+        ).values("session_id", "session__title", "effective_date", "schedule_start_time",
+                 "mark__status", "mark__qr_checked_in_at")
+        for row in roster:
+            status = "UNSET" if row["mark__status"] is None else row["mark__status"]
             choices.append({
-                "id": membership.session_id, "label": membership.session.title,
-                "date": membership.effective_date, "start_time": membership.schedule_start_time,
-                "status": status, "checked_in_at": row.qr_checked_in_at if row else None,
+                "id": row["session_id"], "label": row["session__title"],
+                "date": row["effective_date"], "start_time": row["schedule_start_time"],
+                "status": status, "checked_in_at": row["mark__qr_checked_in_at"],
                 "checked_out_at": None, "can_check_in": status in ("UNSET", "PRESENT", "LATE"),
                 "can_check_out": False,
             })

@@ -88,6 +88,31 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
     host = "127.0.0.1"
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_staff_progress_follows_student_qr_and_confirmed_withdrawal(self):
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.weekly_guide_development_scenario import check_attendance_progress
+        from apps.core.services.wrong_note_development_scenario import login
+        from apps.domains.enrollment.models import Enrollment
+
+        password = "qa-test-student-password"
+        tenant = setup("qa-ymath-realuse-wn-1-1-123456789abc", "a" * 64, password)
+        enrollment = Enrollment.objects.get(
+            tenant=tenant, lecture__title="공통수학2 정규반", student__ps_number="QA-0001",
+        )
+        enrollment.lecture.sessions.filter(order=1).update(date=timezone.localdate())
+        request = requests.Session.request
+
+        def loopback(http, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            return request(http, method, url.replace("http://127.0.0.1:8000", self.live_server_url), **kwargs)
+
+        with patch.object(requests.Session, "request", loopback), requests.Session() as staff:
+            login(staff, tenant, "ymath-qa-teacher", password)
+            check_attendance_progress(tenant, password, staff, staff, enrollment)
+        call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=StringIO())
+        self.assertFalse(Tenant.objects.filter(pk=tenant.pk).exists())
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_collect_then_remove_owned_exam_and_homework_reports(self):
         from apps.core.management.commands.verify_development_wrong_notes import setup
         from apps.core.services.wrong_note_development_scenario import api, login, verify_wrong_note_reports

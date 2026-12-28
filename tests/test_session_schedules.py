@@ -16,7 +16,7 @@ from apps.domains.attendance.models import Attendance, AttendanceQrPoint
 from apps.domains.attendance.services.qr import class_roster
 from apps.domains.attendance.views import AttendanceViewSet
 from apps.domains.enrollment.models import Enrollment, SessionEnrollment
-from apps.domains.lectures.models import Lecture, Section, Session, SessionScheduleChange, SessionScheduleMembership
+from apps.domains.lectures.models import Lecture, Section, SectionAssignment, Session, SessionScheduleChange, SessionScheduleMembership
 from apps.domains.lectures.services.schedules import ScheduleConflict, save_schedules, schedule_state
 from apps.domains.lectures.tests.test_lecture_stabilization import LectureTestBase, User
 from apps.domains.lectures.views import LectureViewSet, SessionViewSet
@@ -310,6 +310,60 @@ class TestSessionSchedules(LectureTestBase):
             response = self.request("get", AttendanceViewSet.as_view({"get": "list"}), params)
             self.assertEqual(response.status_code, 400)
 
+    def progress(self, day=None):
+        params = {"include_progress": "1"}
+        if day:
+            params["date"] = day
+        response = self.request("get", SessionViewSet.as_view({"get": "list"}), params)
+        self.assertEqual(response.status_code, 200, response.data)
+        return [(row["attendance_filled"], row["attendance_total"]) for row in response.data]
+
+    def test_today_counts_recorded_status_not_roster_rows_and_reloads_after_reset(self):
+        self.assertEqual(self.progress(), [(0, 3)])
+        ordinary = self.request("get", SessionViewSet.as_view({"get": "list"}))
+        self.assertNotIn("attendance_filled", ordinary.data[0])
+        self.assertNotIn("attendance_total", ordinary.data[0])
+        self.configure()
+        row = Attendance.objects.get(enrollment=self.enrollments[0])
+        for status, count in (("ABSENT", 1), ("PRESENT", 1), ("UNSET", 0)):
+            response = self.request("patch", AttendanceViewSet.as_view({"patch": "partial_update"}),
+                                    {"status": status}, pk=row.pk)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(self.progress("2026-04-08"), [(count, 1)])
+            self.assertEqual(self.progress("2026-04-09"), [(0, 1)])
+            self.assertEqual(self.progress(), [(count, 3)])
+
+    def test_progress_excludes_withdrawn_and_unavailable_students_on_both_rosters(self):
+        self.configure()
+        Attendance.objects.filter(enrollment=self.enrollments[0]).update(status="SECESSION")
+        Attendance.objects.exclude(enrollment=self.enrollments[0]).update(status="LATE")
+        Enrollment.objects.filter(pk=self.enrollments[1].pk).update(status="INACTIVE")
+        Student.objects.filter(pk=self.students[2].pk).update(deleted_at=datetime.now(ZoneInfo("Asia/Seoul")))
+        self.assertEqual(self.progress(), [(0, 0)])
+        self.assertEqual(self.progress("2026-04-08"), [(0, 0)])
+        self.assertEqual(self.progress("2026-04-09"), [(0, 0)])
+
+    def test_progress_on_same_day_counts_each_assignment_once_and_ignores_unassigned(self):
+        self.configure()
+        self.session.schedules.update(date=date(2026, 4, 8))
+        Attendance.objects.exclude(enrollment=self.enrollments[1]).update(status="ONLINE")
+        self.assertEqual(self.progress("2026-04-08"), [(1, 2)])
+        self.assertEqual(self.progress("2026-04-09"), [])
+
+    def test_section_progress_matches_only_current_tenant_class_and_session(self):
+        section = Section.objects.create(tenant=self.tenant, lecture=self.lecture, label="A", section_type="CLASS",
+                                         day_of_week=0, start_time="10:00")
+        current = Session.objects.create(lecture=self.lecture, section=section, order=1, date=date(2026, 4, 9))
+        for enrollment in self.enrollments[:2]:
+            SectionAssignment.objects.create(tenant=self.tenant, class_section=section, enrollment=enrollment)
+        Attendance.objects.filter(enrollment=self.enrollments[0]).update(status="SECESSION")
+        Attendance.objects.create(tenant=self.tenant, session=current, enrollment=self.enrollments[0], status="LATE")
+        other = Tenant.objects.create(code="foreign-mark", name="Other")
+        Attendance.objects.create(tenant=other, session=current, enrollment=self.enrollments[1], status="PRESENT")
+        Attendance.objects.create(tenant=self.tenant, session=current, enrollment=self.enrollments[2], status="ABSENT")
+        self.assertEqual(self.progress("2026-04-09"), [(1, 2)])
+        self.assertEqual(self.progress("2026-04-08"), [(0, 2)])
+
     def test_student_calendar_today_and_qr_follow_assigned_date(self):
         self.configure()
         for day in ("2026-04-08", "2026-04-09"):
@@ -318,7 +372,7 @@ class TestSessionSchedules(LectureTestBase):
             self.assertEqual([row["id"] for row in staff.data], [self.session.pk])
             self.assertEqual(len(staff.data[0]["schedule_dates"]), 2)
             self.assertEqual(staff.data[0]["attendance_total"], 1)
-            self.assertEqual(staff.data[0]["attendance_filled"], 1)
+            self.assertEqual(staff.data[0]["attendance_filled"], 0)
         expected = [date(2026, 4, 8), date(2026, 4, 9), None]
         point = AttendanceQrPoint.objects.create(tenant=self.tenant, kind="class", lecture=self.lecture, label="수업")
         for index, student in enumerate(self.students):

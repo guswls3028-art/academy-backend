@@ -1,6 +1,11 @@
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.models import Tenant, TenantMembership
@@ -195,6 +200,65 @@ class AttendanceDestroyRosterCleanupTests(TestCase):
         self.assertTrue(
             ExamEnrollment.objects.filter(id=shared_target.id).exists()
         )
+
+    def patch_attendance(self, data, query=""):
+        request = self.factory.patch(f"/api/v1/lectures/attendance/{self.attendance.id}/{query}", data, format="json")
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        return AttendanceViewSet.as_view({"patch": "partial_update"})(request, pk=self.attendance.id)
+
+    def test_single_patch_reuses_filtered_snapshot_then_reads_locked_record(self):
+        rejected = self.patch_attendance({"memo": "거부"}, f"?session={self.other_session.pk}")
+        self.assertEqual(rejected.status_code, 404)
+        self.attendance.refresh_from_db()
+        self.assertEqual(self.attendance.memo, "")
+        with CaptureQueriesContext(connection) as queries:
+            response = self.patch_attendance({"memo": "기록"})
+        self.assertEqual(response.status_code, 200, response.data)
+        table = connection.ops.quote_name(Attendance._meta.db_table)
+        reads = [q for q in queries if q["sql"].startswith("SELECT") and f"FROM {table} " in q["sql"]]
+        self.assertEqual(len(reads), 2)
+
+    def test_confirmed_session_withdrawal_saves_memo_and_valid_arrival_fields_only_on_target(self):
+        self.session.session_type = Session.SessionType.SUPPLEMENT
+        self.session.regular_order = None
+        self.session.save()
+        data = {"status": "SECESSION", "secession_scope": "session", "memo": "상담",
+                "planned_arrival_date": "2026-11-07", "planned_arrival_time": "14:00"}
+        self.assertEqual(self.patch_attendance(data).status_code, 400)
+        self.attendance.refresh_from_db()
+        self.assertEqual((self.attendance.status, self.attendance.memo), ("PRESENT", ""))
+        for _ in range(2):
+            response = self.patch_attendance({**data, "confirm_secession": True})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["memo"], "상담")
+        self.attendance.refresh_from_db()
+        self.assertEqual((self.attendance.status, self.attendance.memo), ("SECESSION", "상담"))
+        self.assertEqual(str(self.attendance.planned_arrival_date), "2026-11-07")
+        self.assertEqual(str(self.attendance.planned_arrival_time), "14:00:00")
+        other = Attendance.objects.get(session=self.other_session)
+        self.assertEqual((other.status, other.memo), ("PRESENT", ""))
+
+    def test_late_memo_save_failure_rolls_back_session_withdrawal(self):
+        with patch.object(AttendanceViewSet, "perform_update", side_effect=ValidationError("저장 실패")):
+            response = self.patch_attendance({"status": "SECESSION", "confirm_secession": True,
+                                              "secession_scope": "session", "memo": "상담"})
+        self.assertEqual(response.status_code, 400)
+        self.attendance.refresh_from_db()
+        self.assertEqual((self.attendance.status, self.attendance.memo), ("PRESENT", ""))
+        self.assertTrue(SessionEnrollment.objects.filter(session=self.session, enrollment=self.enrollment).exists())
+        self.assertTrue(ExamEnrollment.objects.filter(exam=self.exam, enrollment=self.enrollment).exists())
+        self.assertTrue(HomeworkAssignment.objects.filter(session=self.session, enrollment=self.enrollment).exists())
+
+    def test_lecture_withdrawal_updates_only_selected_memo(self):
+        response = self.patch_attendance({"status": "SECESSION", "confirm_secession": True,
+                                          "secession_scope": "lecture", "memo": "강의 퇴원"})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["enrollment_status"], "INACTIVE")
+        self.attendance.refresh_from_db()
+        self.assertEqual(self.attendance.memo, "강의 퇴원")
+        other = Attendance.objects.get(session=self.other_session)
+        self.assertEqual((other.status, other.memo), ("SECESSION", ""))
 
     def test_secession_rejects_string_false_confirmation(self):
         request = self.factory.patch(

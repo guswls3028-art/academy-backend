@@ -12,6 +12,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from apps.core.models import Tenant, TenantMembership
 from apps.domains.attendance.models import Attendance, AttendanceQrPoint
 from apps.domains.attendance.qr_views import AttendanceQrPointViewSet, StudentQrRecordView, StudentQrResolveView
+from apps.domains.attendance.services.qr import resolve
 from apps.domains.clinic.test_support import create_clinic_session_fixture, create_clinic_participant_fixture
 
 from apps.domains.enrollment.test_support import create_enrollment_fixture, create_session_enrollment_fixture
@@ -71,6 +72,23 @@ class AttendanceQrTests(TestCase):
         self.assertEqual(first.data["recorded_at"], second.data["recorded_at"])
         reloaded = self.post(StudentQrResolveView)
         self.assertEqual(reloaded.data["choices"][0]["status"], "PRESENT")
+
+    def test_class_choices_read_all_same_day_statuses_in_one_query(self):
+        sessions = [self.session]
+        for order in (2, 3):
+            session = create_session_fixture(lecture=self.lecture, order=order, title=f"차시 {order}", date="2026-10-31")
+            create_session_enrollment_fixture(tenant=self.tenant, session=session, enrollment=self.enrollment)
+            sessions.append(session)
+        Attendance.objects.create(tenant=self.tenant, session=sessions[1], enrollment=self.enrollment, status="ABSENT")
+        Attendance.objects.create(tenant=self.other, session=sessions[0], enrollment=self.enrollment, status="ABSENT")
+        recorded = self.post(target=sessions[2].pk)
+        self.assertEqual(recorded.status_code, 200, recorded.data)
+        with self.assertNumQueries(1):
+            rows = resolve(tenant=self.tenant, student=self.student, point=self.point)["choices"]
+        self.assertEqual([r["id"] for r in rows], [s.pk for s in sessions])
+        self.assertEqual([(r["status"], r["can_check_in"]) for r in rows],
+                         [("UNSET", True), ("ABSENT", False), ("PRESENT", True)])
+        self.assertEqual(rows[2]["checked_in_at"], recorded.data["checked_in_at"])
 
     def test_missing_attendance_is_created_only_for_registered_session(self):
         self.assertEqual(self.post().status_code, 200)

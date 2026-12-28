@@ -224,6 +224,63 @@ def check_student_reminder(tenant, session, enrollment, actor):
     transaction.set_rollback(True)
 
 
+def check_attendance_progress(tenant, password, admin, employee, enrollment):
+    """Use lesson two of the sealed two-student fixture, separate from alert deliveries."""
+    lesson = Session.objects.get(lecture=enrollment.lecture, order=2)
+    lesson.date = timezone.localdate()
+    lesson.save(update_fields=["date"])
+    row = Attendance.objects.create(tenant=tenant, session=lesson, enrollment=enrollment)
+    path = f"lectures/attendance/{row.pk}/"
+    day = lesson.date.isoformat()
+    sessions = f"lectures/sessions/?lecture={lesson.lecture_id}&date={day}"
+
+    # Another lesson can fall on the same day if the worker checks span midnight.
+    def target(items):
+        return [item for item in items if item["id"] == lesson.pk]
+
+    def progress(filled, total):
+        items = target(api(employee, "GET", sessions + "&include_progress=1"))
+        require([(item["attendance_filled"], item["attendance_total"]) for item in items] == [(filled, total)],
+                "Unexpected staff attendance progress.")
+
+    ordinary = target(api(admin, "GET", sessions))
+    require(len(ordinary) == 1 and "attendance_filled" not in ordinary[0] and "attendance_total" not in ordinary[0],
+            "Ordinary session list unexpectedly included progress.")
+    progress(0, 2)
+    schedules = f"lectures/sessions/{lesson.pk}/schedules/"
+    api(admin, "PUT", schedules, json={
+        "version": api(admin, "GET", schedules)["version"],
+        "schedules": [{"date": day, "label": "오전", "enrollment_ids": [enrollment.pk]}],
+    })
+    progress(0, 1)
+    point = api(admin, "POST", "lectures/attendance-qr/", 201, json={
+        "kind": "class", "label": "출결 검증", "lecture_id": lesson.lecture_id,
+    })
+    with requests.Session() as student:
+        require(_login(student, tenant, "ymath-qa-student-01", password) == enrollment.student.user_id,
+                "Attendance fixture login mismatch.")
+        token = {"token": point["token"]}
+        def qr_statuses():
+            choices = api(student, "POST", "student/attendance/qr/resolve/", json=token)["choices"]
+            return [choice["status"] for choice in target(choices)]
+
+        require(qr_statuses() == ["UNSET"], "QR roster mismatch.")
+        for retry in (False, True):
+            receipt = api(student, "POST", "student/attendance/qr/record/",
+                          json={**token, "action": "check_in", "target_id": lesson.pk})
+            require(receipt["already_recorded"] is retry, "QR repeat recorded twice.")
+        progress(1, 1)
+        require(qr_statuses() == ["PRESENT"], "Student QR readback mismatch.")
+        edit = {"status": "SECESSION", "secession_scope": "session", "memo": "차시 상담"}
+        api(admin, "PATCH", path, 400, json=edit)
+        progress(1, 1)
+        api(admin, "PATCH", path, json={**edit, "confirm_secession": True})
+        saved = api(employee, "GET", path)
+        require((saved["status"], saved["memo"]) == ("SECESSION", edit["memo"]), "Withdrawal memo missing.")
+        progress(0, 0)
+        require(not qr_statuses(), "Withdrawn lesson offered by QR.")
+
+
 def run(tenant, password, *, release, production_database):
     from apps.core.management.commands.verify_development_wrong_notes import check_boundary
 
@@ -435,6 +492,7 @@ def run(tenant, password, *, release, production_database):
         )
         redis, locks, _ = cache_state({"owner_id": owner_id(), "messages": [r["sqs_message_id"] for r in logs]})
         poll(lambda: redis.exists(*locks), lambda count: count == 0, lambda _: False, "Guide worker lock release", 30)
+        check_attendance_progress(tenant, password, admin, employee, first)
         membership.is_active = False
         membership.save(update_fields=["is_active"])
         try:
