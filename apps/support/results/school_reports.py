@@ -16,6 +16,7 @@ from apps.domains.enrollment.models import Enrollment
 from apps.domains.lectures.models import Lecture
 from apps.domains.results.models import StudentReportedScore
 from apps.domains.students.models import Student, StudentTag, Tag
+from apps.shared.utils.student_contact import contact_phone
 from apps.support.results.student_reported_scores import (
     lock_student_score_submission_references,
     owned_score_evidence,
@@ -430,23 +431,29 @@ def roster_page(tenant, term, roster, search=None, status=None, *, require_evide
         request_account_active=Exists(_account_access(tenant).filter(user_id=OuterRef("user_id"))),
         requested_at=Subquery(requests.order_by("-created_at").values("created_at")[:1]),
     ).only(
-        "id", "name", "grade", "phone",
+        "id", "name", "grade", "phone", "uses_identifier",
     ).order_by("name", "id")
 
 
-def roster_selection(roster):
-    eligible, remindable = [], []
+def roster_selection(roster, *, alimtalk_available=False):
+    eligible, remindable, alimtalk = [], [], []
     unavailable = 0
-    for pk, active, requested in roster.filter(report_submitted=False).values_list(
-        "pk", "request_account_active", "requested_at",
-    ):
+    fields = ["pk", "request_account_active", "requested_at"]
+    if alimtalk_available:
+        fields.extend(["phone", "uses_identifier", "report_evidence_required"])
+    for pk, active, requested, *contact in roster.filter(report_submitted=False).values_list(*fields):
         if not active:
             unavailable += 1
         elif requested:
             remindable.append(pk)
         else:
             eligible.append(pk)
+        if active and alimtalk_available:
+            phone, identifier, evidence_required = contact
+            if not identifier and not evidence_required and contact_phone(phone):
+                alimtalk.append(pk)
     return {
+        "alimtalk_eligible_ids": alimtalk,
         "eligible_ids": eligible, "remindable_ids": remindable,
         "already_requested_count": len(remindable), "unavailable_count": unavailable,
     }
@@ -480,7 +487,7 @@ def roster_entries(tenant, term, students, *, alimtalk_available=False):
             "can_request_alimtalk": (
                 alimtalk_available and student.request_account_active and not student.report_submitted
                 and not student.report_evidence_required
-                and len((student.phone or "").replace("-", "").strip()) >= 10
+                and not student.uses_identifier and bool(contact_phone(student.phone))
             ),
         }
         for student in students
@@ -519,7 +526,12 @@ def _missing_targets(tenant, term, student_ids, *, lock, require_evidence=False)
 def missing_student_accounts(tenant, term, student_ids, *, lock=False):
     """Alimtalk only supports the ordinary score request. Recheck even after preview."""
     missing = _missing_targets(tenant, term, student_ids, lock=lock)
-    return dict(missing.filter(report_evidence_required=False).values_list("id", "user_id"))
+    # School collection is for the student's own phone, including at student-first academies.
+    return {
+        pk: user_id for pk, user_id, phone in missing.filter(
+            report_evidence_required=False, uses_identifier=False,
+        ).values_list("id", "user_id", "phone") if contact_phone(phone)
+    }
 
 
 @transaction.atomic

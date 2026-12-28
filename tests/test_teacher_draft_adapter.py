@@ -47,10 +47,14 @@ class TeacherDraftTests(unittest.TestCase):
         self.assertEqual(read["model"], config.PROBLEM_TRANSCRIPTION_MODEL)
         self.assertFalse(read["store"] or grade["store"])
         self.assertNotIn("went", str(read))
-        self.assertEqual(read["input"][0]["content"][0]["text"], "{}")
-        self.assertTrue(read["input"][0]["content"][1]["image_url"].startswith("data:image/png;base64,"))
+        for request in (read, grade):
+            self.assertEqual([item["role"] for item in request["input"]], ["system", "user"])
+            self.assertIn("JSON", request["input"][0]["content"])
+            self.assertEqual(request["text"]["format"]["type"], "json_object")
+        self.assertEqual(read["input"][1]["content"][0]["text"], "{}")
+        self.assertTrue(read["input"][1]["content"][1]["image_url"].startswith("data:image/png;base64,"))
         self.assertEqual(grade["model"], config.PROBLEM_STUDIO_EXPLANATION_MODEL)
-        (content,) = grade["input"][0]["content"]
+        (content,) = grade["input"][1]["content"]
         self.assertEqual(json.loads(content["text"]), {**_GRADING, "transcript": "I goed home."})
         self.assertEqual(result, {"task": "grading", "score": 0, "confidence": "medium",
                                   "text": _SCORE["text"], "transcript": "I goed home."})
@@ -115,6 +119,24 @@ class TeacherDraftTests(unittest.TestCase):
             self.assertEqual(json.loads(model.call_args.args[1]), context)
             self.assertEqual(result["text"], "yesterday가 단서입니다.")
 
+    def test_confirmed_problem_is_read_in_isolation_for_feedback_and_reply(self):
+        for task, ctx in (("reply", {"question": "why?"}), ("feedback", {"assessment": "1번", "problem_number": 1})):
+            context = {**ctx, "problem_photo_confirmed": True}
+            with patch.object(adapter, "_request", side_effect=[
+                json.dumps(_READING), json.dumps({"text": "check tense"}),
+            ]) as model:
+                result = adapter.generate_teacher_draft(task, context, **_PHOTO)
+            self.assertEqual(result["transcript"], _READING["transcript"])
+            read, write = model.call_args_list
+            self.assertEqual(read.args[:3], ("problem_reading", "{}", b"handwriting"))
+            self.assertIsNone(write.args[2])
+            self.assertEqual(json.loads(write.args[1])["problem_text"], result["transcript"])
+            for bad in ({"readable": False}, {"confidence": "low"}, {"transcript": "010-0000-0000"}):
+                with patch.object(adapter, "_request", return_value=json.dumps({**_READING, **bad})) as model, \
+                     self.assertRaises(ValueError):
+                    adapter.generate_teacher_draft(task, context, **_PHOTO)
+                self.assertEqual(model.call_count, 1)
+
     def test_abstains_before_scoring_ambiguous_or_unreadable_answers(self):
         for change in ({"transcript": ""}, {"transcript": "I [판독 불가] home."}, {"unsafe": True},
                        {"confidence": "low"}, {"confidence": None}, {"readable": False}):
@@ -159,6 +181,59 @@ class TeacherDraftTests(unittest.TestCase):
                        {"location": "도서관"}, {"capacity": 0}, {"capacity": True}, {"capacity": 1000}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 draft("clinic", _CLINIC, {**_SESSION, **change})
+
+    def test_clinic_verifies_every_numeric_field_in_its_own_context(self):
+        context = {**_CLINIC, "instruction": "내일 16:00 201호 60분 정원 8명"}
+        session = {**_SESSION, "start_time": "16:00", "location": "201호", "capacity": 8}
+        result = draft("clinic", context, session)
+        self.assertEqual(result["text"], "2027-01-01 16:00 · 201호 · 60분 · 정원 8명")
+        for change in (
+            {"start_time": "19:00"}, {"duration_minutes": 90}, {"duration_minutes": 60.0},
+            {"capacity": 60}, {"capacity": 16}, {"capacity": 201}, {"capacity": 8.0}, {"capacity": None},
+            {"location": "01호"}, {"location": "호"}, {"location": "201"}, {"location": "내일"},
+            {"location": "60분"}, {"ambiguous": True}, {"unsafe": True}, {"confidence": "low"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                draft("clinic", context, {**session, **change})
+        without_count = {**_CLINIC, "instruction": "내일 16:00 201호 60분"}
+        self.assertIsNone(draft("clinic", without_count, {**session, "capacity": None})["capacity"])
+        with self.assertRaises(ValueError):
+            draft("clinic", without_count, {**session, "capacity": 60})
+        for extra in ("정원 제한 없음", "무제한", "정원 미정"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                draft("clinic", {**_CLINIC, "instruction": without_count["instruction"] + " " + extra},
+                      {**session, "capacity": None})
+        with self.assertRaises(ValueError):
+            draft("clinic", {**context, "instruction": "내일 16:00 201호 60분 정원 1명"}, {**session, "capacity": True})
+
+    def test_clinic_understands_korean_clocks_spans_and_ranges(self):
+        for text, start, duration, capacity in (
+            ("다음 주 토요일 오후 2시부터 60분, 201호, 정원 8명", "14:00", 60, 8),
+            ("내일 오후 네 시부터 다섯 시까지 201호에서 여덟 명으로 클리닉 잡아 주세요.", "16:00", 60, 8),
+            ("내일 오후 4시 반부터 1시간 30분 201호 정원 8", "16:30", 90, 8),
+            ("내일 오후 4시 30분부터 한 시간 반 201호 8인", "16:30", 90, 8),
+            ("내일 오전 11시~12시 201호", "11:00", 60, None),
+            ("내일 9:05~10:35 201호 90분", "09:05", 90, None),
+            ("2027-01-01 일정 16:00 201호 1시간", "16:00", 60, None),
+            ("내일 16시 60분 201호", "16:00", 60, None),
+        ):
+            with self.subTest(text=text):
+                session = {"date": "2027-01-09" if text.startswith("다음") else "2027-01-01",
+                           "location": "201호", "start_time": start, "duration_minutes": duration, "capacity": capacity}
+                result = draft("clinic", {**_CLINIC, "instruction": text}, session)
+                self.assertEqual({k: result[k] for k in session}, session)
+
+    def test_clinic_rejects_ambiguous_or_incomplete_schedules(self):
+        for text in (
+            "내일 18:30 3강의실 10명", "내일 60분 3강의실 10명", "내일 18:30 또는 19:30 3강의실 60분 10명",
+            "내일 18:30-19:31 3강의실 10명", "내일 18:30~19:30 90분 3강의실 10명",
+            "내일 18:30~19:30 3강의실 8~10명", "내일 18:30 60분 3강의실 8명 또는 10명",
+            "내일 18:30 60분 3강의실 또는 4강의실 10명", "내일 18:30 60분 제3강의실 10명",
+            "내일 토요일 18:30 60분 3강의실 10명", "내일 18:30 60분 또는 90분 3강의실 10명",
+            "내일 18:30까지 60분 3강의실 10명", "내일 18:30 60분 3강의실 1010명",
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                draft("clinic", {**_CLINIC, "instruction": text}, _SESSION)
 
     def test_bedrock_only_without_key_rejects_truncated_output(self):
         sdk = MagicMock()

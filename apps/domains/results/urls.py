@@ -62,6 +62,7 @@ from apps.domains.results.views.choice_analysis import ExamChoiceAnalysisView
 from apps.domains.results.views.scan_publication import AdminScanDecisionView, AdminScanPageView, StudentScanPageView
 from apps.domains.results.views.question_types import (
     ExamQuestionTypesView,
+    FeedbackContextView,
     QuestionTypeDetailView,
     QuestionTypeImportView,
     QuestionTypePreviewView,
@@ -196,6 +197,7 @@ urlpatterns = [
     path("admin/question-types/import/", QuestionTypeImportView.as_view()),
     path("admin/exams/<int:exam_id>/question-types/", ExamQuestionTypesView.as_view()),
     path("admin/exams/<int:exam_id>/question-types/report/", QuestionTypeReportView.as_view()),
+    path("admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/feedback-context/", FeedbackContextView.as_view()),
     path(
         "admin/exams/<int:exam_id>/questions/<int:question_id>/wrong-distribution/",
         ExamQuestionWrongDistributionView.as_view(),

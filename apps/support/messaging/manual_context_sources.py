@@ -10,7 +10,7 @@ from apps.domains.clinic.services.lifecycle import (
     build_session_change_notification_context,
     session_change_notice_student_ids,
 )
-from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
+from apps.domains.messaging.policy import SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER
 
 CLINIC_SESSION_CHANGE_CONTEXT_SOURCE = "clinic_session_change"
 
@@ -72,18 +72,32 @@ def resolve_manual_notification_context_source(
              "차시명": homework.session.title or homework.session.display_label},
         )
 
-    if source_type == SCHOOL_REPORT_REQUEST_TRIGGER:
+    if source_type in (SCHOOL_REPORT_REQUEST_TRIGGER, SCHOOL_REPORT_MEMO):
         if trigger != SCHOOL_REPORT_REQUEST_TRIGGER:
             raise ManualContextSourceError("학교 성적 취합 자료는 제출 요청에만 사용할 수 있습니다.")
-        from apps.support.messaging.school_report_requests import school_report_preview_context
+        from apps.support.messaging.school_report_requests import (
+            requested_today, school_report_preview_context, validate_memo,
+        )
 
         try:
             term, student_ids, context = school_report_preview_context(tenant, context_source)
+            source = term.as_dict()
+            prior = requested_today(tenant, term, student_ids)
+            if "reviewed_today_ids" in context_source:
+                reviewed = context_source["reviewed_today_ids"]
+                if (not isinstance(reviewed, list) or any(type(pk) is not int for pk in reviewed)
+                        or {str(pk) for pk in reviewed} != set(prior)):
+                    raise ValueError("오늘 알림톡을 요청한 학생이 바뀌었습니다. 명단을 다시 확인해 주세요.")
+            source["prior_admissions"] = prior
+            if source_type == SCHOOL_REPORT_MEMO:
+                source["teacher_memo"] = validate_memo(context_source.get("teacher_memo"))
+            elif "teacher_memo" in context_source:
+                raise ManualContextSourceError("직접 작성을 선택한 뒤 문구를 입력해 주세요.")
         except ValidationError as exc:
             raise ManualContextSourceError("요청 대상 학생을 다시 선택해 주세요.") from exc
         except ValueError as exc:
             raise ManualContextSourceError(str(exc)) from exc
-        return ManualContextSourceResult(student_ids, context, school_report_term=term.as_dict())
+        return ManualContextSourceResult(student_ids, context, school_report_term=source)
 
     if source_type != CLINIC_SESSION_CHANGE_CONTEXT_SOURCE:
         raise ManualContextSourceError("지원하지 않는 context_source입니다.")
