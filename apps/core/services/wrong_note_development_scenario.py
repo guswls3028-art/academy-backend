@@ -1094,7 +1094,7 @@ def run(tenant, password):
         from apps.core.services.teacher_draft_development_scenario import verify_teacher_drafts
         feedback = api(http, "GET", f"results/admin/exams/{exam.pk}/enrollments/{enrollments[0].pk}/feedback-context/")
         require(set(feedback) == {"history", "references"}, "Unexpected feedback preview")
-        custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal)
+        custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal, lessons[0])
         require(grading_state() == before, "Form printing changed the approved keys or student grades")
 
         def verify_first_print():

@@ -274,7 +274,7 @@ class TeacherOpsExecutionStatusView(APIView):
             tenant=request.tenant,
             actor_user=request.user,
         ).first()
-        if receipt is None:
+        if receipt is None or (receipt.result or {}).get("kind") == "notice":
             return Response({"detail": "실행 결과를 찾지 못했습니다."}, status=status.HTTP_404_NOT_FOUND)
         result = dict(receipt.result or {})
         rows = []

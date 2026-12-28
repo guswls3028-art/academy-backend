@@ -989,6 +989,7 @@ class Command(BaseCommand):
         notification_ids = Command._delete_clinic_mock_receipts(tenant, {str(pk) for pk in retired_ids})
         from apps.core.services.development_qa_weekly_receipts import deleted_mock_receipts
         started = Command._scenario_ownership_start(tenant)
+        Command._delete_reviewed_notice_receipts(tenant, started)
         guide_ids = deleted_mock_receipts(tenant, started)
         feedback_ids, feedback_count = Command._delete_feedback_notifications(tenant, started)
         audit_ids = set(OpsAuditLog.objects.filter(target_tenant=tenant)
@@ -1019,6 +1020,34 @@ class Command(BaseCommand):
             evidence["deleted"]["weekly_mock_receipts"] = len(guide_ids)
         evidence["deleted"]["retired_staff_users"] = len(retired_ids)
         return evidence
+
+    @staticmethod
+    def _delete_reviewed_notice_receipts(tenant, started):
+        """The teacher receipt protects its actor, even inside a disposable tenant cascade."""
+        model = apps.get_model("teacher_app", "TeacherOpsExecution")
+        receipts = model.objects.select_for_update().filter(tenant=tenant, result__kind="notice")
+        owned = list(receipts.order_by("pk"))
+        if not owned:
+            return
+        if not started or not SCENARIO_CODE_RE.fullmatch(tenant.code):
+            raise CommandError("Teacher notice cleanup requires an exact QA ownership seal.")
+        ids = [row.pk for row in owned]
+        audits = OpsAuditLog.objects.select_for_update().filter(
+            target_tenant=tenant, action="teacher.assistant.notice", result="success", created_at__gte=started,
+            actor_user__tenant=tenant, payload__execution_id__in=[str(pk) for pk in ids],
+        )
+        matches = list(audits.order_by("pk"))
+        evidence = {(a.payload["execution_id"], a.actor_user_id, a.payload.get("post_id")) for a in matches}
+        if len(matches) != len(ids) or any(
+            r.created_at < started or r.status != "succeeded" or not r.result.get("post_id")
+            or (str(r.pk), r.actor_user_id, r.result["post_id"]) not in evidence for r in owned
+        ):
+            raise CommandError("Teacher notice evidence differs from the sealed QA scenario.")
+        audit_ids = [row.pk for row in matches]
+        if (receipts.filter(pk__in=ids).delete()[0] != len(ids)
+                or audits.filter(pk__in=audit_ids).delete()[0] != len(audit_ids)
+                or model.objects.filter(pk__in=ids).exists() or OpsAuditLog.objects.filter(pk__in=audit_ids).exists()):
+            raise CommandError("Teacher notice receipt cleanup was incomplete.")
 
     @staticmethod
     def _delete_feedback_notifications(tenant, started):

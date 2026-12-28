@@ -8,6 +8,21 @@ import numpy as np
 _PRINTED = re.compile(r"H1:[1-9][0-9]{0,18}:[A-F0-9]{14}:[1-4][234]:[A-F0-9]{20}")
 
 
+def _marker_samples(gray, region):
+    yield region
+    for scale in (1.5, .75):
+        yield cv2.resize(region, None, fx=scale, fy=scale)
+    # The printed 26 mm square starts at (12, 20) on landscape A4. After
+    # the tolerant scan crops fail, exclude the nearby page number and text.
+    # Changing pixel sampling recovers patterns that lose a finder at 200 dpi.
+    height, width = gray.shape[:2]
+    square = gray[round(height * 18 / 210):round(height * 48 / 210),
+                  round(width * 10 / 297):round(width * 40 / 297)]
+    if square.size >= 100:
+        yield cv2.resize(square, (189, 189), interpolation=cv2.INTER_AREA)  # 30 mm at 160 dpi
+        yield cv2.GaussianBlur(square, (5, 5), 1)
+
+
 def _read_marker(gray):
     height, width = gray.shape[:2]
     region = gray[round(height * .065):round(height * .26), round(width * .018):round(width * .157)]
@@ -17,8 +32,7 @@ def _read_marker(gray):
     if np.count_nonzero(region < 100) < region.size * .035:
         return ""
     detector = cv2.QRCodeDetector()
-    for scale in (1, 1.5, .75):
-        sample = region if scale == 1 else cv2.resize(region, None, fx=scale, fy=scale)
+    for sample in _marker_samples(gray, region):
         try:
             value, _, _ = detector.detectAndDecode(sample)
         except (cv2.error, UnicodeError):

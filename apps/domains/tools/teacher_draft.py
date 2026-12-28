@@ -26,11 +26,11 @@ from apps.core.permissions import TenantResolvedAndStaff
 from apps.core.services.learning_features import learning_features_enabled
 from apps.infrastructure.storage.r2 import delete_object_r2_storage, upload_fileobj_to_r2_storage
 from apps.support.tools.ai_dependencies import dispatch_tools_ai_job
-from apps.shared.contracts.teacher_draft import contains_contact, validated_criteria
+from apps.shared.contracts.teacher_draft import contains_contact, safe_assistant_instruction, validated_criteria
 
 logger = logging.getLogger(__name__)
 JOB = "teacher_draft"
-TASKS = ("feedback", "grading", "reply", "clinic")
+TASKS = ("feedback", "grading", "reply", "clinic", "assistant")
 FAILED = {"FAILED", "REJECTED_BAD_INPUT", "FALLBACK_TO_GPU", "REVIEW_REQUIRED"}
 
 
@@ -44,6 +44,11 @@ def plain(value, limit, *, optional=False):
 
 
 def context_for(task, data):
+    if task == "assistant":
+        instruction = plain(data.get("instruction"), 1000)
+        if not safe_assistant_instruction(instruction):
+            raise ValidationError({"detail": "파일·링크는 해당 작업에서 선택하고 개인정보와 비밀번호는 제외해 주세요."})
+        return {"instruction": instruction, "today": datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()}
     if task in ("feedback", "reply"):
         key, limit = ("assessment", 8000) if task == "feedback" else ("question", 4000)
         context = {key: plain(data.get(key), limit), "note": plain(data.get("note", ""), 1500, optional=True)}
@@ -126,15 +131,15 @@ class TeacherDraftCreate(TeacherDraftBase):
                     data.get("problem_number"))
                 if not re.search(rf"(?<!\d){context['problem_number']}\s*번", context["assessment"]):
                     raise ValidationError({"detail": "성적 요약에 있는 문항 번호를 적어 주세요."})
-        if task == "clinic" and request.FILES:
-            raise ValidationError({"detail": "일정에는 사진을 첨부할 수 없습니다."})
+        if task in ("clinic", "assistant") and request.FILES:
+            raise ValidationError({"detail": "이 요청에는 파일을 첨부할 수 없습니다."})
         if task == "grading" or request.FILES:
             if set(request.FILES) != {"image"} or len(request.FILES.getlist("image")) != 1:
                 raise ValidationError({"detail": "검토할 사진을 한 장씩 요청해 주세요."})
             body["photo"] = photo_input(request.FILES.get("image"))
         tenant, owner = str(request.tenant.pk), str(request.user.pk)
         lock = f"teacher-draft:{tenant}:{owner}:{task}"
-        if not cache.add(lock, "1", timeout=5):
+        if not cache.add(lock, "1", timeout=2 if task == "assistant" else 5):
             return Response({"detail": "같은 작업을 시작했습니다. 잠시 후 다시 시도해 주세요."}, status=429)
         key = f"tenants/{tenant}/tools/teacher-draft/tmp/{uuid.uuid4().hex}.json"
         try:
@@ -169,6 +174,8 @@ class TeacherDraftStatus(TeacherDraftBase):
                     and stored.get("task") == job.payload.get("task") and stored.get("text")):
                 fields = {"task", "text", "review_status", "transcript", "score", "confidence",
                           "date", "start_time", "duration_minutes", "location", "capacity"}
+                if stored["task"] == "assistant":
+                    fields = {"task", "text", "review_status", "intent", "destination", "date", "title", "content"}
                 result = {k: v for k, v in stored.items() if k in fields}
                 if stored["task"] == "grading" and isinstance(stored.get("breakdown"), list):
                     result["breakdown"] = [

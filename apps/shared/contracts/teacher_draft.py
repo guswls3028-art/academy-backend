@@ -1,5 +1,6 @@
 """Only opaque, tenant-owned input references may travel through the AI queue."""
 import re
+from datetime import date
 from decimal import Decimal
 
 
@@ -17,6 +18,28 @@ def contains_contact(value: str) -> bool:
         r"(?<!\d)01[016789][ .-]?\d{3,4}[ .-]?\d{4}(?!\d)|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)\d{6}-[1-8]\d{6}(?!\d)",
         value,
     ))
+
+
+def safe_assistant_instruction(value) -> bool:
+    """Files, shared links and account details stay in the local task flows."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 1000 or contains_contact(value):
+        return False
+
+    def without_date(match):
+        try:
+            date.fromisoformat(match[0])
+        except ValueError:
+            return match[0]
+        return " "
+
+    # Apply the same contact guard to direct API callers and recovered queue inputs.
+    redacted = re.sub(r"(?<![\d.-])20\d\d-\d\d-\d\d(?![\d.-])", without_date, value)
+    return not re.search(
+        r"[\x00-\x08\x0b\x0c\x0e-\x1f@\\]|://|www\.|(?:youtu\.be|youtube\.com|drive\.google\.com)/"
+        r"|(?:^|\s)[\w-]+\.[a-z]{2,}\b|\.(?:mov|mp4|mkv|avi|m4v|webm|wmv|mts|jpg|png|heic|pdf)\b"
+        r"|[a-z]:/|(?:^|\s)(?:~?/|\.\.?/)\S+|(?:비밀\s*번호|연락처|패스워드|암호|password|bearer)\s*[:= ]"
+        r"|\d(?:[.\s()+-]*\d){7,}", redacted, re.I,
+    )
 
 
 def points(value) -> Decimal:

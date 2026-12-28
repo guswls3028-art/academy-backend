@@ -4341,6 +4341,19 @@
         ],
         "type": "object"
       },
+      "ConfirmationRequest": {
+        "properties": {
+          "token": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "CorrectionStatusEnum": {
         "description": "* `PENDING` - PENDING\n* `COMPLETED` - COMPLETED\n* `NOT_REQUIRED` - NOT_REQUIRED",
         "enum": [
@@ -10794,6 +10807,40 @@
           "ppurio"
         ],
         "type": "string"
+      },
+      "NoticeInputRequest": {
+        "properties": {
+          "content": {
+            "maxLength": 3000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "lecture_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "lecture_id",
+          "session_id",
+          "title"
+        ],
+        "type": "object"
       },
       "NotificationLogListResponse": {
         "properties": {
@@ -77040,6 +77087,84 @@
         ],
         "tags": [
           "Surveys"
+        ]
+      }
+    },
+    "/api/v1/teacher-app/assistant/notices/confirm/": {
+      "post": {
+        "operationId": "teacher_app_assistant_notices_confirm_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
+        ]
+      }
+    },
+    "/api/v1/teacher-app/assistant/notices/preview/": {
+      "post": {
+        "operationId": "teacher_app_assistant_notices_preview_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticeInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "teacher-app"
         ]
       }
     },

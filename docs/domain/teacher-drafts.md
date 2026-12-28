@@ -31,9 +31,50 @@
 사진이 없는 기존 요청도 유지한다. OpenAI JSON 응답 요청의 입력 메시지에 형식 지시를 포함한다.
 모델 오류·잘린 응답은 저장 가능한 제안으로 취급하지 않는다.
 
-`POST /api/v1/tools/teacher-drafts/jobs/`의 task는 feedback, grading, reply, clinic이다. 개인정보 제외 확인은 필수다. 전화번호·이메일 등은 추가로 검사하되 교사가 사진과 자유 입력의 인적 사항도 제거한다. 서버는 임시 입력을 테넌트별 저장소에 두고 불투명 참조만 basic AI 큐에 넣는다. 같은 작성자의 같은 종류 중복 요청은 5초 동안 제한한다. 워커는 학원과 요청자의 현재 멤버십을 다시 확인하고 AI 사용량을 기록한다. 서술형은 두 호출분을 예약한다. 원본은 발행 실패나 소비 종료 후 정리하고 작업의 입력 키도 지운다.
+`POST /api/v1/tools/teacher-drafts/jobs/`의 task는 feedback, grading, reply, clinic, assistant이다. 개인정보 제외 확인은 필수다. 전화번호·이메일 등은 추가로 검사하되 교사가 사진과 자유 입력의 인적 사항도 제거한다. 서버는 임시 입력을 테넌트별 저장소에 두고 불투명 참조만 basic AI 큐에 넣는다. 같은 작성자의 같은 종류 중복 요청은 5초 동안 제한한다(assistant는 2초). 워커는 학원과 요청자의 현재 멤버십을 다시 확인하고 AI 사용량을 기록한다. 서술형은 두 호출분을 예약한다. 원본은 발행 실패나 소비 종료 후 정리하고 작업의 입력 키도 지운다.
 
 `GET /api/v1/tools/teacher-drafts/jobs/{job_id}/`는 같은 학원·요청자에게만 저장한 검토 결과를 반환한다. 공통 진행률·상태 조회로 초안을 읽을 수 없다. 결과는 기존 AI 결과 보관 정책을 따르고 공용 Redis에는 본문을 넣지 않는다. 실패 시 민감한 원인 대신 재입력·재요청을 제공한다. 재전송이나 큐 중복 소비로 성적·게시물·일정이 만들어지지 않는다. 공개·점수 저장·답변 등록·일정 생성은 각 업무의 기존 검증과 저장 경로를 거친다.
+
+## 선생앱 AI 업무 도우미 (Beta)
+
+[선생앱의 업무 도우미](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/TEACHER-TOOLS.md)는
+활성 학원의 원장·관리자·강사·직원이 자연어로 업무를 고르고 앱에서 대상을 검토하도록 돕는다.
+로그인한 학원과 현재 권한이 기준이다. 모델에 DB 접근 권한이나 게시·채점 권한을 주지 않는다.
+
+- 자유 입력은 `task=assistant`, `instruction` 1~1,000자, `privacy_confirmed=true`로 보낸다.
+  API와 워커는 연락처·주요 경로·링크 패턴을 거부한다. 이름 등 모든 개인정보가 자동 차단되지는 않는다.
+  문장에 파일이나 계정 정보를 넣지 않는다. 첨부 파일이나 게시 대상을 모델이 선택할 수 없다.
+  OpenAI 사용 시 GPT-6 Luna에 문장과 한국 기준 날짜를 보내며 키 미설정 시 기존 Bedrock 경로를 쓴다.
+  기존 teacher_draft 사용량에 합산하고, 공급자 응답에 사용량이 있으면 `teacher_assistant_usage`에
+  학원 ID·모델·입출력 토큰 수만 기록한다. 공급자별 실제 요금은 별도다.
+- 결과의 `intent`는 clinic_roster, notice, video, omr, student, today, manage, help 중 하나다.
+  명단의 기준일은 서버가 원문에서 확인한다. 모호하면 날짜를 직접 고른다.
+  manage는 공지·영상·출결·성적·클리닉·학생의 기존 관리 화면으로만 연결한다.
+  모델이 제안한 경로, 객체 ID, 실행 또는 성공 주장은 사용하지 않는다. 검토 후 변경·삭제는 기존 도메인 권한과 보호 규칙을 따른다.
+- 빠른 업무 선택에는 외부 모델이 필요 없다. 명단은 `session_date`, `status=booked`로 조회한다.
+  학생 등록은 [사진 업무 도우미](teacher-ops-assistant.md), 답안지 판독·채점은 [OMR](omr.md),
+  영상 파일과 YouTube 링크는 기존 차시별 영상 API가 담당한다. 첨부나 원격 파일이 모델 입력으로 들어가지 않는다.
+  일반적인 기기 경로의 무단 열람이나 서버의 외부 URL 다운로드는 지원하지 않는다.
+
+### 강의 공지 게시
+
+1. `POST /api/v1/teacher-app/assistant/notices/preview/`에 강의·차시 ID와 제목·본문을 보낸다.
+   강의 전체를 선택하면 session_id를 명시적으로 null로 보낸다. 활성 일반 강의만 가능하며
+   시스템 전환 전의 ‘전체공개영상’ 강의도 제외한다.
+   차시 지정은 게시 위치를 정한다. [커뮤니티](community.md)의 기존 공개 범위에 따라
+   해당 강의의 전체 수강생과 연결된 학부모가 볼 수 있다. 전체 학원 공지로 확대하지 않는다.
+2. 검토 결과는 학원·작성자·대상·문안·일회성 실행 ID에 묶인 30분 유효 서명이다.
+   `POST /api/v1/teacher-app/assistant/notices/confirm/`은 이 token을 받아 재검증한다.
+   대상이 달라지면 새로 검토한다. 미리보기와 확정 모두 해당 학원의 커뮤니티 작성 제한을 적용한다.
+   커뮤니티 서비스가 평문 공지와 한 개의 노드 매핑을 생성하고,
+   감사 기록 및 TeacherOpsExecution과 같은 트랜잭션에 저장한다. 별도 알림톡은 보내지 않는다.
+3. 응답 유실 시 같은 token으로 재확인하면 기존 post_id를 반환한다. 새 검토는 별개 요청이므로
+   만료·새로고침 후에는 게시 목록을 먼저 확인한다. 감사·실행 기록에 원문과 서명을 남기지 않는다.
+
+검증은 `tests/test_teacher_assistant.py`의 권한·동시성·공개 범위·롤백 검사와
+격리 개발의 `verify_teacher_drafts`에서 수행한다. 개발 환경에서는 합성 학원 소유 증명과 일치하는
+게시 영수증·감사 기록만 보호된 계정 삭제 전에 대조·정리한다. 프런트의 교사 성적·OMR 실사용 검사에서
+명단, 공지 게시 후 학생 열람, 영상 등록과 채점 후 학생·학부모 조회를 확인한다.
 
 ## 부분점수와 교사 검토 해설
 
@@ -60,4 +101,4 @@
   요청한다. 개인정보 패턴이나 링크가 섞인 제안은 그대로 보여주지 않는다. 모든 결과는
   검토용이며 내용의 사실 여부와 공개 여부는 교사가 직접 확인한다.
 
-검증은 tests/test_teacher_draft_adapter.py, tests/test_teacher_draft_jobs.py, apps/domains/results/tests/test_question_types.py와 격리 개발 환경의 verify_development_wrong_notes에서 수행한다. 개발 검증은 일회용 학원과 전용 DB에서 공급자 응답만 대체해 네 종류의 실작업, 재조회와 SQS 처리 확인, 정리 결과를 검사한다. 실제 모델 검증에는 합성 문제·답안만 사용한다. 합성 글꼴 검사는 학생 필체 인식률을 보장하지 않는다. 사용 화면은 [프런트 운영 문서](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/TENANT-BRANDING.md)에서 관리한다.
+검증은 tests/test_teacher_draft_adapter.py, tests/test_teacher_draft_jobs.py, apps/domains/results/tests/test_question_types.py와 격리 개발 환경의 verify_development_wrong_notes에서 수행한다. 개발 검증은 일회용 학원과 전용 DB에서 공급자 응답만 대체해 다섯 종류의 실작업, 재조회와 SQS 처리 확인, 정리 결과를 검사한다. 실제 모델 검증에는 합성 문제·답안만 사용한다. 합성 글꼴 검사는 학생 필체 인식률을 보장하지 않는다. 사용 화면은 [프런트 운영 문서](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/TENANT-BRANDING.md)에서 관리한다.

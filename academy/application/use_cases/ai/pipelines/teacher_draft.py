@@ -25,7 +25,7 @@ def handle_teacher_draft(job):
     key = owned_input(payload, job.tenant_id)
     task = payload.get("task")
     user_id = payload.get("request_user_id")
-    if not key or not str(user_id or "").isdecimal() or task not in ("grading", "feedback", "reply", "clinic"):
+    if not key or not str(user_id or "").isdecimal() or task not in ("grading", "feedback", "reply", "clinic", "assistant"):
         return AIResult.failed(job.id, "invalid teacher draft")
     previous = get_current_tenant()
     path = None

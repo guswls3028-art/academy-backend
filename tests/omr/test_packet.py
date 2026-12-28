@@ -54,6 +54,28 @@ def test_different_families_exams_and_replaced_structure_fail_closed():
             validate_front(invalid, **scope)
 
 
+@pytest.mark.parametrize("printed", [
+    ["H1:2937:AF37307DDD400E:13:2649B2C9D570D58A2438",
+     "H1:2937:AF37307DDD400E:23:B53EFD3704E38871AD9E",
+     "H1:2937:AF37307DDD400E:33:B1A27CE842F474EFD50C"],
+    ["H1:2937:B2525E55CF0B7B:13:A73269361530FF47B158",
+     "H1:2937:B2525E55CF0B7B:23:B292D3D9E3893D679523",
+     "H1:2937:B2525E55CF0B7B:33:300D6A00A1AF01E29093"],
+    ["H1:2937:DEBD790E581DA5:13:DFAAE33771A77D6819D1",
+     "H1:2937:DEBD790E581DA5:23:2D569F506AD78B312486",
+     "H1:2937:DEBD790E581DA5:33:A16F1A1C661B59A77EAD"],
+])
+def test_printed_marker_sampling_does_not_skip_order_validation(tmp_path, printed):
+    # Synthetic QR patterns missed at the original 200 dpi decoder scales.
+    doc = OMRDocument(exam_title="OMR test", mc_count=20, essay_count=2, choice_symbols="latin")
+    path = tmp_path / "synthetic.pdf"
+    path.write_bytes(render_packets(doc, [printed]))
+    _, details = _load_omr_image_bgr(str(path), packet=printed)
+    assert details["pdf_page_count"] == 3
+    with pytest.raises(ValueError):
+        _load_omr_image_bgr(str(path), packet=[printed[0], printed[2], printed[1]])
+
+
 def test_order_and_missing_versus_single_page_contract(tmp_path):
     doc, (first, second) = _paper()
     path = tmp_path / "exam.pdf"
