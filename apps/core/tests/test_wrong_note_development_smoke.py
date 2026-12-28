@@ -99,6 +99,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         enrollment = Enrollment.objects.get(
             tenant=tenant, lecture__title="공통수학2 정규반", student__ps_number="QA-0001",
         )
+        enrollment.lecture.sessions.filter(order=1).update(date=timezone.localdate())
         request = requests.Session.request
 
         def loopback(http, method, url, **kwargs):
