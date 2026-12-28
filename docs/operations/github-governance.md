@@ -40,6 +40,27 @@ Backend Quality Gate는 PR의 정확한 base→merge diff를 rename 탐지 없�
 테스트·코드·의존성·실행 스크립트와 YAML/JSON SSOT 입력은 전체 앱·DB 검증을
 실행한다. 분류 실패나 누락된 출력은 문서 변경으로 인정하지 않는다.
 
+### 백엔드 병렬 회귀 검사
+
+배포 후보를 기다리는 시간을 줄이기 위해 Django와 PostgreSQL에서 각각 두 개의
+독립 실행기를 사용한다. `domains`는 `apps/domains`를 맡고, `integration`은
+`apps/api`, `apps/billing`, `apps/core`, `apps/shared`, `apps/support` 및 `tests`를 맡는다.
+PostgreSQL은 실행기별 전용 pgvector DB에서 연결 대상을 확인한 뒤 검사한다.
+기본 수집 규칙 밖의 `apps/domains/tools/problem_studio/test_conversions.py`도
+PostgreSQL의 `domains`에서 명시적으로 실행한다. 두 결과는
+`postgresql-test-results-domains`, `postgresql-test-results-integration`의
+`postgresql.xml`로 7일간 보관한다.
+
+Django의 기본 동작 검사는 `integration`에서 먼저 실행하고 나머지 수집에서
+그 두 파일만 제외한다. 기존 필수 검사는 두 그룹의 커버리지 파일을 모두 받아
+합친 뒤 60.5% 기준을 적용한다. 중간 파일은 하루 동안 보관한다. 한 그룹이
+실패해도 다른 그룹의 검사를 마치며, 실행 실패나 결과 누락은 성공으로 처리하지
+않는다. 실패 원인을 고친 뒤 다시 실행한다. 중간 파일이 만료되면 전체 검사를
+다시 실행한다. 문서만 바뀌어 회귀 검사를 생략할 때는 PostgreSQL 서버를 띄우지 않는다.
+
+필수 검사 이름과 배포 후보 검증 절차는 유지한다. `tests/test_test_suite_governance.py`와
+`scripts/v1/test-workflow-governance-contract.ps1`이 검사 범위와 의존 관계를 검증한다.
+
 개인 계정 소유 저장소 ruleset은 소유 조직에 속하지 않은 GitHub App을 bypass
 actor로 받을 수 없다. 따라서 백엔드 `academy-main-governance`의 유일한 bypass는
 `academy-release-manifest-actions` write deploy key이고, private key는 값 조회 없이
