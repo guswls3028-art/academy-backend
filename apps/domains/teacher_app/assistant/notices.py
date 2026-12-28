@@ -20,7 +20,7 @@ from apps.core.services.learning_features import learning_features_enabled
 from apps.core.services.tenant_access import STAFF_ROLES
 from apps.domains.teacher_app.models import TeacherOpsExecution
 from apps.support.teacher_app.notice_dependencies import (
-    CommunityService, Lecture, PostMapping, ScopeNode, Session,
+    CommunityService, CommunityUserBlock, Lecture, PostMapping, ScopeNode, Session,
     ensure_scope_node_for_lecture, ensure_scope_node_for_session, sanitize_html,
 )
 
@@ -74,6 +74,11 @@ def _resolve(tenant, data, *, lock):
     return lecture, lesson, target
 
 
+def _check_community_access(tenant, actor):
+    if CommunityUserBlock.objects.filter(tenant=tenant, user=actor).exists():
+        raise PermissionDenied({"detail": "학원 운영진에 의해 커뮤니티 활동이 제한되었습니다.", "code": "user_blocked"})
+
+
 class NoticeBase(APIView):
     permission_classes = (IsAuthenticated, TenantResolvedAndStaff)
     parser_classes = (JSONParser,)
@@ -92,6 +97,7 @@ class NoticeBase(APIView):
 class NoticePreview(NoticeBase):
     @extend_schema(request=NoticeInput, responses=OpenApiTypes.OBJECT, tags=["teacher-app"])
     def post(self, request):
+        _check_community_access(request.tenant, request.user)
         serializer = NoticeInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -144,6 +150,7 @@ class NoticeConfirm(NoticeBase):
                     tenant=tenant, user=actor, is_active=True, role__in=STAFF_ROLES,
                 ).exists()):
             raise PermissionDenied()
+        _check_community_access(tenant, actor)
         digest = proposal_digest(payload)
         receipt, created = TeacherOpsExecution.objects.select_for_update().get_or_create(
             id=payload["nonce"],

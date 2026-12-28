@@ -16,7 +16,7 @@ from academy.adapters.ai import teacher_draft
 from apps.core.management.commands.setup_ymath_realuse_scenario import Command
 from apps.core.models import OpsAuditLog, Tenant, TenantMembership
 from apps.domains.community.api.views.post_views import PostViewSet
-from apps.domains.community.models import PostEntity, PostMapping
+from apps.domains.community.models import CommunityUserBlock, PostEntity, PostMapping
 from apps.domains.enrollment.models import Enrollment
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.students.models import Student
@@ -184,6 +184,16 @@ class TeacherAssistantTests(NoticeFixture, TestCase):
         self.assertFalse(PostEntity.objects.exists())
         self.assertFalse(TeacherOpsExecution.objects.exists())
         self.assertEqual(self.call(NoticeConfirm, token).status_code, 200)
+
+    def test_community_block_after_preview_also_stops_confirmation(self):
+        token = self.preview()
+        block = CommunityUserBlock.objects.create(tenant=self.tenant, user=self.teacher)
+        self.assertEqual(self.call(NoticePreview, self.data).status_code, 403)
+        self.assertEqual(self.call(NoticeConfirm, token).status_code, 403)
+        self.assertFalse(TeacherOpsExecution.objects.exists())
+        self.assertFalse(PostEntity.objects.exists())
+        block.delete()
+        self.assertEqual(self.call(NoticeConfirm, self.preview()).status_code, 200)
 
     def test_no_upload_or_link_in_remote_planner(self):
         with patch.object(tool, "upload_fileobj_to_r2_storage") as upload:
