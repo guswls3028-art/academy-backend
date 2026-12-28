@@ -36,6 +36,7 @@ class PlannerTests(SimpleTestCase):
         self.assertEqual(result["date"], "2027-01-01")
         self.assertEqual(set(result), {"task", "intent", "date", "text"})
         self.assertNotIn("완료", result["text"])
+        self.assertEqual(self.plan("2027-01-02 클리닉 예약", intent="clinic_roster")["date"], "2027-01-02")
         for text in ("클리닉 예약자", "오늘과 내일 명단", "2월 31일"):
             self.assertNotIn("date", self.plan(text, intent="clinic_roster", date="2027-01-01"))
         self.assertEqual(self.plan("삭제", intent="delete")["intent"], "help")
@@ -58,7 +59,8 @@ class PlannerTests(SimpleTestCase):
                 self.plan("공지", intent="notice", content=bad)
         with patch.object(teacher_draft, "_request") as request:
             for value in ("https://example.org/a?token=private", "D:\\folder", "/home/student",
-                          "01012345678", "person@example.org", "password: abc"):
+                          "01012345678", "person@example.org", "password: abc", "02-1234-5678",
+                          "folder\\student.mp4", "example.org/secret", "010 1234 5678", "강의자료.mp4"):
                 with self.assertRaises(ValueError):
                     teacher_draft.generate_teacher_draft("assistant", {"instruction": value, "today": "2026-12-28"})
             request.assert_not_called()
@@ -158,6 +160,13 @@ class TeacherAssistantTests(NoticeFixture, TestCase):
         node = PostMapping.objects.get().node
         self.assertEqual(node.lecture_id, self.lecture.pk)
         self.assertIsNone(node.session_id)
+
+    def test_legacy_public_video_container_never_becomes_a_notice_target(self):
+        token = self.preview()
+        Lecture.objects.filter(pk=self.lecture.pk).update(name="전체 공개 영상")
+        self.assertEqual(self.call(NoticePreview, self.data).status_code, 404)
+        self.assertEqual(self.call(NoticeConfirm, token).status_code, 404)
+        self.assertFalse(PostEntity.objects.exists())
 
     def test_wrong_target_actor_expiry_and_changed_session_fail_closed(self):
         other = Tenant.objects.create(name="Other", code="qa-other-agent")

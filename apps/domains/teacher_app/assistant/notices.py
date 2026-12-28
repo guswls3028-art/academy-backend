@@ -58,7 +58,9 @@ def _resolve(tenant, data, *, lock):
         lectures = lectures.select_for_update()
         sessions = sessions.select_for_update()
     lecture = lectures.filter(pk=data["lecture_id"]).first()
-    if not lecture:
+    # Older public-video containers may not have been promoted to is_system yet.
+    if not lecture or any("".join((field or "").split()) == "전체공개영상"
+                          for field in (lecture.title, lecture.name)):
         raise NotFound("강의를 다시 선택해 주세요.")
     lesson = None
     if data["session_id"] is not None:
