@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff
-from apps.support.messaging.school_report_requests import memo_route, school_report_alimtalk_available
+from apps.support.messaging.school_report_requests import memo_route, requested_today, school_report_alimtalk_available
 from apps.support.results.school_reports import (
     MOCK_SOURCES,
     SCHOOL,
@@ -209,6 +209,7 @@ class SchoolReportRosterResponseSerializer(serializers.Serializer):
     score_only_count = serializers.IntegerField(min_value=0)
     alimtalk_available = serializers.BooleanField()
     alimtalk_memo_available = serializers.BooleanField()
+    alimtalk_requested_today_ids = serializers.ListField(child=serializers.IntegerField())
     alimtalk_eligible_ids = serializers.ListField(child=serializers.IntegerField())
 
 
@@ -304,6 +305,9 @@ class SchoolReportRosterView(APIView):
         response.data.update(counts)
         response.data.update(roster_selection(roster, alimtalk_available=alimtalk_available))
         response.data["alimtalk_memo_available"] = alimtalk_available and bool(memo_route(request.tenant))
+        response.data["alimtalk_requested_today_ids"] = [
+            int(pk) for pk in requested_today(request.tenant, term, response.data["alimtalk_eligible_ids"])
+        ]
         response.data["filter_options"] = roster_filter_options(request.tenant)
         response.data["alimtalk_available"] = alimtalk_available
         return response

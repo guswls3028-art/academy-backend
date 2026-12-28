@@ -2,10 +2,12 @@
 
 import re
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DomainError
 from django.core.validators import DomainNameValidator
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.domains.messaging import school_report_card
@@ -13,7 +15,7 @@ from apps.domains.messaging.alimtalk_content_builders import (
     TEMPLATE_TYPE_TO_SOLAPI_ID, TYPE_SCORE, build_manual_replacements,
     get_solapi_template_id, render_alimtalk_preview_text,
 )
-from apps.domains.messaging.models import AutoSendConfig
+from apps.domains.messaging.models import AutoSendConfig, ScheduledNotification
 from apps.domains.messaging.permissions import can_send_messages
 from apps.domains.messaging.policy import (
     SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER,
@@ -101,6 +103,20 @@ def school_report_alimtalk_available(request, tenant):
     return can_send_messages(request, tenant) and school_report_alimtalk_template(tenant) is not None
 
 
+def requested_today(tenant, term, student_ids):
+    """Return latest KST-day admissions for this roster, including pending dispatch."""
+    selected = {str(pk) for pk in student_ids}
+    if not selected:
+        return {}
+    today = timezone.now().astimezone(ZoneInfo("Asia/Seoul")).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = ScheduledNotification.objects.filter(
+        tenant=tenant, trigger=SCHOOL_REPORT_REQUEST_TRIGGER, origin_type=SCHOOL_REPORT_REQUEST_TRIGGER,
+        origin_id=f"{term.academic_year}:{term.semester}:{term.exam_round}", created_at__gte=today,
+        payload__target_type="student",
+    ).exclude(status=ScheduledNotification.Status.CANCELLED).order_by("pk")
+    return {str(pk): row_id for pk, row_id in rows.values_list("payload__target_id", "id") if str(pk) in selected}
+
+
 def memo_route(tenant):
     """The explicit teacher note uses only the approved grade notice envelope."""
     sid, _, route, reason = guide_envelope(tenant, "grades", TYPE_SCORE, SCHOOL_REPORT_MEMO)
@@ -178,7 +194,7 @@ def school_report_preview_context(tenant, source):
     student_ids = list(dict.fromkeys(student_ids))
     eligible = missing_student_accounts(tenant, term, student_ids)
     if len(eligible) != len(student_ids):
-        raise ValueError("이미 제출했거나 활성 계정이 아닌 학생을 제외하고 다시 선택해 주세요.")
+        raise ValueError("제출 상태와 학생 계정·전화번호가 바뀌었는지 확인하고 다시 선택해 주세요.")
     primary_host = _primary_host(tenant)
     if not primary_host:
         raise ValueError("학생 앱 주소를 확인할 수 없습니다.")
@@ -235,6 +251,8 @@ def school_report_confirmation_valid(tenant, payload):
             for row in payload["recipients"]
         }
         eligible = missing_student_accounts(tenant, term, list(selected), lock=True)
+        if "prior_admissions" in source and source["prior_admissions"] != requested_today(tenant, term, selected):
+            return False
     except (KeyError, TypeError, ValueError, ValidationError):
         return False
     actual = {

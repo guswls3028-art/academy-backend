@@ -535,11 +535,11 @@ class SchoolReportCollectionTests(TestCase):
         self.assertEqual(self.request_scores(self.student).data["requested"], 1)
         note = "기말고사까지 고생 많았어요.\n성적표 사진을 아래 링크로 제출해 주세요."
 
-        def preview(text=note, *, kind="school_report_memo", target="student", student=None):
+        def preview(text=note, *, kind="school_report_memo", target="student", student=None, reviewed=None):
             return self.call("manual-notification-preview", self.teacher, method="post", body={
                 "trigger": trigger, "send_to": target,
                 "context_source": {"type": kind, **TERM, "student_ids": [(student or self.student).pk],
-                                   "teacher_memo": text},
+                                   "teacher_memo": text, "reviewed_today_ids": reviewed or []},
             })
 
         with override_settings(OWNER_TENANT_ID=self.tenant.pk), patch(
@@ -573,8 +573,14 @@ class SchoolReportCollectionTests(TestCase):
                 self.assertEqual(preview().status_code, 400)
                 self.assertEqual(self.preview_alimtalk().status_code, 200)
             dispatch.assert_not_called()
+            competing = preview().data["preview_token"]
             result = self.confirm_alimtalk(token)
             self.assertEqual(result.status_code, 200, result.data)
+            refreshed = self.call("school-report-roster", self.teacher, query=TERM)
+            self.assertEqual(refreshed.data["alimtalk_requested_today_ids"], [self.student.pk])
+            self.assertEqual(self.confirm_alimtalk(competing).status_code, 409)
+            self.assertEqual(preview().status_code, 400)
+            self.assertEqual(preview(reviewed=[self.student.pk]).status_code, 200)
             self.assertEqual(self.confirm_alimtalk(token).data, result.data)
             dispatch.assert_called_once()
             row = apps.get_model("messaging", "ScheduledNotification").objects.get(tenant=self.tenant, trigger=trigger)

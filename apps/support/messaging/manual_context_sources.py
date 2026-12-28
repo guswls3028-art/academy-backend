@@ -75,11 +75,20 @@ def resolve_manual_notification_context_source(
     if source_type in (SCHOOL_REPORT_REQUEST_TRIGGER, SCHOOL_REPORT_MEMO):
         if trigger != SCHOOL_REPORT_REQUEST_TRIGGER:
             raise ManualContextSourceError("학교 성적 취합 자료는 제출 요청에만 사용할 수 있습니다.")
-        from apps.support.messaging.school_report_requests import school_report_preview_context, validate_memo
+        from apps.support.messaging.school_report_requests import (
+            requested_today, school_report_preview_context, validate_memo,
+        )
 
         try:
             term, student_ids, context = school_report_preview_context(tenant, context_source)
             source = term.as_dict()
+            prior = requested_today(tenant, term, student_ids)
+            if "reviewed_today_ids" in context_source:
+                reviewed = context_source["reviewed_today_ids"]
+                if (not isinstance(reviewed, list) or any(type(pk) is not int for pk in reviewed)
+                        or {str(pk) for pk in reviewed} != set(prior)):
+                    raise ValueError("오늘 알림톡을 요청한 학생이 바뀌었습니다. 명단을 다시 확인해 주세요.")
+            source["prior_admissions"] = prior
             if source_type == SCHOOL_REPORT_MEMO:
                 source["teacher_memo"] = validate_memo(context_source.get("teacher_memo"))
             elif "teacher_memo" in context_source:
