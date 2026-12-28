@@ -133,6 +133,27 @@ class TestCreateInvoice(InvoiceServiceTestBase):
         self.assertEqual(inv.tax_amount, 18_000)
         self.assertEqual(inv.total_amount, 198_000)
 
+    def test_individual_legacy_contract_is_checked_again_when_creating_invoice(self):
+        contract = Program.objects.filter(pk=self.program.pk)
+        contract.update(uses_legacy_contract_price=True)
+        with self.assertRaises(BillingPriceIntegrityError):
+            invoice_service.create_for_next_period(self.program)
+
+        contract.update(monthly_price=145_000)
+        self.program.refresh_from_db()
+        self.program.display_name = "Contract academy"
+        self.program.save(update_fields=["display_name"])
+        self.program.refresh_from_db()
+        self.assertEqual(self.program.billing_price_policy, "legacy_contract")
+        self.assertFalse(self.program.has_lifetime_price_guarantee)
+        self.assertIsNone(self.program.price_guarantee_code)
+        invoice = invoice_service.create_for_next_period(self.program)
+        self.assertEqual(
+            (invoice.supply_amount, invoice.tax_amount, invoice.total_amount),
+            (145_000, 14_000, 159_000),
+        )
+        self.assertIsNone(invoice_service.create_for_next_period(self.program))
+
     def test_single_price_drift_fails_closed_without_invoice(self):
         Program.objects.filter(pk=self.program.pk).update(monthly_price=198_000)
         self.program.refresh_from_db()
