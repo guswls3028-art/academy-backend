@@ -9,11 +9,14 @@ from django.core.validators import DomainNameValidator
 from rest_framework.exceptions import ValidationError
 
 from apps.domains.messaging import school_report_card
-from apps.domains.messaging.alimtalk_content_builders import TEMPLATE_TYPE_TO_SOLAPI_ID
+from apps.domains.messaging.alimtalk_content_builders import (
+    TEMPLATE_TYPE_TO_SOLAPI_ID, TYPE_SCORE, build_manual_replacements,
+    get_solapi_template_id, render_alimtalk_preview_text,
+)
 from apps.domains.messaging.models import AutoSendConfig
 from apps.domains.messaging.permissions import can_send_messages
 from apps.domains.messaging.policy import (
-    SCHOOL_REPORT_REQUEST_TRIGGER,
+    SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER,
     get_owner_tenant_id,
     is_event_dry_run,
     is_messaging_disabled,
@@ -24,6 +27,7 @@ from apps.domains.messaging.policy import (
 from apps.domains.messaging.selectors import get_auto_send_config
 from apps.domains.messaging.services.recipients import resolve_student_message_recipients
 from apps.domains.messaging.tenant_channels import TenantAlimtalkRouteError, resolve_alimtalk_delivery_route
+from apps.support.messaging.class_guide_envelopes import guide_envelope
 from apps.support.results.school_reports import SchoolReportTerm, missing_student_accounts
 
 
@@ -97,6 +101,45 @@ def school_report_alimtalk_available(request, tenant):
     return can_send_messages(request, tenant) and school_report_alimtalk_template(tenant) is not None
 
 
+def memo_route(tenant):
+    """The explicit teacher note uses only the approved grade notice envelope."""
+    sid, _, route, reason = guide_envelope(tenant, "grades", TYPE_SCORE, SCHOOL_REPORT_MEMO)
+    if reason or not sid or sid != get_solapi_template_id(SCHOOL_REPORT_MEMO):
+        return None
+    return [sid, *route]
+
+
+def validate_memo(value):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 800:
+        raise ValueError("성적표 제출 안내 문구를 1~800자로 입력해 주세요.")
+    if re.search(r"#\{|://|www\.|(?:^|[^\w])[\w-]+\.[a-z]{2,}\b|[\x00-\x08\x0b-\x1f\x7f]", value, re.I):
+        raise ValueError("링크나 변수 없이 문구만 입력해 주세요. 제출 링크는 자동으로 붙습니다.")
+    return value.strip()
+
+
+def _render_memo(tenant, student_name, context, memo):
+    replacements = build_manual_replacements(
+        TYPE_SCORE, memo, {"강의명": "학교 성적표 취합", "차시명": context["시험명"]},
+        tenant.name.strip(), student_name, context["사이트링크"], literal_body=True,
+    )
+    text = render_alimtalk_preview_text(TYPE_SCORE, replacements)
+    if len(text) > 1000:
+        raise ValueError("이름과 제출 링크를 포함한 안내가 1,000자를 넘습니다. 문구를 줄여 주세요.")
+    return replacements, text
+
+
+def prepare_memo_preview(tenant, source, context, preview):
+    route = memo_route(tenant)
+    if not route:
+        raise ValueError("직접 작성용 성적표 안내 양식을 사용할 수 없습니다. 발송 설정을 확인해 주세요.")
+    source["memo_route"] = route
+    source["request_template_id"] = preview["solapi_template_id"]
+    preview["solapi_template_id"] = route[0]
+    for recipient in preview["recipients"]:
+        replacements, text = _render_memo(tenant, recipient["student_name"], context, source["teacher_memo"])
+        recipient.update(alimtalk_replacements=replacements, message_body=text, full_message_body=text)
+
+
 def parse_term(values):
     if values.get("require_evidence", False) is not False:
         raise ValueError("성적표 원본 필수 요청은 앱 알림을 이용해 주세요.")
@@ -151,9 +194,11 @@ def school_report_confirmation_valid(tenant, payload):
     ):
         return False
     template = school_report_alimtalk_template(tenant)
+    has_memo = "teacher_memo" in source
+    original_sid = source.get("request_template_id") if has_memo else payload.get("solapi_template_id")
     if (
         not template
-        or template.solapi_template_id.strip() != payload.get("solapi_template_id")
+        or template.solapi_template_id.strip() != original_sid
         or template.body.strip() != payload.get("message_template_body")
     ):
         return False
@@ -164,9 +209,19 @@ def school_report_confirmation_valid(tenant, payload):
             return False
         context = _term_context(term, host)
         url = context["사이트링크"]
+        if has_memo:
+            memo = validate_memo(source["teacher_memo"])
+            route = memo_route(tenant)
+            if not route or source.get("memo_route") != route or payload.get("solapi_template_id") != route[0]:
+                return False
         for recipient in payload["recipients"]:
             replacements = recipient["alimtalk_replacements"]
             variables = {item["key"]: item["value"] for item in replacements}
+            if has_memo:
+                expected, body = _render_memo(tenant, recipient["student_name"], context, memo)
+                if replacements != expected or recipient["message_body"] != body:
+                    return False
+                continue
             if school_report_card.matches_template(template):
                 expected, body, _ = school_report_card.render(
                     tenant.name.strip(), recipient["student_name"], context["시험명"], url,

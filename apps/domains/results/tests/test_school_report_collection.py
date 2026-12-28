@@ -518,6 +518,79 @@ class SchoolReportCollectionTests(TestCase):
         self.assertFalse(english["direct_entry"])
         self.assertEqual(english["evidence_file_id"], legacy.evidence_file_id)
 
+    @override_settings(
+        SOLAPI_KAKAO_PF_ID="TEST-PF", SOLAPI_API_KEY="test-key",
+        SOLAPI_API_SECRET="test-secret", SOLAPI_SENDER="01000000000",
+    )
+    def test_explicit_grade_memo_preserves_student_term_channel_and_confirmation(self):
+        from apps.domains.messaging.alimtalk_content_builders import SOLAPI_SCORE, TYPE_SCORE, render_alimtalk_preview_text
+        from apps.worker.messaging_worker.sqs_main import _allowed_common_template_ids
+
+        self.tenant.domains.update_or_create(is_primary=True, defaults={"host": "school.example.test"})
+        template = apps.get_model("messaging", "MessageTemplate").objects.create(
+            tenant=self.tenant, name="QA request", solapi_status="APPROVED",
+            solapi_template_id="QA-CARD", body="#{시험명} 성적표 제출 안내\n#{사이트링크}",
+        )
+        trigger = "school_report_request"
+        apps.get_model("messaging", "AutoSendConfig").objects.create(
+            tenant=self.tenant, trigger=trigger, template=template, enabled=False,
+        )
+        self.assertEqual(self.request_scores(self.student).data["requested"], 1)
+        note = "기말고사까지 고생 많았어요.\n성적표 사진을 아래 링크로 제출해 주세요."
+
+        def preview(text=note, *, kind="school_report_memo", target="student", student=None):
+            return self.call("manual-notification-preview", self.teacher, method="post", body={
+                "trigger": trigger, "send_to": target,
+                "context_source": {"type": kind, **TERM, "student_ids": [(student or self.student).pk],
+                                   "teacher_memo": text},
+            })
+
+        with override_settings(OWNER_TENANT_ID=self.tenant.pk), patch(
+            "apps.domains.messaging.scheduled.process_due_notifications"
+        ) as dispatch:
+            roster = self.call("school-report-roster", self.teacher, query={**TERM, "page_size": 1})
+            self.assertTrue(roster.data["alimtalk_memo_available"])
+            self.assertCountEqual(roster.data["alimtalk_eligible_ids"], [self.student.pk, self.second.pk])
+            self.assertIn(self.student.pk, roster.data["remindable_ids"])
+            self.assertEqual(preview(kind=trigger).status_code, 400)
+            self.assertEqual(preview(target="parent").status_code, 400)
+            self.assertEqual(preview(student=self.outside).status_code, 400)
+            for invalid in (None, " ", "가" * 801, "#{학원명}", "https://other.example"):
+                self.assertEqual(preview(invalid).status_code, 400)
+            stale = preview(student=self.second)
+            self.assertEqual(stale.status_code, 200, stale.data)
+            self.second.phone = "01000000000"
+            self.second.save(update_fields=["phone"])
+            self.assertEqual(self.confirm_alimtalk(stale.data["preview_token"]).status_code, 409)
+            self.assertEqual(self.call("school-report-roster", self.teacher, query=TERM).data["alimtalk_eligible_ids"],
+                             [self.student.pk])
+            valid = preview()
+            self.assertEqual(valid.status_code, 200, valid.data)
+            token = valid.data["preview_token"]
+            shown = valid.data["recipients"][0]["full_message_body"]
+            self.assertIn(note, shown)
+            self.assertIn("2026학년도 1학기 중간고사", shown)
+            self.assertIn("https://school.example.test/student/submit/school-report?" + urlencode(TERM), shown)
+            with patch("apps.support.messaging.school_report_requests.memo_route", return_value=None):
+                self.assertEqual(self.confirm_alimtalk(token).status_code, 409)
+                self.assertEqual(preview().status_code, 400)
+                self.assertEqual(self.preview_alimtalk().status_code, 200)
+            dispatch.assert_not_called()
+            result = self.confirm_alimtalk(token)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(self.confirm_alimtalk(token).data, result.data)
+            dispatch.assert_called_once()
+            row = apps.get_model("messaging", "ScheduledNotification").objects.get(tenant=self.tenant, trigger=trigger)
+            payload = row.payload
+            self.assertEqual(row.origin_id, "2026:1:first")
+            self.assertEqual(payload["event_type"], "school_report_memo")
+            self.assertEqual(_allowed_common_template_ids(payload["event_type"]), {SOLAPI_SCORE})
+            self.assertEqual(_allowed_common_template_ids(trigger), {"QA-CARD"})
+            self.assertEqual(payload["template_id"], SOLAPI_SCORE)
+            self.assertEqual(payload["target_type"], "student")
+            self.assertEqual(shown, render_alimtalk_preview_text(TYPE_SCORE, payload["alimtalk_replacements"]))
+            self.assertEqual(shown, payload["text"])
+
     def preview_alimtalk(self, *, user=None, students=None, send_to="student", context=None):
         return self.call(
             "manual-notification-preview", user or self.teacher, method="post",

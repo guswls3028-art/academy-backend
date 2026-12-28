@@ -105,12 +105,12 @@ def observer_copy_block_reason(*, trigger: str = "", payload: object = None) -> 
     ):
         return ""
     from apps.domains.messaging.security import is_sensitive_notification
-    from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
+    from apps.domains.messaging.policy import SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER
 
     if (
         trigger in (SCHOOL_REPORT_REQUEST_TRIGGER, "weekly_class_guide")
         or payload.get("class_alert_scope") is not None
-        or payload.get("event_type") in (SCHOOL_REPORT_REQUEST_TRIGGER, "weekly_class_guide")
+        or payload.get("event_type") in (SCHOOL_REPORT_REQUEST_TRIGGER, SCHOOL_REPORT_MEMO, "weekly_class_guide")
         or is_sensitive_notification(trigger=trigger, payload=payload)
     ):
         return "sensitive_observer_copy_blocked"
