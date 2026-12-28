@@ -18,6 +18,7 @@ from apps.shared.utils.student_contact import NO_PHONE_PLACEHOLDER
 logger = logging.getLogger(__name__)
 
 SCHOOL_REPORT_REQUEST_TRIGGER = "school_report_request"
+SCHOOL_REPORT_MEMO = "school_report_memo"
 
 
 CLINIC_NOTIFICATION_TRIGGERS = frozenset(

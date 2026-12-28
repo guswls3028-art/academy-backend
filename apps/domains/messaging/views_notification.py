@@ -23,7 +23,7 @@ from apps.domains.messaging.notification_dispatch import (
     consume_preview_token_and_execute,
 )
 from apps.domains.messaging.scheduled import MessagingHourlyQuotaExceeded
-from apps.domains.messaging.policy import SCHOOL_REPORT_REQUEST_TRIGGER
+from apps.domains.messaging.policy import SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER
 
 logger = logging.getLogger(__name__)
 
@@ -406,7 +406,7 @@ class ManualNotificationPreviewView(APIView):
         if trigger == SCHOOL_REPORT_REQUEST_TRIGGER:
             if (
                 send_to != "student" or not isinstance(context_source, dict)
-                or context_source.get("type") != SCHOOL_REPORT_REQUEST_TRIGGER
+                or context_source.get("type") not in (SCHOOL_REPORT_REQUEST_TRIGGER, SCHOOL_REPORT_MEMO)
                 or context or context_per_student
             ):
                 return Response(
@@ -510,6 +510,14 @@ class ManualNotificationPreviewView(APIView):
                 status=http_status.HTTP_409_CONFLICT,
             )
 
+        if school_report_term and "teacher_memo" in school_report_term:
+            from apps.support.messaging.school_report_requests import prepare_memo_preview
+
+            try:
+                prepare_memo_preview(tenant, school_report_term, context, preview)
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=http_status.HTTP_400_BAD_REQUEST)
+
         if preview["total_count"] == 0:
             return Response({
                 "preview_token": None,
@@ -552,7 +560,7 @@ class ManualNotificationPreviewView(APIView):
             "total_count": preview["total_count"],
             "excluded_count": preview["excluded_count"],
             "trigger": trigger,
-            "message_preview": preview.get("message_template_body", ""),
+            "message_preview": (school_report_term or {}).get("teacher_memo", preview.get("message_template_body", "")),
         })
 
 
