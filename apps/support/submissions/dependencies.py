@@ -866,10 +866,18 @@ def _homework_review_source(score_passed: bool | None, manual_completed: bool) -
 
 def homework_submission_media_lock_keys(*, tenant, enrollment_ids, homework_ids) -> set[tuple[int, int]]:
     """Current upload locks for the write API and learner read models."""
+    _, locks = homework_submission_review_keys(
+        tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
+    )
+    return locks
+
+
+def homework_submission_review_keys(*, tenant, enrollment_ids, homework_ids):
+    """Derive the accepted files and upload locks from the same current decisions."""
     enrollment_ids = set(enrollment_ids)
     homework_ids = set(homework_ids)
     if not enrollment_ids or not homework_ids:
-        return set()
+        return set(), set()
 
     latest_scores = {
         (enrollment_id, homework_id): passed
@@ -890,15 +898,16 @@ def homework_submission_media_lock_keys(*, tenant, enrollment_ids, homework_ids)
                 completed=True,
             ).values_list("enrollment_id", "source_id")
         )
-    from apps.support.submissions.homework_acceptance import homework_acceptance_rows
+    from apps.support.submissions.homework_acceptance_queries import homework_accepted_keys
 
-    accepted = set(homework_acceptance_rows(
+    accepted = homework_accepted_keys(
         tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
-    ).filter(fingerprint__isnull=False).values_list("enrollment_id", "homework_id"))
-    return accepted | {
+    )
+    locks = {(eid, hid) for hid, _, eid in accepted} | {
         key for key in latest_scores.keys() | manual_completed
         if _homework_review_source(latest_scores.get(key), key in manual_completed)
     }
+    return accepted, locks
 
 
 def weekly_omr_photo_submitted(tenant, media):

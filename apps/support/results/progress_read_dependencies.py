@@ -256,21 +256,48 @@ def session_score_enrollment_ids(*, tenant: Any, session: Any) -> list[int]:
     return sorted(session_score_enrollment_ids_by_session(tenant=tenant, sessions=[session])[session.id])
 
 
-def session_score_enrollment_ids_by_session(*, tenant: Any, sessions: Iterable[Any]) -> dict[int, set[int]]:
-    """Read class-wide attendance precedence once for an entire session history."""
+def _score_roster_filter(tenant):
     from django.db.models import F
-    from apps.domains.attendance.models import Attendance
-    from apps.domains.enrollment.models import SessionEnrollment
-
-    session_ids = {session.id for session in sessions}
-    roster_filter = {
+    return {
         "tenant": tenant,
-        "session_id__in": session_ids,
         "session__lecture__tenant": tenant,
         "enrollment__lecture_id": F("session__lecture_id"),
         "enrollment__status": "ACTIVE",
         "enrollment__student__deleted_at__isnull": True,
     }
+
+
+def student_score_roster_pairs(*, tenant, enrollment_ids):
+    """Return only the authorized child's (session, enrollment) pairs."""
+    from django.db.models import Exists, OuterRef
+    from apps.domains.attendance.models import Attendance
+    from apps.domains.enrollment.models import SessionEnrollment
+
+    roster_filter = _score_roster_filter(tenant)
+    child = {
+        "enrollment_id__in": set(enrollment_ids),
+        "enrollment__tenant": tenant,
+        "enrollment__student__tenant": tenant,
+    }
+    attendance = Attendance.objects.filter(**roster_filter)
+    attended = attendance.filter(**child).order_by().values_list("session_id", "enrollment_id")
+    # Any applicable attendance in the class suppresses roster fallback, even
+    # when the child has none. Keep the child filter outside the subquery.
+    enrolled = (
+        SessionEnrollment.objects.filter(**roster_filter, **child)
+        .filter(~Exists(attendance.filter(session_id=OuterRef("session_id"))))
+        .order_by().values_list("session_id", "enrollment_id")
+    )
+    return attended.union(enrolled, all=True)
+
+
+def session_score_enrollment_ids_by_session(*, tenant: Any, sessions: Iterable[Any]) -> dict[int, set[int]]:
+    """Read class-wide attendance precedence once for an entire session history."""
+    from apps.domains.attendance.models import Attendance
+    from apps.domains.enrollment.models import SessionEnrollment
+
+    session_ids = {session.id for session in sessions}
+    roster_filter = {**_score_roster_filter(tenant), "session_id__in": session_ids}
     enrolled = {sid: set() for sid in session_ids}
     attended = {sid: set() for sid in session_ids}
     for model, grouped in ((SessionEnrollment, enrolled), (Attendance, attended)):

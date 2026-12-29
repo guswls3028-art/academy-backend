@@ -97,27 +97,16 @@ def save_total_config(*, session_id, tenant, payload):
 
 def student_exam_session_pairs(*, tenant, enrollment_ids):
     """Find unscored sessions through the same roster and target rules as staff."""
-    from apps.domains.enrollment.models import Enrollment, SessionEnrollment
-    from apps.domains.attendance.models import Attendance
-    from apps.support.results.progress_read_dependencies import session_score_enrollment_ids_by_session
+    from apps.support.results.progress_read_dependencies import student_score_roster_pairs
     from apps.support.progress.session_calculator_dependencies import get_exam_target_enrollment_pairs_by_session
 
-    authorized = set(Enrollment.objects.filter(
-        id__in=enrollment_ids, tenant=tenant, lecture__tenant=tenant,
-        student__tenant=tenant, student__deleted_at__isnull=True, status="ACTIVE",
-    ).values_list("id", flat=True))
-    # Only inspect sessions where the child has a roster record, rather than
-    # every historical session in each lecture. The canonical reader below
-    # retains its attendance-first precedence across the entire class.
-    scope = {"tenant": tenant, "enrollment_id__in": authorized, "session__lecture__tenant": tenant}
-    session_ids = set(SessionEnrollment.objects.filter(**scope).values_list("session_id", flat=True))
-    session_ids.update(Attendance.objects.filter(**scope).values_list("session_id", flat=True))
-    sessions = list(Session.objects.filter(id__in=session_ids, lecture__tenant=tenant))
-    rosters = session_score_enrollment_ids_by_session(tenant=tenant, sessions=sessions)
-    exams = _exam_options_by_session(tenant=tenant, session_ids={session.id for session in sessions})
+    rosters = defaultdict(set)
+    for sid, eid in student_score_roster_pairs(tenant=tenant, enrollment_ids=enrollment_ids):
+        rosters[sid].add(eid)
+    exams = _exam_options_by_session(tenant=tenant, session_ids=set(rosters))
     targets = get_exam_target_enrollment_pairs_by_session(
         exam_ids_by_session={sid: [row["exam_id"] for row in rows] for sid, rows in exams.items()},
-        enrollment_ids_by_session={sid: authorized.intersection(roster) for sid, roster in rosters.items()},
+        enrollment_ids_by_session=rosters,
     )
     return {(eid, sid) for sid, pairs in targets.items() for eid, _ in pairs}
 
