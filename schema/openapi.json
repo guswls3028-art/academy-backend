@@ -19374,6 +19374,115 @@
         ],
         "type": "object"
       },
+      "QuestionImageList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionImageRow"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "sources",
+          "status"
+        ],
+        "type": "object"
+      },
+      "QuestionImageRow": {
+        "properties": {
+          "explanation_image_url": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "image_version": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "page_index": {
+            "type": "integer"
+          },
+          "problem_image_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "explanation_image_url",
+          "id",
+          "image_version",
+          "number",
+          "page_index",
+          "problem_image_url"
+        ],
+        "type": "object"
+      },
+      "QuestionImageSaved": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "status"
+        ],
+        "type": "object"
+      },
+      "QuestionImageUploadKindEnum": {
+        "description": "* `problem` - problem\n* `explanation` - explanation",
+        "enum": [
+          "problem",
+          "explanation"
+        ],
+        "type": "string"
+      },
+      "QuestionImageUploadRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "image_version": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/QuestionImageUploadKindEnum"
+          },
+          "number": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "kind"
+        ],
+        "type": "object"
+      },
       "QuestionKindEnum": {
         "description": "* `choice` - 객관식\n* `essay` - 단답형",
         "enum": [
@@ -46732,6 +46841,139 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExamOnlineAccessList"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "exams"
+        ]
+      }
+    },
+    "/api/v1/exams/{exam_id}/question-images/": {
+      "get": {
+        "operationId": "exams_question_images_retrieve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "image_version",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "enum": [
+                "explanation",
+                "problem"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "enum": [
+                "attachment",
+                "current",
+                "original"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionImageList"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/*": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "exams"
+        ]
+      },
+      "post": {
+        "operationId": "exams_question_images_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionImageUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionImageSaved"
                 }
               }
             },

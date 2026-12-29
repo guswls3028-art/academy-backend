@@ -154,7 +154,7 @@ def segmentation_upload_busy(exam) -> bool:
     return not exam.assets.filter(asset_type=ExamAsset.AssetType.PROBLEM_SOURCE).exists()
 
 
-def pdf_extract_exam_validation_error(*, tenant, exam_id: int) -> str | None:
+def pdf_extract_exam_validation_error(*, tenant, exam_id: int, adding_image: bool = False) -> str | None:
     from apps.domains.exams.models import Exam, ExamQuestion
     from apps.domains.results.models import Result
 
@@ -171,6 +171,7 @@ def pdf_extract_exam_validation_error(*, tenant, exam_id: int) -> str | None:
     if exam.exam_type == Exam.ExamType.REGULAR:
         if (
             ExamQuestion.objects.filter(sheet__exam=exam).exists()
+            or (not adding_image and exam.question_proposals.filter(region_meta__manual_images=True).exists())
             or Result.objects.filter(
                 target_type="exam",
                 target_id=int(exam.id),

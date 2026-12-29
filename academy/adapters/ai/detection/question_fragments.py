@@ -38,7 +38,9 @@ def _shared_context(info, pages, page_index):
         start, end = group
         first = page["boxes"][numbers.index(start)]
         x, y, w, h = first
-        if not x <= heading.x0 * sx < x + w:
+        # A printed ※ can sit just left of the first question's indentation.
+        tolerance = 18 * sx if page.get("_exam_layout") else 0
+        if not x - tolerance <= heading.x0 * sx < x + w:
             continue
         stems = [b for b in blocks if heading.y0 < b.y0 and x <= b.x0 * sx < x + w
                  and _extract_question_number(b.text) == start and not _extract_shared_question_range(b.text)]
@@ -48,6 +50,15 @@ def _shared_context(info, pages, page_index):
         top, bottom = max(0, int((heading.y0 - 4) * sy)), int((stem_top - 2) * sy)
         if bottom <= top or bottom > y + h:
             continue
+        left, right = x, x + w
+        if page.get("_exam_layout"):
+            # The first stem may be much shorter than the English passage.
+            # Do not extend it through the next column or into the next stem.
+            left = max(0, min(left, int((heading.x0 - 4) * sx)))
+            stop = min((a for a, *_ in page["boxes"] if a >= right), default=int(info["page_width"] * sx))
+            for line in blocks:
+                if heading.y0 <= line.y0 < stem_top and left <= line.x0 * sx < x + w and line.x1 * sx <= stop:
+                    right = max(right, min(stop, int((line.x1 + 4) * sx)))
         expected = start
         # A group can cross a column or page. Stop at the first gap, restart,
         # solution page or unnumbered region, even if the next page looks similar.
@@ -65,12 +76,12 @@ def _shared_context(info, pages, page_index):
                 # provenance. A second heading for one crop makes that evidence ambiguous.
                 marks = target.setdefault("shared_passages", [None] * len(target["boxes"]))
                 marks[i] = (
-                    (page["page_index"], start, end, x, top, x + w, bottom, native)
+                    (page["page_index"], start, end, left, top, right, bottom, native)
                     if marks[i] is None else False
                 )
                 if native:
                     continue
-                _attach(target, i, page, (x, top, x + w, bottom), before=True)
+                _attach(target, i, page, (left, top, right, bottom), before=True)
             else:
                 if expected <= end:
                     continue

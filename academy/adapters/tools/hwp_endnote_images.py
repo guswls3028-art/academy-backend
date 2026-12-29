@@ -31,7 +31,63 @@ _EQUATION_MARKER_START = "\ufff2"
 _EQUATION_MARKER_END = "\ufff3"
 _PICTURE_MARKER_START = "\ufff4"
 _PICTURE_MARKER_END = "\ufff5"
-_INLINE_MARKERS = re.compile(r"(\ufff2.*?\ufff3|\ufff4.*?\ufff5)", re.S)
+_INLINE_MARKERS = re.compile(r"(\ufff2.*?\ufff3|\ufff4.*?\ufff5|\ufff6[0-7])", re.S)
+_STYLE_TOKEN = re.compile(r"\ufff6[0-7]")
+
+
+def _hwp_styles(ole):
+    """DocInfo CHAR_SHAPE flags follow seven language arrays and the base size."""
+    if not ole.exists("DocInfo"):
+        return {}
+    limit = 16 * 1024 * 1024
+    raw = ole.openstream("DocInfo").read(limit + 1)
+    header = ole.openstream("FileHeader").read(40)
+    if len(raw) > limit:
+        return {}
+    if len(header) >= 40 and header[36] & 1:
+        try:
+            raw = zlib.decompressobj(-15).decompress(raw, limit + 1)
+        except zlib.error:
+            return {}
+    if len(raw) > limit:
+        return {}
+    shapes = {}
+    for tag, _, payload in _iter_records(raw):
+        if tag == 21:
+            flags = payload[46] if len(payload) >= 50 else 0
+            shapes[len(shapes)] = (flags & 3) | (4 if flags & 12 == 4 else 0)
+    return shapes
+
+
+def _hwpx_styles(archive, names):
+    if "Contents/header.xml" not in names:
+        return {}
+    try:
+        root = ElementTree.fromstring(archive.read("Contents/header.xml"))
+    except ElementTree.ParseError:
+        return {}
+    styles = {}
+    for char in root.iter():
+        if char.tag.rsplit("}", 1)[-1] != "charPr" or "id" not in char.attrib:
+            continue
+        flags = 0
+        for child in char:
+            name = child.tag.rsplit("}", 1)[-1]
+            if name == "underline" and child.get("type", "").upper() == "BOTTOM":
+                flags |= 4
+            elif name in ("italic", "bold"):
+                flags |= 1 if name == "italic" else 2
+        styles[char.attrib["id"]] = flags
+    return styles
+
+
+def _styled_text(value, flags):
+    if not flags or not value:
+        return value
+    return f"\ufff6{flags}{value}\ufff60"
+
+
+
 _HWP_PACKED_OVER_RE = re.compile(
     r"(?<=[\d}\)])\s*over\s*(?=[\d{(]|(?:sin|cos|tan)(?:theta|alpha|beta|\s)|[A-Za-z](?![A-Za-z]))"
     r"|(?<=[a-z])\s+over(?=[\d{(])",
@@ -177,14 +233,24 @@ def _decode_hwp_equation(payload: bytes) -> str:
     return re.sub(r"\n+To\n+\d+\s*$", "", value).strip()
 
 
-def _decode_hwp_paragraph_template(payload: bytes) -> tuple[str, int]:
+def _decode_hwp_paragraph_template(payload: bytes, runs=None) -> tuple[str, int]:
     """Decode ParaText and retain stable slots for native equation controls."""
     source = payload.decode("utf-16le", "ignore")
     output: list[str] = []
     equation_slots = 0
     index = 0
+    flags = offset = 0
+    run_iter = iter(runs or [])
+    change = next(run_iter, None)
     while index < len(source):
+        # Run positions count UTF-16 units, including the full inline controls.
+        while change and change[0] <= offset:
+            if flags != change[1]:
+                flags = change[1]
+                output.append(f"\ufff6{flags}")
+            change = next(run_iter, None)
         character = source[index]
+        offset += 2 if ord(character) > 0xFFFF else 1
         code = ord(character)
         if 0 < code < 0x20:
             is_inline = index + 7 < len(source) and source[index + 7] == character
@@ -199,6 +265,7 @@ def _decode_hwp_paragraph_template(payload: bytes) -> tuple[str, int]:
                 elif code == 0x09:
                     output.append("\t")
                 index += 8
+                offset += 7
                 continue
             if code in {0x0A, 0x0D}:
                 output.append("\n")
@@ -378,6 +445,7 @@ def _content_from_hwp_records(
     records: list[tuple[int, int, bytes]],
     *,
     stop_at_answer_section: bool = False,
+    styles=None,
 ) -> _HwpEndnoteContent:
     holders: list[dict[str, object]] = []
     stack: list[dict[str, object]] = []
@@ -389,12 +457,18 @@ def _content_from_hwp_records(
             template, slot_count = _decode_hwp_paragraph_template(payload)
             holder: dict[str, object] = {
                 "level": level,
+                "payload": payload,
                 "template": template,
                 "slot_count": slot_count,
                 "equations": [],
             }
             holders.append(holder)
             stack.append(holder)
+        elif tag == 68 and styles and stack and stack[-1]["level"] == level and len(payload) % 8 == 0:
+            runs = [(pos, styles.get(shape, 0)) for pos, shape in struct.iter_unpack("<II", payload)]
+            if any(flags for _, flags in runs):
+                holder = stack[-1]
+                holder["template"], _ = _decode_hwp_paragraph_template(holder["payload"], runs)
         elif tag == _EQEDIT_TAG:
             while stack and int(stack[-1]["level"]) >= level:
                 stack.pop()
@@ -418,7 +492,7 @@ def _content_from_hwp_records(
             equations,
             int(holder["slot_count"]),
         )
-        if stop_at_answer_section and _ANSWER_SECTION_RE.match(value):
+        if stop_at_answer_section and _ANSWER_SECTION_RE.match(_STYLE_TOKEN.sub("", value)):
             break
         equation_count += len(equations)
         if value:
@@ -431,7 +505,7 @@ def _content_from_hwp_records(
     )
 
 
-def _collect_endnote_contents(records) -> list[_HwpEndnoteContent]:
+def _collect_endnote_contents(records, styles=None) -> list[_HwpEndnoteContent]:
     """Collect numbered legacy-HWP endnote text and EqEdit scripts in order."""
     notes: list[_HwpEndnoteContent] = []
     current_number: int | None = None
@@ -442,7 +516,7 @@ def _collect_endnote_contents(records) -> list[_HwpEndnoteContent]:
         nonlocal current_number, current_level, note_records
         if current_number is None:
             return
-        notes.append(_content_from_hwp_records(current_number, note_records))
+        notes.append(_content_from_hwp_records(current_number, note_records, styles=styles))
         current_number = None
         current_level = None
         note_records = []
@@ -463,7 +537,7 @@ def _collect_endnote_contents(records) -> list[_HwpEndnoteContent]:
     return notes
 
 
-def _collect_hwp_question_contents(records) -> list[_HwpEndnoteContent]:
+def _collect_hwp_question_contents(records, styles=None) -> list[_HwpEndnoteContent]:
     """Collect clean body content keyed by the numbered endnote anchor."""
     questions: list[_HwpEndnoteContent] = []
     current_number: int | None = None
@@ -477,7 +551,7 @@ def _collect_hwp_question_contents(records) -> list[_HwpEndnoteContent]:
             content = _content_from_hwp_records(
                 current_number,
                 body_records,
-                stop_at_answer_section=True,
+                stop_at_answer_section=True, styles=styles,
             )
             if content.paragraphs or content.picture_refs:
                 questions.append(content)
@@ -963,8 +1037,8 @@ def _render_equation_image(script: str, *, font_size: int = 26) -> Image.Image:
         return _render_equation_text(script, font_size=font_size)
 
 
-def _render_text_fragment(value: str, *, font) -> Image.Image | None:
-    text = str(value or "").strip()
+def _render_text_fragment(value: str, *, font, flags=0) -> Image.Image | None:
+    text = str(value or "") if flags & 4 else str(value or "").strip()
     if not text:
         return None
     scratch = Image.new("RGB", (10, 10), "white")
@@ -976,7 +1050,16 @@ def _render_text_fragment(value: str, *, font) -> Image.Image | None:
         (max(box[2] - box[0] + 8, 16), max(box[3] - box[1] + 8, 16)),
         "white",
     )
-    ImageDraw.Draw(image).text((4 - box[0], 4 - box[1]), text, font=font, fill="#111827")
+    draw = ImageDraw.Draw(image)
+    draw.text((4 - box[0], 4 - box[1]), text, font=font, fill="#111827")
+    if flags & 4:
+        draw.line((4, image.height - 3, image.width - 4, image.height - 3), fill="#111827", width=2)
+    if flags & 1:
+        shear = 0.18
+        image = image.transform(
+            (image.width + round(image.height * shear), image.height), Image.Transform.AFFINE,
+            (1, shear, -image.height * shear, 0, 1, 0), Image.Resampling.BICUBIC, fillcolor="white",
+        )
     return image
 
 
@@ -984,9 +1067,16 @@ def _render_paragraph_flow(paragraph: str, *, font, max_width: int, inline_pictu
     scratch = Image.new("RGB", (max_width, 100), "white")
     measure = ImageDraw.Draw(scratch)
     atoms: list[tuple[Image.Image, bool]] = []
+    flags = 0
+    bold_font = None
     parts = _INLINE_MARKERS.split(paragraph)
     for part in parts:
         if not part:
+            continue
+        if _STYLE_TOKEN.fullmatch(part):
+            flags = int(part[-1])
+            if flags & 2 and bold_font is None:
+                bold_font = _load_review_font(font.size, bold=True)
             continue
         if part.startswith(_EQUATION_MARKER_START) and part.endswith(_EQUATION_MARKER_END):
             equation = _render_equation_image(part[1:-1])
@@ -1010,16 +1100,17 @@ def _render_paragraph_flow(paragraph: str, *, font, max_width: int, inline_pictu
         # The bundled font lacks typographic space glyphs. Use supported
         # spaces at render time while keeping source text and equation scripts.
         part = part.replace("\u2003", "    ").replace("\u2002", "  ")
+        text_font = bold_font if flags & 2 else font
         logical_lines = part.splitlines() or [part]
         for line_index, logical_line in enumerate(logical_lines):
             wrapped = _wrap_review_text(
                 measure,
                 logical_line,
-                font=font,
+                font=text_font,
                 max_width=max_width,
             )
             for wrap_index, line in enumerate(wrapped):
-                fragment = _render_text_fragment(line, font=font)
+                fragment = _render_text_fragment(line, font=text_font, flags=flags)
                 if fragment is None:
                     continue
                 forced_break = wrap_index < len(wrapped) - 1 or line_index < len(logical_lines) - 1
@@ -1197,13 +1288,14 @@ def extract_hwp_endnotes(
         contents: list[_HwpEndnoteContent] = []
         problem_contents: list[_HwpEndnoteContent] = []
         control_numbers: list[int] = []
+        styles = _hwp_styles(ole) if include_problem_reconstruction or include_paired_reconstruction else {}
         for section in _read_body_sections(ole):
             records = list(_iter_records(section))
             notes.extend(_collect_endnote_picture_ids(iter(records)))
             if include_paired_reconstruction:
-                contents.extend(_collect_endnote_contents(iter(records)))
+                contents.extend(_collect_endnote_contents(iter(records), styles))
             if include_problem_reconstruction:
-                problem_contents.extend(_collect_hwp_question_contents(iter(records)))
+                problem_contents.extend(_collect_hwp_question_contents(iter(records), styles))
             for number in _collect_endnote_numbers(iter(records)):
                 if number not in control_numbers:
                     control_numbers.append(number)
@@ -1323,19 +1415,21 @@ def _safe_hwpx_entries(archive: ZipFile):
     return entries
 
 
-def _hwpx_body_content(element: ElementTree.Element, *, inline_images=False) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _hwpx_body_content(element: ElementTree.Element, *, inline_images=False, styles=None) -> tuple[tuple[str, ...], tuple[str, ...]]:
     parts: list[str] = []
     image_refs: list[str] = []
 
-    def walk(node: ElementTree.Element) -> None:
+    def walk(node: ElementTree.Element, flags=0) -> None:
         name = node.tag.rsplit("}", 1)[-1]
         if name == "endNote" and node is not element:
             return
+        if name == "run" and styles:
+            flags = styles.get(node.get("charPrIDRef"), 0)
         if name == "t":
-            parts.append(str(node.text or ""))
+            parts.append(_styled_text(str(node.text or ""), flags))
             for child in node:
-                walk(child)
-                parts.append(str(child.tail or ""))
+                walk(child, flags)
+                parts.append(_styled_text(str(child.tail or ""), flags))
             return
         if name == "equation":
             script = next(
@@ -1376,7 +1470,7 @@ def _hwpx_body_content(element: ElementTree.Element, *, inline_images=False) -> 
                     parts.extend(("\n", row, "\n"))
                 return
         for child in node:
-            walk(child)
+            walk(child, flags)
             parts.append(str(child.tail or ""))
         if name in {"p", "tr"}:
             parts.append("\n")
@@ -1391,7 +1485,7 @@ def _hwpx_body_content(element: ElementTree.Element, *, inline_images=False) -> 
 
 
 def _collect_hwpx_question_contents(
-    roots: list[ElementTree.Element],
+    roots: list[ElementTree.Element], styles=None,
 ) -> list[_HwpEndnoteContent]:
     questions: list[_HwpEndnoteContent] = []
     current_number: int | None = None
@@ -1425,21 +1519,21 @@ def _collect_hwpx_question_contents(
                 for item in paragraph.iter()
                 if item.tag.rsplit("}", 1)[-1] == "endNote"
             ]
-            body, image_refs = _hwpx_body_content(paragraph, inline_images=True)
+            body, image_refs = _hwpx_body_content(paragraph, inline_images=True, styles=styles)
             if endnotes:
                 leading = []
                 # Some authoring templates attach the numbered note to the
                 # follow-up prompt after the question's graph/table rather
                 # than to the first paragraph. A verified five-choice block
                 # gives the previous question an explicit end boundary.
-                if current_blocks and body and body[0].startswith(("이에 대한 ", "이를 바탕으로 ")):
+                if current_blocks and body and _STYLE_TOKEN.sub("", body[0]).startswith(("이에 대한 ", "이를 바탕으로 ")):
                     markers = ""
                     for index, (lines, _) in enumerate(current_blocks):
                         markers = (markers + "".join(re.findall(r"[①-⑤]", "".join(lines))))[-5:]
                         if markers == "①②③④⑤" and index < len(current_blocks) - 1:
                             trailing = current_blocks[index + 1:]
                             first_text = next((line for text, _ in trailing for line in text), "")
-                            if first_text.startswith(("그림", "표", "다음", "자료")):
+                            if _STYLE_TOKEN.sub("", first_text).startswith(("그림", "표", "다음", "자료")):
                                 leading = trailing
                                 current_blocks = current_blocks[:index + 1]
                             break
@@ -1450,7 +1544,7 @@ def _collect_hwpx_question_contents(
                     current_blocks = leading
             if current_number is None:
                 continue
-            answer_heading = next((i for i, value in enumerate(body) if _HWPX_ANSWER_SECTION_RE.fullmatch(value)), None)
+            answer_heading = next((i for i, value in enumerate(body) if _HWPX_ANSWER_SECTION_RE.fullmatch(_STYLE_TOKEN.sub("", value))), None)
             if answer_heading is not None:
                 if answer_heading:
                     body = body[:answer_heading]
@@ -1476,6 +1570,7 @@ def extract_hwpx_endnotes(
     with ZipFile(path) as archive:
         entries = _safe_hwpx_entries(archive)
         names = {entry.filename for entry in entries}
+        styles = _hwpx_styles(archive, names) if include_problem_reconstruction or include_paired_reconstruction else {}
         image_members = {
             PurePosixPath(name).stem.lower(): name
             for name in names
@@ -1550,7 +1645,7 @@ def extract_hwpx_endnotes(
                         original = HwpEndnoteVisual(number, png_bytes, width, height, len(images))
                         visuals.append(original)
                     if include_paired_reconstruction and len(images) == len(image_refs):
-                        paragraphs, _ = _hwpx_body_content(endnote)
+                        paragraphs, _ = _hwpx_body_content(endnote, styles=styles)
                         if paragraphs:
                             # Multi-cell equations/tables need their native layout. Flattening
                             # cells into consecutive paragraphs can change an explanation.
@@ -1579,7 +1674,7 @@ def extract_hwpx_endnotes(
 
         problem_visuals: list[HwpEndnoteVisual] = []
         if include_problem_reconstruction and len(control_numbers) <= _MAX_NOTES:
-            for content in _collect_hwpx_question_contents(roots):
+            for content in _collect_hwpx_question_contents(roots, styles):
                 images = []
                 for picture_ref in content.picture_refs:
                     if not isinstance(picture_ref, str):

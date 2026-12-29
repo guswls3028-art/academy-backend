@@ -35,6 +35,7 @@ from apps.domains.exams.views.exam_lecture_assignment_view import ExamLectureAss
 from apps.domains.exams.views.student_exam_view import StudentAvailableExamListView
 from apps.domains.exams.views.bulk_template_create_view import BulkTemplateCreateView
 from apps.domains.exams.views.pdf_question_extract_view import PdfQuestionExtractView
+from apps.domains.exams.views.question_images import QuestionImagesView
 from apps.domains.exams.views.segmentation_review_view import (
     ExamSegmentationApproveView,
     ExamSegmentationReviewView,
@@ -136,6 +137,7 @@ urlpatterns = [
     # =========================
     # Image upload (문항/해설 이미지)
     # =========================
+    path("<int:exam_id>/question-images/", QuestionImagesView.as_view()),
     path("<int:exam_id>/upload-image/", ExamImageUploadView.as_view()),
 
     # =========================
