@@ -960,6 +960,55 @@ def verify_jsw_photo_marks(staff, student, homework, target, root, day, first):
             "Photo mark positions or score changed after reload")
 
 
+def verify_jsw_retake_report(staff, student, tenant, enrollment):
+    """Replay the historical attendance-only roster and first-sitting corrections."""
+    from django.utils import timezone
+    from apps.domains.attendance.models import Attendance
+    from apps.domains.results.models import ExamAttempt, ResultFact, ResultItem
+
+    lesson = Session.objects.create(lecture=enrollment.lecture, order=901, title="합성 실모 재시험")
+    Attendance.objects.create(tenant=tenant, enrollment=enrollment, session=lesson, status="PRESENT")
+    exam = Exam.objects.create(tenant=tenant, title="합성 1차 답안", exam_type="regular", max_score=100,
+                               choice_question_count=2, student_results_published=True)
+    exam.sessions.add(lesson)
+    sheet = Sheet.objects.create(exam=exam, total_questions=2)
+    questions = [ExamQuestion.objects.create(sheet=sheet, number=n, score=50) for n in (1, 2)]
+    first = ExamAttempt.objects.create(exam=exam, enrollment=enrollment, attempt_index=1, status="done",
+                                       is_representative=False, meta={"initial_snapshot": {"total_score": 50, "max_score": 100}})
+    retake = ExamAttempt.objects.create(exam=exam, enrollment=enrollment, attempt_index=2, is_retake=True, status="done")
+    result = Result.objects.create(target_type="exam", target_id=exam.pk, enrollment=enrollment, attempt=retake,
+                                   total_score=100, max_score=100, submitted_at=timezone.now())
+    for q in questions:
+        ResultItem.objects.create(result=result, question=q, source="manual", is_correct=True, score=50, max_score=50)
+
+    def mark(index, source, correct):
+        ResultFact.objects.create(target_type="exam", target_id=exam.pk, enrollment=enrollment, attempt=first,
+                                  submission_id=0, question_id=questions[index].pk, source=source, is_correct=correct)
+
+    mark(0, "manual", True)
+    mark(0, "online_pending", False)
+    mark(1, "omr_scan", False)
+    base = f"results/admin/exams/{exam.pk}/review-report/"
+    api(staff, "PUT", base + "settings/", json={
+        "version": 0, "enabled": True, "questions": [{"id": q.pk, "label": "QA"} for q in questions],
+    })
+    own = f"results/me/exams/{exam.pk}/review-report/"
+    path = base + f"{enrollment.pk}/"
+    initial = api(staff, "GET", path)
+    require(initial["status"] == "ready" and initial["trends"][-1]["correct"] is None
+            and [row["correct"] for row in initial["questions"]] == [None, False]
+            and not ExamEnrollment.objects.filter(exam=exam).exists(), "Legacy report invented a grade or assignment")
+    api(student, "GET", own, 404)
+    ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
+    require(api(student, "GET", own)["questions"][0]["correct"] is None, "Pending first answer reported as graded")
+    mark(0, "manual_grid", True)
+    for client, url in ((student, own), (staff, path)):
+        report = api(client, "GET", url)
+        require(report["trends"][-1]["score"] == 50 and report["trends"][-1]["correct"] == 1
+                and [row["correct"] for row in report["questions"]] == [True, False],
+                "Reloaded report mixed a retake with the corrected first sitting")
+
+
 def verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer):
     root = f"homeworks/{homework.pk}/weekly-omr/"
     target = {"enrollment_id": enrollment.pk}
@@ -1010,6 +1059,7 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
         require(exam_report["status"] == "ready" and exam_report["rounds"] == teacher_report["rounds"]
                 and exam_report["trends"][-1]["score"] == exam.max_score
                 and exam_report["questions"][0]["class"]["rate"] is None, "Student report differs")
+        verify_jsw_retake_report(staff, student, tenant, enrollment)
         inbox = api(student, "GET", messages)["messages"]
         require(len(inbox) == 1 and inbox[0]["body"] == message["body"], "Missing private teacher message")
         api(student, "POST", chat + f"rooms/{room}/read/", json={"message_id": sent["id"]})
@@ -1019,6 +1069,9 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
     latest = api(staff, "GET", report, params=target)
     require(latest["days"][0]["correct"] == 1 and [item["number"] for item in latest["wrong"]] == [2, 3],
             "Teacher report did not preserve the latest photo marks")
+    require(latest["days"][0]["class_average_pct"] == 33.3
+            and [q["class_correct_pct"] for q in latest["questions"]] == [100, 0, 0],
+            "Day average and per-question rates must use the same graded photo")
     return {"weekly": True, "mock_exam": True, "private_chat": True}
 
 

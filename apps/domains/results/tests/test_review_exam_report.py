@@ -179,6 +179,71 @@ class ReviewExamReportTests(TestCase):
         self.assertEqual([q["correct"] for q in report["questions"]], [None, False])
         self.assertEqual(report["types"][0]["attempted"], 1)
 
+        # A later correction may withdraw a mark. Never revive the earlier recorded answer.
+        question = self.questions[0][0]
+        for source, meta, expected in [
+            ("omr_scan", {}, True), ("online_pending", {}, None),
+            ("manual_grid", {}, True), ("manual_not_submitted", {}, None),
+            ("manual", {"status": "NOT_SUBMITTED"}, None), ("manual", {}, False),
+        ]:
+            with self.subTest(source=source, meta=meta):
+                ResultFact.objects.create(
+                    target_type="exam", target_id=exam.id, enrollment=student, attempt=first,
+                    submission_id=171, question_id=question.id, is_correct=bool(expected), source=source, meta=meta,
+                )
+                result = self.request(student.student.user, path).json()
+                self.assertEqual([q["correct"] for q in result["questions"]], [expected, False])
+                self.assertEqual(result["trends"][0]["correct"], None if expected is None else int(expected))
+                self.assertEqual(result["questions"][0]["class"]["count"], 5 if expected is None else 6)
+                self.assertEqual(len(result["sources"]), int(expected is not None))
+                if expected is None:
+                    self.assertIsNone(result["questions"][0]["school"]["rate"])
+                self.assertEqual(result["trends"][0]["score"], 50)
+
+    def test_ungraded_snapshot_not_counted_as_a_wrong_answer(self):
+        self.enable(0)
+        exam, student = self.exams[0], self.roster[0]
+        item = ResultItem.objects.get(result__enrollment=student, question=self.questions[0][0])
+        item.source, item.is_correct = "manual_not_submitted", False
+        item.save()
+        path = f"admin/exams/{exam.pk}/review-report/{student.pk}/"
+        report = self.request(self.staff, path).json()
+        self.assertEqual([q["correct"] for q in report["questions"]], [None, False])
+        self.assertIsNone(report["trends"][0]["correct"])
+        self.assertEqual(report["questions"][0]["class"], {"count": 5, "rate": 0.0})
+        self.assertFalse(report["sources"])
+
+    def test_legacy_staff_report_uses_one_valid_session_roster_until_explicit_assignment(self):
+        self.enable(0)
+        exam, target = self.exams[0], self.roster[0]
+        session = exam.sessions.get()
+        assigned = apps.get_model("exams", "ExamEnrollment").objects
+        assigned.filter(exam=exam).delete()
+        memberships = apps.get_model("enrollment", "SessionEnrollment").objects
+        attendance = apps.get_model("attendance", "Attendance").objects
+        for i in (1, 2, 3):
+            memberships.create(tenant=self.tenant, session=session, enrollment=self.roster[i])
+        memberships.create(tenant=self.other, session=session, enrollment=self.roster[4])
+        for i in (0, 1, 3):
+            attendance.create(tenant=self.tenant, session=session, enrollment=self.roster[i],
+                              status="SECESSION" if i == 3 else "PRESENT")
+        path = f"admin/exams/{exam.pk}/review-report/{target.pk}/"
+        report = self.request(self.staff, path).json()
+        self.assertEqual(report["status"], "ready")
+        self.assertEqual(report["trends"][0]["class"], {"count": 3, "rate": 83.3})
+        self.assertEqual(report["questions"][1]["class"], {"count": 3, "rate": 33.3})
+        # A former student's session history remains part of the historical report.
+        self.roster[2].status = "INACTIVE"
+        self.roster[2].save(update_fields=["status"])
+        self.assertEqual(self.request(self.staff, path).json()["trends"], report["trends"])
+        self.assertFalse(assigned.filter(exam=exam).exists())
+        mine = f"me/exams/{exam.pk}/review-report/"
+        self.assertEqual(self.request(target.student.user, mine).status_code, 404)
+        assigned.create(exam=exam, enrollment=self.roster[1])
+        self.assertEqual(self.request(self.staff, path).status_code, 400)
+        assigned.create(exam=exam, enrollment=target)
+        self.assertIsNone(self.request(self.staff, path).json()["trends"][0]["class"]["rate"])
+
     def test_nonparticipant_foreign_exam_ambiguous_round_and_complement_privacy(self):
         self.enable(0)
         exam = self.exams[0]

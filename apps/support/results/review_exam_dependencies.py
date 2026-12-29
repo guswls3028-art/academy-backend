@@ -1,7 +1,8 @@
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef
 from django.shortcuts import get_object_or_404
 
-from apps.domains.enrollment.models import Enrollment, SessionEnrollment
+from academy.adapters.db.django.repositories_enrollment import session_memberships_for_access
+from apps.domains.enrollment.models import Enrollment
 from apps.domains.exams.models import Exam, ExamEnrollment, ExamQuestion
 
 
@@ -26,13 +27,27 @@ def report_enrollment(tenant, enrollment_id):
                              tenant=tenant, lecture__tenant=tenant, student__tenant=tenant, student__deleted_at__isnull=True)
 
 
+def _assigned(tenant, lecture, exam_id, enrollment_id, *, include_attendance):
+    explicit = ExamEnrollment.objects.filter(exam_id=exam_id)
+    scope = dict(session__lecture=lecture, session__exams=exam_id, enrollment_id=enrollment_id)
+    sessions = session_memberships_for_access(tenant_id=tenant.pk).filter(**scope)
+    legacy = Exists(sessions)
+    if include_attendance:
+        # Staff grading can also address an active attendance-only legacy roster.
+        from apps.domains.attendance.models import Attendance
+
+        present = Attendance.objects.filter(
+            **scope, tenant=tenant, enrollment__tenant=tenant, enrollment__lecture=lecture,
+            enrollment__status="ACTIVE", session__lecture__tenant=tenant,
+        ).exclude(status="SECESSION")
+        legacy = legacy | Exists(present)
+    return Exists(explicit.filter(enrollment_id=enrollment_id)) | (~Exists(explicit) & legacy)
+
+
 def report_series(tenant, target, current, *, student_view):
-    explicit = ExamEnrollment.objects.filter(exam_id=OuterRef("pk"))
-    sessions = SessionEnrollment.objects.filter(tenant=tenant, session__lecture=target.lecture,
-                                                enrollment=target, session__exams=OuterRef("pk"))
     exams = Exam.objects.filter(tenant=tenant, exam_type=Exam.ExamType.REGULAR, is_active=True,
                                 sessions__lecture=target.lecture, review_report_profile__enabled=True).filter(
-        Q(Exists(explicit.filter(enrollment=target))) | (~Exists(explicit) & Exists(sessions))
+        _assigned(tenant, target.lecture, OuterRef("pk"), target.pk, include_attendance=not student_view)
     )
     if student_view:
         exams = exams.filter(student_results_published=True)
@@ -49,13 +64,10 @@ def report_series(tenant, target, current, *, student_view):
     return [row for row in rounds.values() if row and (row["sessions__order"], row["id"]) <= limit]
 
 
-def scoped_results(results, tenant, lecture):
-    explicit = ExamEnrollment.objects.filter(exam_id=OuterRef("target_id"))
-    session = SessionEnrollment.objects.filter(enrollment_id=OuterRef("enrollment_id"),
-                                               session__lecture=lecture, session__exams=OuterRef("target_id"))
+def scoped_results(results, tenant, lecture, *, include_attendance=False):
     return results.filter(enrollment__tenant=tenant, enrollment__lecture=lecture, enrollment__student__tenant=tenant,
                           enrollment__student__deleted_at__isnull=True).filter(
-        Q(Exists(explicit.filter(enrollment_id=OuterRef("enrollment_id")))) | (~Exists(explicit) & Exists(session))
+        _assigned(tenant, lecture, OuterRef("target_id"), OuterRef("enrollment_id"), include_attendance=include_attendance)
     ).select_related("enrollment__student", "attempt")
 
 
