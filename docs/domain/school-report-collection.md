@@ -127,7 +127,7 @@
   오류 로그에 남긴다. 실패 또는 15분 동안 완료되지 않은 작업은 원본을 유지한 채 교직원이
   `POST /results/school-reports/photo-ocr/{file_id}/retry/`에서 다시 시도한다.
   이전 시도의 늦은 결과는 현재 결과를 바꾸지 않는다.
-- 검증은 `apps/domains/results/tests/test_report_photo.py`에서 미리보기, 중복 예약,
+- 검증은 `apps/support/results/tests/test_report_photo.py`에서 미리보기, 중복 예약,
   원본 제출 후 예약 취소, 학원·번호·자녀 격리, 만료, 재시도, 성적표 접수와 OCR 분리를 다룬다.
 
 ### 로그인형 안내

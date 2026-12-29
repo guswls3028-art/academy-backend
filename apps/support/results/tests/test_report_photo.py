@@ -15,7 +15,7 @@ from apps.domains.messaging.security import redact_terminal_delivery_payload
 from apps.domains.results.models import SchoolReportPhoto, ReportPhotoGrant, StudentReportedScore
 from apps.shared.contracts.ai_job import AIJob
 from apps.support.messaging.report_photo_delivery import prepare_delivery, target
-from . import test_school_report_collection as collection
+from apps.domains.results.tests import test_school_report_collection as collection
 
 TERM = collection.TERM
 
