@@ -14,6 +14,10 @@ from apps.support.results.question_type_dependencies import type_exam, type_ques
 _GRADED_SOURCES = {"manual", "manual_grid", "excel_import", "online", "omr", "omr_scan", "omr_manual"}
 
 
+def is_graded_mark(source, status=None):
+    return source in _GRADED_SOURCES and status != "NOT_SUBMITTED"
+
+
 def _confirmed_marks(tenant, exam, roster, question_ids):
     latest = latest_results_per_enrollment(target_type="exam", target_id=exam.pk)
     rows = list(latest.filter(enrollment_id__in=roster.values("id")).select_related("attempt"))
@@ -44,16 +48,16 @@ def _confirmed_marks(tenant, exam, roster, question_ids):
         exam_id=exam.pk, attempt_ids=attempts, legacy_enrollment_ids=legacy,
     ).filter(enrollment__tenant=tenant, question_id__in=question_ids)
     marks = {}
-    for eid, qid, correct, source, meta in facts.values_list(
-        "enrollment_id", "question_id", "is_correct", "source", "meta",
+    for eid, qid, correct, source, status in facts.values_list(
+        "enrollment_id", "question_id", "is_correct", "source", "meta__status",
     ):
-        if source in _GRADED_SOURCES and not (isinstance(meta, dict) and meta.get("status") == "NOT_SUBMITTED"):
+        if is_graded_mark(source, status):
             marks[eid, qid] = correct
     # A pending written response must also suppress any older fact for that question.
     items = ResultItem.objects.filter(result_id__in=snapshots, question_id__in=question_ids)
     for rid, qid, correct, source in items.values_list("result_id", "question_id", "is_correct", "source"):
         key = snapshots[rid], qid
-        if source in _GRADED_SOURCES:
+        if is_graded_mark(source):
             marks[key] = correct
         else:
             marks.pop(key, None)

@@ -1,12 +1,13 @@
 from collections import Counter, defaultdict
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, Max, OuterRef, Q
 from django.http import Http404
 
 from apps.core.services.jsw_academy import jsw_enabled, question_fields, school_key
 from apps.domains.results.models import ResultFact, ResultItem, ReviewExamReportProfile
 from apps.domains.results.services.exam_analysis_metrics import load_analysis_scores
 from apps.domains.results.services.omr_subjective_completion import pending_omr_result_ids
+from apps.domains.results.services.question_type_report import is_graded_mark
 from apps.domains.results.utils.result_queries import latest_results_for_targets_per_enrollment
 from apps.support.results.review_exam_dependencies import question_counts, report_questions, report_series, scoped_results
 
@@ -95,22 +96,28 @@ def initial_item_rows(*, tenant, rows, scores, structure):
         elif attempt_id:
             attempts[attempt_id] = key
     items = defaultdict(dict)
-    for row_id, question, owner, correct in ResultItem.objects.filter(
+    for row_id, question, owner, correct, source in ResultItem.objects.filter(
         result_id__in=snapshots, question__sheet__exam__tenant=tenant
-    ).exclude(source="online_pending").values_list("result_id", "question_id", "question__sheet__exam_id", "is_correct"):
+    ).values_list("result_id", "question_id", "question__sheet__exam_id", "is_correct", "source").iterator():
         key = snapshots[row_id]
-        if owner == structure[key[0]]:
+        if owner == structure[key[0]] and is_graded_mark(source):
             items[key][question] = correct
     if attempts:
         from apps.support.results.review_exam_dependencies import valid_question_structures
-        facts = list(ResultFact.objects.current().filter(target_type="exam", attempt_id__in=attempts,
-                         enrollment__tenant=tenant).order_by("-id")
-                     .values_list("target_id", "enrollment_id", "attempt_id", "question_id", "is_correct"))
+        # Select before checking the source. A pending correction supersedes any older mark.
+        latest = ResultFact.objects.current().filter(
+            target_type="exam", target_id__in=structure, attempt_id__in=attempts, enrollment__tenant=tenant,
+        ).exclude(question_id=0).order_by().values(
+            "target_id", "enrollment_id", "attempt_id", "question_id",
+        ).annotate(last_id=Max("id")).values("last_id")
+        facts = ResultFact.objects.filter(pk__in=latest).order_by().values_list(
+            "target_id", "enrollment_id", "attempt_id", "question_id", "is_correct", "source", "meta__status",
+        )
         owners = valid_question_structures(tenant, {row[3] for row in facts})
-        for eid, enrollment_id, attempt, question, correct in facts:
+        for eid, enrollment_id, attempt, question, correct, source, status in facts:
             key = (eid, enrollment_id)
-            if key == attempts[attempt] and owners.get(question) == structure[eid]:
-                items[key].setdefault(question, correct)
+            if key == attempts[attempt] and owners.get(question) == structure[eid] and is_graded_mark(source, status):
+                items[key][question] = correct
     return items
 
 
@@ -123,7 +130,7 @@ def report(tenant, exam, target, *, student_view):
     by_exam = {r["id"]: r for r in rounds}
     structure = {eid: eid if r["sheet__id"] else r["template_exam_id"] or eid for eid, r in by_exam.items()}
     qs = latest_results_for_targets_per_enrollment(target_type="exam", target_ids=by_exam)
-    rows = list(scoped_results(qs, tenant, target.lecture).filter(
+    rows = list(scoped_results(qs, tenant, target.lecture, include_attendance=not student_view).filter(
         Q(submitted_at__isnull=False) | Q(attempt__status="done") | Exists(ResultItem.objects.filter(result_id=OuterRef("pk")))
     ))
     pending = pending_omr_result_ids(rows)
