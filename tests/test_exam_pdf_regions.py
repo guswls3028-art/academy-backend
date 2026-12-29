@@ -192,3 +192,41 @@ def test_trim_removes_only_outside_rules_and_keeps_underline_diagram_and_choices
     cv2.putText(image, "A. a   B. b   C. c   D. d", (50, 320), cv2.FONT_HERSHEY_SIMPLEX, .8, (0, 0, 0), 2)
     x, y, w, h = trim_exam_box(image, (0, 0, 640, 450))
     assert 8 < x < 50 and y < 70 and x + w > 600 and 322 < y + h < 432
+
+
+@pytest.mark.parametrize("footer_rule", [True, False])
+def test_teacher_dividers_detached_from_text_and_crossing_column(process, footer_rule):
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    _line(page, 32, 38, "정답 및 해설")
+    for i in range(4):
+        x, y = 32 + 286 * (i // 2), 120 + 325 * (i % 2)
+        _line(page, x, y, f"{i + 1}. [정답] ③")
+        _line(page, x, y + 28, "This sentence needs a singular verb.", BLUE)
+        page.draw_line((x, y + 31), (x + 208, y + 31), color=GREEN)
+        if not i % 2:
+            page.draw_line((x, y + 125), (x + 235, y + 125), color=PURPLE)
+    page.draw_line((298, 58), (298, 784), color=PURPLE)
+    if footer_rule:
+        page.draw_line((30, 782), (565, 782), color=PURPLE)
+    _line(page, 261, 814, "- 1 -")
+    result, images = process(doc, "explanation")
+    assert [e["question_number"] for e in result["explanations"]] == [1, 2, 3, 4]
+    for item in result["explanations"]:
+        crop = images[item["image_key"]]
+        assert _has(crop, BLUE) and _has(crop, GREEN)
+        assert not _has(crop, PURPLE)
+        assert crop.shape[0] < 175
+        assert _has(images[item["source_attachment_image_key"]], PURPLE)
+
+
+def test_solution_preserves_boxed_figure_internal_line_and_long_underline():
+    image = np.full((620, 620, 3), 255, np.uint8)
+    cv2.putText(image, "1. Solution", (25, 55), cv2.FONT_HERSHEY_SIMPLEX, .8, (0, 0, 0), 2)
+    cv2.line(image, (25, 60), (590, 60), (0, 0, 0), 2)
+    cv2.line(image, (25, 145), (590, 145), (0, 0, 0), 2)
+    cv2.rectangle(image, (25, 266), (590, 410), (0, 0, 0), 2)
+    x, y, w, h = trim_exam_box(image, (0, 0, 620, 620), solution=True)
+    assert x < 25 and y < 35 and x + w > 590 and y + h > 410
+    x, y, w, h = trim_exam_box(image, (0, 0, 620, 124), solution=True)
+    assert y + h > 60

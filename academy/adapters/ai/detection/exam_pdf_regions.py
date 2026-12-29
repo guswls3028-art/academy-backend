@@ -200,13 +200,52 @@ def _ink_span(ink, *, full_length):
     return max(0, bands[0][0] - 9), min(len(ink), bands[-1][-1] + 10)
 
 
-def trim_exam_box(image, box):
+def _ignore_solution_rules(ink):
+    """Measure only the content when a gutter meets a distant bottom rule.
+
+    Change the temporary projection mask, never the rendered source. A solution
+    region may extend all the way to the next printed number, well past a rule.
+    """
+    height, width = ink.shape
+    # Only a thin stroke running down from the top in the outer gutter. A
+    # bottom rule crossing it is allowed, but no adjacent diagram or text.
+    columns = np.flatnonzero(ink[0] & (ink.sum(axis=0) >= height * .92))
+    if len(columns) and columns[-1] - columns[0] < 6:
+        left, right = columns[0], columns[-1] + 1
+        if left < width * .08 or right > width * .92:
+            adjacent = (ink[:, max(0, left - 9):left].any(axis=1)
+                        | ink[:, right:right + 9].any(axis=1))
+            cross = np.flatnonzero(adjacent)
+            if not len(cross) or (cross[-1] - cross[0] < 6 and cross[0] > height * .8
+                                  and ink[cross].sum(axis=1).max() >= width * .8):
+                ink[:, left:right] = False
+                ink[cross, left:right] = True  # Keep the crossing stroke continuous.
+
+    # Only the last detached band can be an outer rule. Keep answer lines
+    # near text, internal separators, table borders and everything below them.
+    rows = np.flatnonzero(ink.any(axis=1))
+    gaps = np.flatnonzero(np.diff(rows) >= 30)
+    if not len(gaps):
+        return
+    start, end = rows[gaps[-1] + 1], rows[-1] + 1
+    if end - start > 6:
+        return
+    for row in ink[start:end]:
+        points = np.flatnonzero(row)
+        if len(points) >= width * .8 and points[-1] - points[0] + 1 == len(points):
+            ink[start:end] = False
+            return
+
+
+def trim_exam_box(image, box, *, solution=False):
     """Return a subrectangle of the rendered crop, preserving all pixels inside."""
     x, y, w, h = box
     region = image[y:y + h, x:x + w]
     if min(region.shape[:2]) < 30:
         return box
     ink = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY) < 235
+    if solution:
+        _ignore_solution_rules(ink)
     left, right = _ink_span(ink.T, full_length=ink.shape[0])
     top, bottom = _ink_span(ink[:, left:right], full_length=ink.shape[1])
     return (int(x + left), int(y + top), int(right - left), int(bottom - top))

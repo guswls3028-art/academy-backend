@@ -1382,7 +1382,7 @@ def _crop_and_upload_explanation_images(
         if right <= x or bottom <= y:
             continue
         if page.get("_exam_layout"):
-            x, y, width, height = trim_exam_box(image, (x, y, right - x, bottom - y))
+            x, y, width, height = trim_exam_box(image, (x, y, right - x, bottom - y), solution=True)
             right, bottom = x + width, y + height
         success, buffer = cv2.imencode(".png", image[y:bottom, x:right])
         if not success:
