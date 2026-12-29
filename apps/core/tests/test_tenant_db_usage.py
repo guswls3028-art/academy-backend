@@ -54,6 +54,49 @@ class TenantDatabaseUsageTests(TestCase):
         self.assertFalse(hasattr(record, "params"))
         self.assertFalse(hasattr(record, "user_id"))
 
+    @override_settings(
+        TENANT_DB_USAGE_ENABLED=True,
+        TENANT_DB_USAGE_SAMPLE_RATE=0.1,
+        TENANT_DB_USAGE_SLOW_REQUEST_MS=1000,
+    )
+    def test_always_recorded_requests_are_not_amplified_by_random_sampling(self):
+        request = RequestFactory().get("/api/v1/student/grades/")
+        request.tenant = self.tenant
+        module = "apps.core.observability.tenant_db_usage"
+        for draw, elapsed, status, reason, weight in (
+            (0.01, 0.25, 200, "random", 10.0),
+            (0.01, 1.00, 200, "slow", 1.0),
+            (0.99, 1.00, 200, "slow", 1.0),
+            (0.01, 0.25, 500, "failure", 1.0),
+            (0.01, 2.50, 503, "failure", 1.0),
+            (0.99, 2.50, 503, "failure", 1.0),
+        ):
+            with (
+                self.subTest(draw=draw, elapsed=elapsed, status=status),
+                patch(f"{module}.random.random", return_value=draw),
+                patch(f"{module}.time") as timer,
+                self.assertLogs("academy.tenant_db_usage", level="INFO") as captured,
+            ):
+                timer.perf_counter.side_effect = [0.0, elapsed]
+                response = JsonResponse({}, status=status)
+                self.assertIs(TenantDatabaseUsageMiddleware(lambda req: response)(request), response)
+                record, = captured.records
+                self.assertEqual((record.sampling_reason, record.sample_weight), (reason, weight))
+
+    @override_settings(TENANT_DB_USAGE_ENABLED=True, TENANT_DB_USAGE_SAMPLE_RATE=0.0)
+    def test_disabled_random_sampling_keeps_exception_once_without_masking_it(self):
+        request = RequestFactory().get("/api/v1/student/grades/")
+        request.tenant = self.tenant
+
+        def fail(req):
+            raise RuntimeError("synthetic error")
+
+        with self.assertLogs("academy.tenant_db_usage", level="INFO") as captured:
+            with self.assertRaisesRegex(RuntimeError, "synthetic error"):
+                TenantDatabaseUsageMiddleware(fail)(request)
+        record, = captured.records
+        self.assertEqual((record.sampling_reason, record.sample_weight), ("failure", 1.0))
+
     def test_report_command_summarizes_weighted_tenant_share(self):
         rows = [
             {
