@@ -636,6 +636,30 @@ def verify_inventory_recovery(http):
             "Renamed folder lost a nested file or path")
 
 
+def verify_student_registration(http, tenant):
+    from apps.domains.students.models import Student
+    from apps.domains.students.services.account_notice import _decrypt
+
+    # This disposable student has no enrollment. No notice is dispatched.
+    payload = {
+        "name": "신규등록 검증", "phone": "01000009761", "parent_phone": "01000009762",
+        "initial_password_mode": "random", "parent_initial_password_mode": "random",
+        "school_type": "HIGH", "grade": 1,
+    }
+    created = api(http, "POST", "students/", 201, json=payload)
+    student = Student.objects.select_related("user", "parent__user").get(tenant=tenant, pk=created["id"])
+    require(api(http, "GET", f"students/{student.pk}/")["name"] == payload["name"]
+            and not Enrollment.objects.filter(tenant=tenant, student=student).exists(),
+            "New student registration did not persist independently of enrollment")
+    for user, encrypted in (
+        (student.user, student.pending_account_notice_student_password_ciphertext),
+        (student.parent.user, student.pending_account_notice_parent_password_ciphertext),
+    ):
+        with requests.Session() as client:
+            login(client, tenant, user_display_username(user), _decrypt(encrypted))
+            require(api(client, "GET", "core/me/")["id"] == user.pk, "Initial login identity mismatch")
+
+
 def verify_domain_lists(http, tenant, enrollment):
     from datetime import date, time as clock_time
     from django.utils import timezone
@@ -674,6 +698,7 @@ def verify_domain_lists(http, tenant, enrollment):
     require(all(summary[k] == baseline[k] + 1 for k in ("qna_pending", "counsel_pending", "clinic_pending")),
             "Teacher pending counts differ")
     correction = verify_session_copy(http, tenant, enrollment)
+    verify_student_registration(http, tenant)
 
     staff = Staff.objects.create(tenant=tenant, name="QA Staff", is_active=False)
     ExpenseRecord.objects.create(tenant=tenant, staff=staff, date=day, title="QA", amount=3000, status="PENDING")

@@ -143,7 +143,10 @@ def create_student_account(
                 user.must_change_password = must_change_password
                 user.save()
                 raw_notice_password = account_notice_student_password or password
-                if raw_notice_password and user.check_password(raw_notice_password):
+                direct_initial = password_hash is None and not account_notice_student_password
+                # For a newly set initial password the storage boundary verifies
+                # the value itself. Imported credentials still need their fallback.
+                if direct_initial or (raw_notice_password and user.check_password(raw_notice_password)):
                     remember_account_password(user, raw_notice_password)
 
                 student = student_repo.student_create(
@@ -159,7 +162,10 @@ def create_student_account(
                     role="student",
                 )
 
-                notice_student_password = account_notice_password(user, raw_notice_password)
+                # Staging verifies this credential again under the account lock.
+                notice_student_password = (
+                    raw_notice_password if direct_initial else account_notice_password(user, raw_notice_password)
+                )
                 stage_pending_account_notice(
                     student=student,
                     student_password=notice_student_password,

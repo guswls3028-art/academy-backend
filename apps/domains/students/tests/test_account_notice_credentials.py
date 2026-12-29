@@ -47,6 +47,20 @@ class AccountNoticeCredentialTests(TestCase):
         self.assertEqual(_decrypt(result.student.pending_account_notice_student_password_ciphertext), "9901")
         self.assertEqual(_decrypt(result.student.pending_account_notice_parent_password_ciphertext), "5566")
 
+    def test_direct_creation_verifies_student_notice_at_staging_without_an_earlier_lookup(self):
+        with (
+            patch("apps.domains.students.services.creation.account_notice_password",
+                  wraps=account_notice_password) as prior,
+            patch("apps.domains.students.services.account_notice.account_notice_password",
+                  wraps=account_notice_password) as staging,
+        ):
+            result = self.create(password_mode="random")
+        self.assertEqual(prior.call_count, 0)
+        self.assertEqual(sum(c.args[0].pk == result.user.pk for c in staging.call_args_list), 1)
+        self.assertTrue(result.user.check_password(
+            _decrypt(result.student.pending_account_notice_student_password_ciphertext),
+        ))
+
     def test_single_registration_accepts_independent_explicit_passwords_without_trimming(self):
         request = self.factory.post("/api/v1/students/", {"name": "단건학생", "phone": "01077889901", "parent_phone": "01033445566", "initial_password": " student1234 ", "parent_initial_password": " parent5678 ", "school_type": "HIGH", "grade": 1}, format="json")
         request.tenant = self.tenant
