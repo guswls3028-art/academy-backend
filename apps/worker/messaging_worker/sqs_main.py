@@ -1411,8 +1411,9 @@ def main() -> int:
                         ):
                             from apps.support.messaging.report_photo_delivery import prepare_delivery
                             try:
-                                replacements_ = prepare_delivery(
+                                replacements_, before_provider_call = prepare_delivery(
                                     data, business_tenant_id, business_key, replacements_ or [],
+                                    claim_id=claim_log_id, start_send=before_provider_call,
                                 )
                             except ValueError:
                                 return {"status": "error", "reason": "report_photo_recipient_changed",

@@ -78,16 +78,30 @@ class ReportPhotoTests(TestCase):
         row.payload = redact_terminal_delivery_payload(trigger=trigger, payload=data)
         row.status = "sent"
         row.save()
-        values = prepare_delivery(data, self.tenant.pk, row.business_idempotency_key, data["alimtalk_replacements"])
+        from academy.adapters.db.django.repositories_messaging import mark_notification_sending
+
+        log = apps.get_model("messaging", "NotificationLog").objects.create(
+            tenant=self.tenant, message_mode="alimtalk", success=False, status="processing",
+            target_type="student", target_id=str(self.student.pk), recipient_fingerprint=row.recipient_fingerprint,
+            origin_type=trigger, origin_id=row.origin_id, business_idempotency_key=row.business_idempotency_key,
+        )
+
+        def prepare():
+            return prepare_delivery(
+                data, self.tenant.pk, row.business_idempotency_key, data["alimtalk_replacements"],
+                claim_id=log.pk, start_send=lambda: mark_notification_sending(log.pk),
+            )
+
+        values, bind = prepare()
+        _, stale_bind = prepare()
+        self.assertTrue(bind())
+        self.assertFalse(stale_bind())
         token = next(item["value"] for item in values if item["key"] == "사이트링크").split("#")[-1]
         self.assertNotIn(token, str(data))
         self.assertNotIn(token, str(row.payload))
         self.assertEqual(self.link(token).status_code, 404)
-        apps.get_model("messaging", "NotificationLog").objects.create(
-            tenant=self.tenant, message_mode="alimtalk", success=True, status="sent",
-            target_type="student", target_id=str(self.student.pk), recipient_fingerprint=row.recipient_fingerprint,
-            origin_type=trigger, origin_id=row.origin_id, business_idempotency_key=row.business_idempotency_key,
-        )
+        log.status, log.success = "sent", True
+        log.save(update_fields=["status", "success"])
         return token
 
     def link(self, token, file=None, tenant=None):
@@ -165,6 +179,14 @@ class ReportPhotoTests(TestCase):
             row.refresh_from_db()
             self.assertEqual(row.status, "cancelled")
             queue.assert_not_called()
+
+    def test_expired_staff_access_blocks_delivery(self):
+        row = self.invite(reserve=True)
+        self.assertIsNotNone(target(row))
+        apps.get_model("core", "TenantMembership").objects.filter(
+            tenant=self.tenant, user=self.teacher,
+        ).update(is_active=False)
+        self.assertIsNone(target(row))
 
     def test_reject_expired_and_reassigned_contact(self):
         token = self.invite()
