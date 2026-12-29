@@ -38,7 +38,10 @@ if (-not $env:AWS_DEFAULT_REGION) {
 . (Join-Path $ScriptRoot "resources\api.ps1")
 . (Join-Path $ScriptRoot "core\remote.ps1")
 
+# Load-SSOT sets script:ApiBaseUrl. Preserve an explicit probe target.
+$requestedApiBaseUrl = $ApiBaseUrl
 $null = Load-SSOT -Env $Env
+if ($requestedApiBaseUrl) { $ApiBaseUrl = $requestedApiBaseUrl }
 $Region = if ($script:Region) { $script:Region } else { $env:AWS_DEFAULT_REGION }
 
 function ConvertTo-CanaryUrl {
@@ -106,8 +109,10 @@ function Get-HttpStatus {
         [string]$Url,
         [string]$Method = "GET",
         [hashtable]$Headers = @{},
-        [string]$Body = ""
+        [string]$Body = "",
+        [hashtable]$HealthFields
     )
+    $status = 0
     try {
         $args = @{
             Uri = $Url
@@ -122,13 +127,24 @@ function Get-HttpStatus {
             $args["ContentType"] = "application/json"
         }
         $resp = Invoke-WebRequest @args
-        return [PSCustomObject]@{ Status = [int]$resp.StatusCode; Error = ""; Length = ($resp.Content | Out-String).Length }
+        $status = [int]$resp.StatusCode
+        if ($HealthFields) {
+            $health = ConvertFrom-Json -InputObject $resp.Content -AsHashtable -NoEnumerate -ErrorAction Stop
+            foreach ($field in $HealthFields.Keys) {
+                if ($health -isnot [System.Collections.IDictionary] -or $health[$field] -isnot [string] -or
+                    $health[$field] -cne $HealthFields[$field]) {
+                    throw "Unexpected API health response"
+                }
+            }
+        }
+        return [PSCustomObject]@{ Status = $status; Error = "" }
     } catch {
-        $status = 0
         if ($_.Exception.Response) {
             try { $status = [int]$_.Exception.Response.StatusCode } catch { $status = 0 }
         }
-        return [PSCustomObject]@{ Status = $status; Error = $_.Exception.Message; Length = 0 }
+        # HTTP and JSON parser exceptions can contain fragments of the response.
+        $detail = if ($HealthFields) { "health response unavailable or invalid" } else { $_.Exception.Message }
+        return [PSCustomObject]@{ Status = $status; Error = $detail }
     }
 }
 
@@ -140,10 +156,13 @@ function Test-HttpCanary {
         [int]$MaxStatus = 399,
         [string]$Method = "GET",
         [hashtable]$Headers = @{},
-        [string]$Body = ""
+        [string]$Body = "",
+        [hashtable]$HealthFields
     )
-    $result = Get-HttpStatus -Url $Url -Method $Method -Headers $Headers -Body $Body
-    $ok = $result.Status -ge $MinStatus -and $result.Status -le $MaxStatus
+    $result = Get-HttpStatus -Url $Url -Method $Method -Headers $Headers -Body $Body -HealthFields $HealthFields
+    $ok = if ($HealthFields) { $result.Status -eq 200 -and -not $result.Error } else {
+        $result.Status -ge $MinStatus -and $result.Status -le $MaxStatus
+    }
     $detail = if ($ok) { "HTTP $($result.Status)" } else { "HTTP $($result.Status) $($result.Error)" }
     Add-CanaryResult -Stage "HTTP" -Name $Name -Severity "error" -Ok $ok -Detail $detail
 }
@@ -319,12 +338,14 @@ Write-CanaryHost "AWS:   profile=$env:AWS_PROFILE region=$Region"
 Write-CanaryHost ""
 
 Write-CanaryHost "[1/3] Public HTTP edge" -ForegroundColor Cyan -HasColor
-Test-HttpCanary -Name "api_healthz" -Url "$ApiBaseUrl/healthz"
+Test-HttpCanary -Name "api_healthz" -Url "$ApiBaseUrl/healthz" -HealthFields @{ service = "academy-api"; status = "ok" }
 if ($ApiBaseUrl -match '^https://') {
     $apiHttpBaseUrl = $ApiBaseUrl -replace '^https://', 'http://'
     Test-HttpRedirectCanary -Name "api_http_redirects_to_https" -HttpUrl "$apiHttpBaseUrl/healthz" -ExpectedHttpsPrefix "$ApiBaseUrl/healthz"
 }
-Test-HttpCanary -Name "api_health" -Url "$ApiBaseUrl/health"
+Test-HttpCanary -Name "api_health" -Url "$ApiBaseUrl/health" -HealthFields @{
+    service = "academy-api"; status = "healthy"; database = "connected"
+}
 Test-HttpCanary -Name "api_readyz" -Url "$ApiBaseUrl/readyz"
 Test-HttpCanary -Name "front_root" -Url "$FrontBaseUrl/"
 Test-HttpCanary -Name "front_promo" -Url "$FrontBaseUrl/promo"
@@ -391,11 +412,33 @@ if (-not $SkipAws) {
     Test-SqsCanary -Name "tools_dlq" -QueueName "$($script:ToolsSqsQueueName)-dlq" -Dlq
 
     try {
-        $alarmsJson = Invoke-CanaryAwsJson -Description "describe CloudWatch alarms" -ArgsArray @("cloudwatch", "describe-alarms", "--state-value", "ALARM", "--region", $Region, "--output", "json")
-        $alarms = @($alarmsJson.MetricAlarms)
-        $serviceAlarms = @($alarms | Where-Object { -not (Test-ScalingControlAlarm $_) })
-        $detail = if ($serviceAlarms.Count -eq 0) { "no service alarms" } else { (($serviceAlarms | Select-Object -ExpandProperty AlarmName) -join ", ") }
-        Add-CanaryResult -Stage "AWS" -Name "cloudwatch_service_alarms" -Severity "error" -Ok ($serviceAlarms.Count -eq 0) -Detail $detail
+        # Read all states so a missing impact alarm cannot masquerade as a healthy one.
+        $inventory = Invoke-CanaryAwsJson -Description "describe CloudWatch alarms" -ArgsArray @(
+            "cloudwatch", "describe-alarms", "--alarm-types", "MetricAlarm", "CompositeAlarm",
+            "--region", $Region, "--output", "json"
+        )
+        if ($inventory.MetricAlarms -isnot [array] -or $inventory.CompositeAlarms -isnot [array] -or $inventory.NextToken) {
+            throw "CloudWatch alarm inventory incomplete"
+        }
+        foreach ($alarm in ($inventory.MetricAlarms + $inventory.CompositeAlarms)) {
+            if ($alarm.AlarmName -isnot [string] -or [string]::IsNullOrWhiteSpace($alarm.AlarmName) -or
+                $alarm.StateValue -isnot [string] -or $alarm.StateValue -cnotin @("OK", "ALARM", "INSUFFICIENT_DATA")) {
+                throw "CloudWatch alarm name or state invalid"
+            }
+        }
+        $serviceAlarms = @($inventory.MetricAlarms | Where-Object {
+            $_.StateValue -eq "ALARM" -and -not (Test-ScalingControlAlarm $_)
+        }) + @($inventory.CompositeAlarms | Where-Object StateValue -eq "ALARM")
+        $impact = @($inventory.CompositeAlarms | Where-Object AlarmName -ceq "academy-api-UserImpact")
+        if ($serviceAlarms.Count -gt 0) {
+            throw "CloudWatch ALARM: $($serviceAlarms.AlarmName -join ', ')"
+        }
+        if ($impact.Count -ne 1) { throw "CloudWatch academy-api-UserImpact missing or duplicated" }
+        if ($impact[0].StateValue -eq "INSUFFICIENT_DATA") {
+            Add-CanaryResult -Stage "AWS" -Name "cloudwatch_service_alarms" -Severity "warning" -Ok $false -Detail "academy-api-UserImpact INSUFFICIENT_DATA"
+        } else {
+            Add-CanaryResult -Stage "AWS" -Name "cloudwatch_service_alarms" -Severity "error" -Ok $true -Detail "academy-api-UserImpact OK, no service alarms"
+        }
     } catch {
         Add-CanaryResult -Stage "AWS" -Name "cloudwatch_service_alarms" -Severity "error" -Ok $false -Detail $_.Exception.Message
     }

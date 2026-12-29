@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -323,14 +325,7 @@ class ManualExamGradingTests(TestCase):
         self.assertEqual(scores[(exam.id, self.enrollment.id)].total_score, 90)
         self.assertEqual(compute_exam_rankings(exam_id=exam.id, tenant=self.tenant)[self.enrollment.id]["cohort_avg"], 90)
 
-    def test_score_preview_reuses_exam_maximum_and_adjustment_across_rows(self):
-        exam, first, second = self._exam(
-            grading_mode=Exam.GradingMode.WRITTEN,
-            manual_method=Exam.ManualGradingMethod.SCORE,
-        )
-        AnswerKey.objects.create(exam=exam, answers={
-            "__score_adjustment__": {"subjective": 5},
-        })
+    def _score_rows(self, exam, first, second):
         enrollments = [self.enrollment]
         for index in range(2, 16):
             user = User.objects.create_user(username=f"manual-preview-{index}", tenant=self.tenant)
@@ -343,7 +338,7 @@ class ManualExamGradingTests(TestCase):
             )
             ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
             enrollments.append(enrollment)
-        rows = [
+        return [
             {
                 "enrollment_id": enrollment.id,
                 "expected_version": None,
@@ -352,6 +347,95 @@ class ManualExamGradingTests(TestCase):
             }
             for index, enrollment in enumerate(enrollments)
         ]
+
+    def test_single_correction_does_not_rewrite_other_students_progress(self):
+        exam, first, second = self._exam(
+            grading_mode=Exam.GradingMode.WRITTEN, manual_method=Exam.ManualGradingMethod.SCORE,
+        )
+        rows = self._score_rows(exam, first, second)
+        progress = django_apps.get_model("progress", "SessionProgress").objects.filter(session=self.session)
+
+        def submit(changes, **options):
+            payload = {"rows": changes, "apply": True, **options}
+            req = APIRequestFactory().post(
+                f"/api/v1/results/admin/exams/{exam.pk}/manual-grading/", payload, format="json",
+            )
+            req.tenant = self.tenant
+            force_authenticate(req, user=self.admin)
+            with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True):
+                response = AdminExamManualGradingView.as_view()(req, exam_id=exam.pk)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertTrue(response.data["applied"])
+            return len(queries)
+
+        def correct(points, **options):
+            result = Result.objects.get(enrollment=self.enrollment, target_id=exam.pk, target_type="exam")
+            rows[0]["expected_version"] = result.updated_at.isoformat()
+            rows[0]["cells"][str(first.pk)]["score"] = points
+            return submit(rows[:1], **options)
+
+        submit(rows[:1])
+        single = correct(15)
+        submit(rows[1:])
+        peers = progress.exclude(enrollment=self.enrollment).order_by("pk")
+        snapshot = list(peers.values_list("pk", "updated_at"))
+        self.assertEqual(len(snapshot), len(rows) - 1)
+        populated = correct(35)
+        self.assertLessEqual(populated, single + 2)
+        self.assertEqual(list(peers.values_list("pk", "updated_at")), snapshot)
+        self.assertEqual(progress.get(enrollment=self.enrollment).exam_aggregate_score, 85)
+        correct(30, question_scores={str(first.pk): 35, str(second.pk): 65},
+                expected_question_scores={str(first.pk): 40, str(second.pk): 60})
+        self.assertNotEqual(list(peers.values_list("pk", "updated_at")), snapshot)
+
+    def test_filtering_to_an_unassigned_row_does_not_enable_session_fallback(self):
+        exam, first, second = self._exam(
+            grading_mode=Exam.GradingMode.WRITTEN, manual_method=Exam.ManualGradingMethod.SCORE,
+        )
+        rows = self._score_rows(exam, first, second)
+        django_apps.get_model("enrollment", "SessionEnrollment").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=self.enrollment,
+        )
+        ExamEnrollment.objects.filter(exam=exam, enrollment=self.enrollment).delete()
+        rows[0]["enrollment_id"] = str(self.enrollment.pk)
+        plan = plan_manual_grading(exam=exam, tenant=self.tenant, payload={"rows": rows[:1]})
+        self.assertFalse(plan.can_apply)
+        self.assertFalse(plan.rows)
+        self.assertEqual(len(build_manual_grading_sheet(exam=exam, tenant=self.tenant)["rows"]), 14)
+        # With no explicit roster the existing session fallback still applies.
+        ExamEnrollment.objects.filter(exam=exam).delete()
+        fallback = plan_manual_grading(exam=exam, tenant=self.tenant, payload={"rows": rows[:1]})
+        self.assertTrue(fallback.can_apply, fallback.errors)
+        with patch("apps.domains.results.services.manual_exam_grading.dispatch_progress_pipeline") as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                apply_manual_grading(plan=fallback, user_id=self.admin.pk)
+            dispatch.assert_called_once_with(exam_id=exam.pk, enrollment_id=None)
+
+    def test_invalid_student_or_score_cannot_be_coerced_into_a_real_grade(self):
+        exam, first, second = self._exam(
+            grading_mode=Exam.GradingMode.WRITTEN, manual_method=Exam.ManualGradingMethod.SCORE,
+        )
+        for identifier, score in (
+            (self.enrollment.pk + 0.5, 20), (True, 20), (self.enrollment.pk, True),
+            (self.enrollment.pk, False), (str(2**63), 20), (self.enrollment.pk, 10**400),
+        ):
+            with self.subTest(enrollment_id=identifier, score=score):
+                row = {"enrollment_id": identifier, "cells": {
+                    str(first.pk): {"score": score}, str(second.pk): {"score": 50},
+                }}
+                plan = plan_manual_grading(exam=exam, tenant=self.tenant, payload={"rows": [row]})
+                self.assertFalse(plan.can_apply)
+                self.assertTrue(plan.errors)
+
+    def test_score_preview_reuses_exam_maximum_and_adjustment_across_rows(self):
+        exam, first, second = self._exam(
+            grading_mode=Exam.GradingMode.WRITTEN,
+            manual_method=Exam.ManualGradingMethod.SCORE,
+        )
+        AnswerKey.objects.create(exam=exam, answers={
+            "__score_adjustment__": {"subjective": 5},
+        })
+        rows = self._score_rows(exam, first, second)
 
         with CaptureQueriesContext(connection) as single_queries:
             single = plan_manual_grading(exam=exam, tenant=self.tenant, payload={"rows": rows[:1]})

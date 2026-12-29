@@ -24,7 +24,7 @@ class _StatusField(serializers.CharField):
     """
     PATCH /homework/scores/{id}/ 에서 status 입력 계약(write-only).
     - 미제출 저장: "NOT_SUBMITTED"
-    - 해제: null 또는 "" (요청에 status 키가 '존재'할 때만 반영)
+    - 미제출 해제: status=null 또는 status를 생략하고 숫자 점수 입력(0점 포함)
     """
 
     def to_internal_value(self, data):

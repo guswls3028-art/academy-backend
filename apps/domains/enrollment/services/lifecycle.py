@@ -330,8 +330,11 @@ def bulk_create_session_enrollments(*, tenant, session_id, enrollment_ids) -> li
     ):
         raise ValidationError({"detail": "수강 등록의 학생 정보가 변경되었습니다."})
 
-    created: list[SessionEnrollment] = []
-    for eid in enrollment_ids:
+    from apps.support.attendance.learning_todo_eligibility import reconcile_roster_learning_todo_targets
+
+    by_enrollment: dict[int, SessionEnrollment] = {}
+    attendances = []
+    for eid in dict.fromkeys(enrollment_ids):
         enrollment = locked_by_id.get(eid)
         if enrollment is None:
             raise ValidationError({"detail": f"수강 등록을 찾을 수 없습니다: {eid}"})
@@ -344,9 +347,12 @@ def bulk_create_session_enrollments(*, tenant, session_id, enrollment_ids) -> li
             enrollment=enrollment,
             allow_session_reregistration=True,
         )
-        created.append(membership.session_enrollment)
+        by_enrollment[eid] = membership.session_enrollment
+        if membership.needs_learning_sync:
+            attendances.append(membership.attendance)
 
-    return created
+    reconcile_roster_learning_todo_targets(attendances)
+    return [by_enrollment[eid] for eid in enrollment_ids]
 
 
 def toggle_student_learning_access(
