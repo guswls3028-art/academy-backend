@@ -567,6 +567,22 @@ def verify_session_copy(http, tenant, enrollment):
             "billing_year": year, "billing_month": month, "due_date": f"{year}-{month:02d}-20",
         })
         require(result["created"] == count and not result["errors"], "Unexpected post-roster invoice")
+    from apps.domains.progress.models import SessionProgress
+    batch_session = Session.objects.create(lecture=lecture, order=5, title="QA attendance batch")
+    progress = SessionProgress.objects.create(
+        enrollment=peer, session=batch_session, video_progress_rate=97, homework_submitted=True,
+    )
+    students = [peer.student_id, enrollment.student_id, peer.student_id]
+    batch = {"session": batch_session.pk, "students": students}
+    for _ in range(2):
+        rows = api(http, "POST", "lectures/attendance/bulk_create/", 201, json=batch)
+        require([row["student_id"] for row in rows] == students and rows[0]["id"] == rows[2]["id"],
+                "Attendance batch order or retry differs")
+    progress.refresh_from_db()
+    require((progress.video_progress_rate, progress.homework_submitted, progress.attendance_type) ==
+            (97, True, "offline"), "Attendance batch overwrote learning progress")
+    require(StudentFee.objects.filter(tenant=tenant, fee_template=template, is_active=True).count() == 2
+            and api(http, "GET", fee_path)["billing_end_month"] == "2030-12", "Batch fees differ")
     return verify_homework_correction(http, target, homework, enrollment)
 
 

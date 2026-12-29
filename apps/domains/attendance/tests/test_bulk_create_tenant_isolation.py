@@ -106,12 +106,35 @@ class TestBulkCreateTenantIsolation(TestCase):
             ).pk)
         payload = {"session": str(self.session_a.pk), "students": [*students, str(students[0])]}
         inserts = []
-        for _ in range(2):
+        for attempt in range(2):
+            if attempt:
+                payload["students"].reverse()
             with CaptureQueriesContext(connection) as queries:
                 response = self._call(self.tenant_a, self.admin_a, payload)
             self.assertEqual(response.status_code, 201, response.data)
             self.assertEqual(len(response.data), 6)
+            self.assertEqual([r["student_id"] for r in response.data], list(map(int, payload["students"])))
             self.assertEqual(response.data[0]["id"], response.data[-1]["id"])
+            # Rechecking students, locking enrollments with their relations
+            # and reading the lecture fee rules must be bounded per batch.
+            for model, limit in (
+                (Student, 3),
+                (apps.get_model("fees", "FeeTemplate"), 1),
+            ):
+                table = connection.ops.quote_name(model._meta.db_table)
+                self.assertLessEqual(sum(f"FROM {table}" in q["sql"] for q in queries), limit, table)
+            enrollment_table = connection.ops.quote_name(Enrollment._meta.db_table)
+            student_table = connection.ops.quote_name(Student._meta.db_table)
+            if attempt:
+                reads = [q["sql"] for q in queries if f"FROM {enrollment_table}" in q["sql"]]
+                self.assertEqual(len(reads), 2)
+                self.assertIn("ORDER BY", reads[0])
+                if connection.features.has_select_for_update:
+                    self.assertTrue(all("FOR UPDATE" in query for query in reads))
+            self.assertEqual(sum(
+                f"FROM {enrollment_table}" in q["sql"] and f"JOIN {student_table}" in q["sql"]
+                for q in queries
+            ), 1)
             inserts.append(sum(
                 "INSERT" in query["sql"] and '"homework_assignment"' in query["sql"]
                 for query in queries

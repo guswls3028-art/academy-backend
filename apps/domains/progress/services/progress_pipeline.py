@@ -255,33 +255,13 @@ class ProgressPipelineService:
         # ClinicLink can be written.
         lock_enrollment_for_clinic_trigger(enrollment_id=int(enrollment_id))
 
-        # 기존 SessionProgress에서 출결/영상/과제 상태를 보존 (덮어쓰기 방지)
-        from apps.domains.progress.models import SessionProgress as _SP
-        _existing = _SP.objects.filter(
-            enrollment_id=int(enrollment_id), session=session,
-        ).first()
-
-        # attendance_type/video_progress_rate:
-        # 신규 SessionProgress 행이면 모델 default(ONLINE/0)에 맡긴다.
-        # 강제 "online" 박기 금지 — 학원장이 출석을 입력하지 않은 빈 상태를 유지.
-        _attendance = _existing.attendance_type if _existing else _SP.AttendanceType.ONLINE
-        _video_rate = int(_existing.video_progress_rate or 0) if _existing else 0
-
-        # homework_submitted:
-        #   None  → 기존 값 유지 (OR-merge 금지: 한 번 True 가 잠기지 않도록)
-        #   True  → 덮어쓰기 (제출됨)
-        #   False → 덮어쓰기 (해제됨; 제출 취소·삭제 path 에서 사용 가능)
-        if homework_submitted is None:
-            _hw_submitted = bool(_existing.homework_submitted) if _existing else False
-        else:
-            _hw_submitted = bool(homework_submitted)
-
+        # Read retained inputs from the same locked snapshot that is updated.
         sp = SessionProgressCalculator.calculate(
             enrollment_id=int(enrollment_id),
             session=session,
-            attendance_type=_attendance,
-            video_progress_rate=_video_rate,
-            homework_submitted=_hw_submitted,
+            attendance_type=None,
+            video_progress_rate=None,
+            homework_submitted=homework_submitted,
         )
 
         # failed trigger (idempotent via get_or_create in service)
