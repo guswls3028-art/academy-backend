@@ -1,4 +1,4 @@
-"""Upload first, then bind metadata, scope and consumption in one transaction."""
+"""Check the account again before attaching the uploaded file to its student and exam."""
 
 import io
 
@@ -18,16 +18,19 @@ MAX_BYTES = 20 * 1024 * 1024
 
 
 def authenticated_scope(request, *, lock=False):
+    if not request.tenant or not request.tenant.is_active:
+        raise NotFound(INVALID_ACCOUNT)
     if getattr(request, "student_support_session", None) is not None:
         raise PermissionDenied()
     student = get_request_student(request, for_update=lock)
     parent = is_request_parent(request)
-    selected = request.data.get("selected_student_id")
+    data = request.query_params if request.method == "GET" else request.data
+    selected = data.get("selected_student_id")
     if (not student or (parent and str(selected) != str(student.pk))
             or (not parent and selected is not None)):
         raise PermissionDenied("제출할 학생을 다시 선택해 주세요.")
 
-    body = SchoolReportTermSerializer(data=request.data)
+    body = SchoolReportTermSerializer(data=data)
     body.is_valid(raise_exception=True)
     term = body.term()
     if term.source != "school_exam":
@@ -40,6 +43,19 @@ def is_received(tenant, student, term):
         active_photos(tenant, term).filter(student=student).exists()
         or _term_scores(tenant, term).filter(student=student, direct_entry=False).exists()
     )
+
+
+def receipt(term, received):
+    label = "기말고사" if term.exam_round == "second" else "중간고사"
+    return {
+        "exam_label": f"{term.academic_year}학년도 {term.semester}학기 {label}",
+        "status": "submitted" if received else "ready",
+    }
+
+
+def photo_status(request):
+    student, term = authenticated_scope(request)
+    return receipt(term, is_received(request.tenant, student, term))
 
 
 def checked_photo(file):
@@ -68,11 +84,8 @@ def submit(request):
     from apps.domains.inventory.views import _attach_inventory_upload, _persist_inventory_upload, _InventoryUploadFailure
 
     tenant = request.tenant
-    if not tenant or not tenant.is_active:
-        raise NotFound(INVALID_ACCOUNT)
     student, term = authenticated_scope(request)
-    label = "기말고사" if term.exam_round == "second" else "중간고사"
-    result = {"exam_label": f"{term.academic_year}학년도 {term.semester}학기 {label}", "status": "submitted"}
+    result = receipt(term, True)
     if is_received(tenant, student, term):
         return result
     if set(request.FILES) != {"file"} or len(request.FILES.getlist("file")) != 1:

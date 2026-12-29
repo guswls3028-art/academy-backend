@@ -161,6 +161,36 @@ class ReportPhotoTests(TestCase):
         self.student.save(update_fields=["phone"])
         self.assertIsNone(target(row))
 
+    def test_parent_receipt_is_specific_to_the_selected_child_and_period(self):
+        parent = self.user(self.tenant, "guardian", "parent")
+        family = apps.get_model("parents", "Parent").objects.create(
+            tenant=self.tenant, user=parent, name="QA", phone="01000000001",
+        )
+        for child in (self.student, self.second):
+            child.parent = family
+            child.save(update_fields=["parent"])
+
+        def status(child, *, selected=None, term=TERM, user=parent):
+            path = reverse("school-report-account-photo")
+            req = self.factory.get(
+                path, {**term, "selected_student_id": selected or child.pk}, HTTP_X_STUDENT_ID=str(child.pk),
+            )
+            req.tenant = self.tenant
+            if user:
+                force_authenticate(req, user=user)
+            return resolve(path).func(req)
+
+        self.assertIn(status(self.student, user=None).status_code, (401, 403))
+        self.assertEqual(status(self.student, selected=self.second.pk).status_code, 403)
+        self.assertEqual(status(self.student).data["status"], "ready")
+        with patch("apps.domains.inventory.views.upload_fileobj_to_r2_storage"):
+            self.assertEqual(self.authenticated(parent, self.student.pk).status_code, 200)
+        receipt = status(self.student)
+        self.assertEqual(receipt.data, {"status": "submitted", "exam_label": "2026학년도 1학기 중간고사"})
+        self.assertIn("no-store", receipt["Cache-Control"])
+        self.assertEqual(status(self.second).data["status"], "ready")
+        self.assertEqual(status(self.student, term={**TERM, "semester": 2}).data["status"], "ready")
+
     def test_parent_explicit_child_storage_failure_and_ocr_recovery(self):
         user = self.user(self.tenant, "family", "parent")
         self.student.parent = apps.get_model("parents", "Parent").objects.create(tenant=self.tenant, user=user, name="QA", phone="01000000001")

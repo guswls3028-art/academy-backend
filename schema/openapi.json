@@ -16533,8 +16533,9 @@
         "type": "object"
       },
       "PhotoResultStatusEnum": {
-        "description": "* `submitted` - submitted",
+        "description": "* `ready` - ready\n* `submitted` - submitted",
         "enum": [
+          "ready",
           "submitted"
         ],
         "type": "string"
@@ -66556,6 +66557,71 @@
       }
     },
     "/api/v1/results/school-reports/me/photo/": {
+      "get": {
+        "operationId": "school_report_account_photo_status",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "academic_year",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `first` - first\n* `second` - second",
+            "in": "query",
+            "name": "exam_round",
+            "required": true,
+            "schema": {
+              "enum": [
+                "first",
+                "second"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "selected_student_id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "semester",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
       "post": {
         "operationId": "school_report_account_photo",
         "requestBody": {

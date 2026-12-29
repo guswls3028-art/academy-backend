@@ -1,5 +1,7 @@
 """Students and linked parents submit photos. Only staff may retry processing."""
 
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
 from rest_framework.parsers import MultiPartParser
@@ -8,26 +10,34 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndMember, TenantResolvedAndStaff
-from apps.support.results.report_photo_submit import submit
+from apps.support.results.report_photo_submit import photo_status, submit
 from apps.support.results.report_photos import ocr_state, retry_ocr
 
 
 class PhotoResult(serializers.Serializer):
-    status = serializers.ChoiceField(choices=["submitted"])
+    status = serializers.ChoiceField(choices=["ready", "submitted"])
     exam_label = serializers.CharField()
 
 
-class AccountUpload(serializers.Serializer):
-    file = serializers.FileField()
+class AccountPhotoPeriod(serializers.Serializer):
     academic_year = serializers.IntegerField()
     semester = serializers.IntegerField()
     exam_round = serializers.ChoiceField(choices=["first", "second"])
     selected_student_id = serializers.IntegerField(required=False)
 
 
+class AccountUpload(AccountPhotoPeriod):
+    file = serializers.FileField()
+
+
+@method_decorator(never_cache, name="dispatch")
 class AccountPhotoView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndMember]
     parser_classes = [MultiPartParser]
+
+    @extend_schema(operation_id="school_report_account_photo_status", parameters=[AccountPhotoPeriod], responses=PhotoResult)
+    def get(self, request):
+        return Response(photo_status(request))
 
     @extend_schema(operation_id="school_report_account_photo", request=AccountUpload, responses=PhotoResult)
     def post(self, request):
