@@ -10015,24 +10015,6 @@
         ],
         "type": "string"
       },
-      "LinkUploadRequest": {
-        "properties": {
-          "file": {
-            "format": "binary",
-            "type": "string"
-          },
-          "token": {
-            "maxLength": 43,
-            "minLength": 1,
-            "type": "string",
-            "writeOnly": true
-          }
-        },
-        "required": [
-          "token"
-        ],
-        "type": "object"
-      },
       "LinkageSourceEnum": {
         "description": "* `participant_plan` - participant_plan",
         "enum": [
@@ -16551,9 +16533,8 @@
         "type": "object"
       },
       "PhotoResultStatusEnum": {
-        "description": "* `ready` - ready\n* `submitted` - submitted",
+        "description": "* `submitted` - submitted",
         "enum": [
-          "ready",
           "submitted"
         ],
         "type": "string"
@@ -66607,41 +66588,6 @@
             "sessionAuth": []
           }
         ],
-        "tags": [
-          "results"
-        ]
-      }
-    },
-    "/api/v1/results/school-reports/photo-link/": {
-      "post": {
-        "operationId": "school_report_photo_link",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LinkUploadRequest"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/LinkUploadRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PhotoResult"
-                }
-              }
-            },
-            "description": ""
-          }
-        },
         "tags": [
           "results"
         ]

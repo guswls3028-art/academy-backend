@@ -234,8 +234,6 @@ def redact_terminal_delivery_payload(*, trigger: str, payload: object) -> object
         value = payload.get(key)
         if value not in (None, ""):
             redacted[key] = value
-    if trigger == "school_report_request" and str(payload.get("domain_object_id", "")).startswith("report_photo:"):
-        redacted["actor_id"] = payload.get("actor_id")
     if "target_id" in redacted:
         redacted["target_id"] = sanitize_notification_target_id(
             redacted["target_id"]

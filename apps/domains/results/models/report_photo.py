@@ -7,7 +7,7 @@ from django.db import models
 from apps.core.db import TenantQuerySet
 
 
-class ReportScope(models.Model):
+class SchoolReportPhoto(models.Model):
     tenant = models.ForeignKey("core.Tenant", on_delete=models.CASCADE)
     student = models.ForeignKey("students.Student", on_delete=models.CASCADE)
     academic_year = models.PositiveSmallIntegerField()
@@ -16,20 +16,6 @@ class ReportScope(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     objects = TenantQuerySet.as_manager()
 
-    class Meta:
-        abstract = True
-
-
-class ReportPhotoGrant(ReportScope):
-    # Only the provider gets the bearer credential. Never store it in the outbox.
-    digest = models.CharField(max_length=64, unique=True, editable=False)
-    business_key = models.CharField(max_length=255, unique=True)
-    recipient_user_id = models.PositiveBigIntegerField()
-    expires_at = models.DateTimeField(db_index=True)
-    used_at = models.DateTimeField(null=True)
-
-
-class SchoolReportPhoto(ReportScope):
     evidence_file = models.OneToOneField("inventory.InventoryFile", on_delete=models.CASCADE)
     origin = models.CharField(max_length=12)
     ocr_attempt = models.UUIDField(default=uuid.uuid4)

@@ -575,7 +575,7 @@ def execute_notification_batch(
             return {"error": "학생의 퇴원 상태가 변경되었습니다. 미리보기를 다시 확인해 주세요.", "code": "preview_changed"}
 
     photo_accounts = {}
-    if notification_type == SCHOOL_REPORT_REQUEST_TRIGGER and payload["school_report_source"].get("photo_link") is True:
+    if notification_type == SCHOOL_REPORT_REQUEST_TRIGGER and payload["school_report_source"].get("photo_only") is True:
         from apps.support.results.school_reports import missing_student_accounts
         from apps.support.messaging.school_report_requests import parse_term
 

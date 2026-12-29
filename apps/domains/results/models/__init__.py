@@ -13,7 +13,7 @@ from .wrong_note_collection import WrongNoteCollection, WrongNoteReport
 from .wrong_note_template import WrongNoteTemplate
 from .exam_result import ExamResult
 from .score_edit_draft import ScoreEditDraft
-from .report_photo import ReportPhotoGrant, SchoolReportPhoto
+from .report_photo import SchoolReportPhoto
 from .student_reported_score import StudentReportedScore
 
 # ❌ SubmissionAnswer 제거됨 (raw input은 submissions 도메인 책임)
@@ -35,7 +35,6 @@ __all__ = [
     "WrongNoteTemplate",
     "ExamResult",
     "ScoreEditDraft",
-    "ReportPhotoGrant",
     "SchoolReportPhoto",
     "StudentReportedScore",
 ]

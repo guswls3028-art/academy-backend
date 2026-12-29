@@ -1,48 +1,20 @@
 """Upload first, then bind metadata, scope and consumption in one transaction."""
 
 import io
-import re
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
-from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from apps.domains.messaging.security import build_recipient_fingerprint_candidates
-from apps.domains.messaging.selectors import notification_logs_for_business_tenant
-from apps.domains.results.models import ReportPhotoGrant, SchoolReportPhoto
+from apps.domains.results.models import SchoolReportPhoto
 from apps.support.inventory.student_dependencies import student_storage_namespace_has_legacy_conflict
-from apps.support.messaging.report_photo_delivery import digest_token
 from apps.support.results.parent_comment_dependencies import get_request_student, is_request_parent
 from apps.support.results.report_photos import active_photos, schedule_ocr
-from apps.support.results.school_reports import SchoolReportTerm, _account_access, _active_students, _term_scores
+from apps.support.results.school_reports import SchoolReportTermSerializer, _term_scores
 from apps.support.students.namespace_lock import lock_student_creation_tenant_reference
 
-BAD_LINK = "제출 링크를 사용할 수 없습니다. 최근 안내를 다시 열거나 로그인 후 제출해 주세요."
+INVALID_ACCOUNT = "학원과 제출할 학생을 다시 확인해 주세요."
 MAX_BYTES = 20 * 1024 * 1024
-
-
-def link_scope(tenant, raw, *, lock=False):
-    if not isinstance(raw, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", raw):
-        raise NotFound(BAD_LINK)
-    grants = ReportPhotoGrant.objects.filter(tenant=tenant, digest=digest_token(raw), expires_at__gt=timezone.now())
-    grant = grants.first()
-    if grant is None:
-        raise NotFound(BAD_LINK)
-    students = _active_students(tenant).filter(
-        pk=grant.student_id, user_id=grant.recipient_user_id, uses_identifier=False,
-        user__in=_account_access(tenant).values("user_id"),
-    )
-    student = (students.select_for_update() if lock else students).first()
-    if lock:
-        grant = grants.select_for_update().filter(pk=grant.pk).first()
-    if not grant or not student or not student.phone or not notification_logs_for_business_tenant(tenant).filter(
-        business_idempotency_key=grant.business_key, message_mode="alimtalk", target_type="student",
-        target_id=str(grant.student_id), status="sent", success=True,
-        recipient_fingerprint__in=build_recipient_fingerprint_candidates(student.phone),
-    ).exists():
-        raise NotFound(BAD_LINK)
-    return student, SchoolReportTerm(grant.academic_year, grant.semester, grant.exam_round), grant
 
 
 def authenticated_scope(request, *, lock=False):
@@ -54,20 +26,18 @@ def authenticated_scope(request, *, lock=False):
     if (not student or (parent and str(selected) != str(student.pk))
             or (not parent and selected is not None)):
         raise PermissionDenied("제출할 학생을 다시 선택해 주세요.")
-    from apps.support.results.school_reports import SchoolReportTermSerializer
 
     body = SchoolReportTermSerializer(data=request.data)
     body.is_valid(raise_exception=True)
     term = body.term()
     if term.source != "school_exam":
         raise ValidationError({"detail": "내신 성적표만 사진으로 제출할 수 있습니다."})
-    return student, term, None
+    return student, term
 
 
-def is_received(tenant, student, term, grant):
+def is_received(tenant, student, term):
     return bool(
-        (grant and grant.used_at)
-        or active_photos(tenant, term).filter(student=student).exists()
+        active_photos(tenant, term).filter(student=student).exists()
         or _term_scores(tenant, term).filter(student=student, direct_entry=False).exists()
     )
 
@@ -93,26 +63,18 @@ def checked_photo(file):
         raise ValidationError({"detail": "사진을 확인할 수 없습니다. JPG, PNG 또는 WebP 한 장을 다시 선택해 주세요."}) from exc
 
 
-def submit(request, *, public):
+def submit(request):
     from apps.domains.inventory.r2_path import build_r2_key, safe_filename
     from apps.domains.inventory.views import _attach_inventory_upload, _persist_inventory_upload, _InventoryUploadFailure
 
     tenant = request.tenant
     if not tenant or not tenant.is_active:
-        raise NotFound(BAD_LINK)
-
-    def resolve(lock=False):
-        if public:
-            return link_scope(tenant, request.data.get("token"), lock=lock)
-        return authenticated_scope(request, lock=lock)
-
-    student, term, grant = resolve()
+        raise NotFound(INVALID_ACCOUNT)
+    student, term = authenticated_scope(request)
     label = "기말고사" if term.exam_round == "second" else "중간고사"
     result = {"exam_label": f"{term.academic_year}학년도 {term.semester}학기 {label}", "status": "submitted"}
-    if is_received(tenant, student, term, grant):
+    if is_received(tenant, student, term):
         return result
-    if public and not request.FILES and request.content_type.split(";")[0] == "application/json":
-        return {**result, "status": "ready"}
     if set(request.FILES) != {"file"} or len(request.FILES.getlist("file")) != 1:
         raise ValidationError({"detail": "성적표 사진 한 장을 선택해 주세요."})
     if not student.ps_number:
@@ -127,24 +89,21 @@ def submit(request, *, public):
     def attach(**kwargs):
         lock_student_creation_tenant_reference(tenant_id=tenant.pk)
         try:
-            owner, current, invitation = resolve(lock=True)
+            owner, current = authenticated_scope(request, lock=True)
         except (NotFound, PermissionDenied) as exc:
-            raise _InventoryUploadFailure(status=403, detail=BAD_LINK) from exc
+            raise _InventoryUploadFailure(status=403, detail=INVALID_ACCOUNT) from exc
         if (owner.pk != student.pk or owner.ps_number != student.ps_number or current != term
                 or student_storage_namespace_has_legacy_conflict(
                     tenant_id=tenant.pk, student_id=owner.pk, ps_number=owner.ps_number,
                 )):
             raise _InventoryUploadFailure(status=409, detail="학생 정보가 변경되었습니다. 다시 확인해 주세요.")
-        if is_received(tenant, owner, term, invitation):
+        if is_received(tenant, owner, term):
             raise _InventoryUploadFailure(status=409, detail="이미 접수한 성적표입니다.", code="already_received")
         inventory, rows = _attach_inventory_upload(**kwargs)
-        origin = "link" if invitation else ("parent" if is_request_parent(request) else "student")
+        origin = "parent" if is_request_parent(request) else "student"
         photo = SchoolReportPhoto.objects.create(
             tenant=tenant, student=owner, origin=origin, evidence_file=inventory, **term.as_dict(),
         )
-        ReportPhotoGrant.objects.filter(
-            tenant=tenant, student=owner, used_at=None, **term.as_dict(),
-        ).update(used_at=timezone.now())
         schedule_ocr(photo)
         return inventory, rows
 

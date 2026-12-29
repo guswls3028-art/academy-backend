@@ -91,8 +91,8 @@ def resolve_manual_notification_context_source(
             source["prior_admissions"] = prior
             if source_type == SCHOOL_REPORT_MEMO:
                 source["teacher_memo"] = validate_memo(context_source.get("teacher_memo"))
-                if context_source.get("photo_link") is True:
-                    source["photo_link"] = True
+                if context_source.get("photo_only") is True:
+                    source["photo_only"] = True
             elif "teacher_memo" in context_source:
                 raise ManualContextSourceError("직접 작성을 선택한 뒤 문구를 입력해 주세요.")
         except ValidationError as exc:
