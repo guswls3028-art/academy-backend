@@ -321,6 +321,22 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
         api(http, "POST", review_path + "approve/", 400, json={**approval, "items": invalid})
         require(api(http, "GET", review_path)["status"] == "review_required",
                 "A missing OMR slot consumed the pending review")
+    images = f"exams/{exam.pk}/question-images/"
+    if attach_answers:
+        # Exercise staff edits on this tenant's real rendered workbook, including
+        # a stale tab. Do not change the answers or the passage fixture.
+        row = next(r for r in items if r["number"] == 2)
+        data = {"kind": "problem", "id": row["id"], "image_version": row["image_version"]}
+        png = api(http, "GET", images, params=data, binary=True)
+        require(png.startswith(b"\x89PNG"), "Workbook crop download failed")
+        capture = {"file": ("capture.png", png, "image/png")}
+        api(http, "POST", images, data=data, files=capture)
+        api(http, "POST", images, 409, data=data, files=capture)
+        refreshed = api(http, "GET", review_path)["items"]
+        new = next(r for r in refreshed if r["id"] == row["id"])
+        require(new["manual_images"] and new["image_version"] != row["image_version"],
+                "Manual workbook proposal was not saved")
+        next(r for r in approval["items"] if r["id"] == row["id"])["image_version"] = new["image_version"]
     approved = api(http, "POST", review_path + "approve/", json=approval)
     require(approved["status"] == "ready" and api(http, "GET", review_path)["status"] == "ready",
             "Approved review did not persist")
@@ -328,6 +344,18 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
     answers = AnswerKey.objects.get(exam=exam).answers
     require(len(questions) == count and answers == {str(pk): expected_answer(n) for pk, n in questions},
             "Approved canonical answers differ")
+    if attach_answers:
+        saved = api(http, "GET", images)["items"]
+        row = next(r for r in saved if r["number"] == 2)
+        data = {"kind": "explanation", "id": row["id"], "image_version": row["image_version"]}
+        api(http, "POST", images, data=data, files=capture)
+        latest = api(http, "GET", images)["items"]
+        versions = {r["id"]: r["image_version"] for r in latest}
+        require([r["number"] for r in saved if r["image_version"] != versions[r["id"]]] == [2],
+                "One workbook edit affected other questions")
+        data["image_version"] = versions[row["id"]]
+        require(api(http, "GET", images, params=data, binary=True) == png,
+                "Replaced explanation changed after reload")
     keys = api(http, "GET", "exams/answer-keys/", params={"exam": exam.pk})
     require([row["answers"] for row in keys["results"]] == [answers], "Staff answer key readback differs")
     return uploaded["job_id"], review_ms

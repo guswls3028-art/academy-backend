@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndStaff
+from apps.domains.exams.views.question_images import image_version
 from apps.domains.exams.models import (
     AnswerKey,
     Exam,
@@ -133,6 +134,9 @@ class ExamSegmentationReviewView(APIView):
                     {
                         "id": int(item.id),
                         "position": item.position,
+                        "image_version": image_version(item),
+                        "manual_images": bool((item.region_meta or {}).get("manual_images")),
+                        "manual_explanation": bool((item.region_meta or {}).get("manual_explanation")),
                         "number": item.number,
                         "detected_number": item.detected_number,
                         "quality_flags": (item.region_meta or {}).get("quality_flags", []),
@@ -142,6 +146,7 @@ class ExamSegmentationReviewView(APIView):
                         "problem_crop_ratio": item.problem_crop_ratio,
                         "crop_adjustable": bool(
                             item.engine in {"hwp_endnote", "hwpx_endnote"}
+                            and not (item.region_meta or {}).get("manual_images")
                             and item.explanation_image_key
                         ),
                         "problem_image_url": proposal_url(item.problem_image_key),
@@ -270,7 +275,13 @@ class ExamSegmentationApproveView(APIView):
         if set(requested) != {int(item.id) for item in proposal_snapshot}:
             raise ValidationError({"items": "검수 후보가 변경되었습니다. 새로고침해 주세요."})
 
+        versions = {int(raw["id"]): raw.get("image_version") for raw in raw_items}
+
         def check_warning_review(proposals):
+            for item in proposals:
+                version = versions[item.id]
+                if (version is not None or (item.region_meta or {}).get("manual_images")) and version != image_version(item):
+                    raise ValidationError({"items": "문항 이미지가 바뀌었습니다. 다시 확인한 뒤 확정해 주세요."})
             if request.data.get("acknowledge_segmentation_warnings") is not True and _needs_warning_review(proposals):
                 raise ValidationError({"items": "원본과 대조해 누락 번호와 문항 이미지를 확인한 뒤 확정해 주세요."})
 
@@ -293,6 +304,7 @@ class ExamSegmentationApproveView(APIView):
                     )
                 if (
                     proposal.engine not in {"hwp_endnote", "hwpx_endnote"}
+                    or (proposal.region_meta or {}).get("manual_images")
                     or not proposal.explanation_image_key.startswith(expected_prefix)
                     or not proposal.problem_image_key.startswith(expected_prefix)
                 ):
@@ -514,8 +526,13 @@ class ExamSegmentationApproveView(APIView):
                                 if explanation_variant == "source_attachment"
                                 else proposal.explanation_image_key
                             ),
-                            source=QuestionExplanation.Source.SOURCE_FILE,
-                            match_confidence=proposal.match_confidence,
+                            source=(
+                                QuestionExplanation.Source.MANUAL
+                                if (proposal.region_meta or {}).get("manual_explanation")
+                                and explanation_variant != "source_attachment"
+                                else QuestionExplanation.Source.SOURCE_FILE
+                            ),
+                            match_confidence=None if (proposal.region_meta or {}).get("manual_explanation") else proposal.match_confidence,
                         )
                     if answer:
                         answers[str(question.id)] = answer

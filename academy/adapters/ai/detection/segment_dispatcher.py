@@ -2315,6 +2315,7 @@ def segment_questions_multipage(
     *,
     source_type: Optional[str] = None,
     prefer_exam_raster: bool = False,
+    exam_pdf: bool = False,
 ) -> Dict[str, any]:
     """
     PDF 문항 분할 확장판 — 페이지별 결과 + 전체 이미지 경로 반환.
@@ -2390,9 +2391,14 @@ def segment_questions_multipage(
             })
             total += len(boxes)
 
-        from academy.adapters.ai.detection.question_fragments import link_fragments
+        if exam_pdf:
+            from academy.adapters.ai.detection.exam_pdf_regions import prepare_exam_regions
 
-        link_fragments(pages, page_infos)
+            prepare_exam_regions(pages, page_infos)
+        else:
+            from academy.adapters.ai.detection.question_fragments import link_fragments
+
+            link_fragments(pages, page_infos)
         return {"pages": pages, "total_boxes": total, "is_pdf": True, "tmp_dirs": [tmp_dir]}
 
     # 단일 이미지도 후속 크롭과 품질 검사가 같은 경로를 읽어야 한다.

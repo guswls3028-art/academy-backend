@@ -42,7 +42,9 @@ def _paper(path):
                 line(30, 78, "The birds fly home in spring.")
             for j, y in enumerate((164, 488)):
                 line(33, y, f"{j + 1 + i * 2}. 다음 중 옳은 것은?")
-                line(33, y + 72, "① 1   ② 2   ③ 3   ④ 4   ⑤ 5")
+                # The PDF assertions distinguish the first full crop and the
+                # later repeated crop by dimensions after whitespace trimming.
+                line(33, y + (72 if i else 90), "① 1   ② 2   ③ 3   ④ 4   ⑤ 5")
         doc.save(path)
 
 

@@ -722,3 +722,52 @@ def test_paired_teacher_hwp_uses_complete_reconstructed_endnote_visuals(monkeypa
     assert explanations[0]["source_attachment_image_key"].endswith(
         "q001-source-attachment.png"
     )
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_hwp_emphasis_uses_utf16_runs_and_keeps_underline_pixels(compressed):
+    shape = bytearray(60)
+    shape[46] = 6  # bold + bottom underline
+    info = struct.pack("<I", 21 | len(shape) << 20) + shape
+
+    class Document:
+        def exists(self, name):
+            return name == "DocInfo"
+
+        def openstream(self, name):
+            if name == "FileHeader":
+                return BytesIO(bytes(36) + struct.pack("<I", int(compressed)))
+            return BytesIO(zlib.compress(info)[2:-4] if compressed else info)
+
+    styles = extractor._hwp_styles(Document())
+    assert styles == {0: 6}
+    text = "😀 a choice here"
+    section = [(71, 1, b"  ne" + struct.pack("<I", 2)),
+               (67, 1, text.encode("utf-16le")),
+               (68, 1, struct.pack("<IIII", 5, 0, 11, 1))]
+    paragraph = _collect_hwp_question_contents(section, styles)[0].paragraphs[0]
+    assert paragraph == "😀 a \ufff66choice\ufff60 here"
+    font = extractor._load_review_font(34)
+    line = extractor._render_paragraph_flow(paragraph, font=font, max_width=1200)
+    assert sum(line.getpixel((x, line.height - 3)) != (255, 255, 255) for x in range(line.width)) > 50
+    plain = extractor._render_paragraph_flow(text, font=font, max_width=1200)
+    assert all(plain.getpixel((x, plain.height - 3)) == (255, 255, 255) for x in range(plain.width))
+
+
+def test_hwpx_styled_heading_is_not_part_of_problem(tmp_path):
+    path = tmp_path / "style.hwpx"
+    header = '<header><charPr id="5"><underline type="BOTTOM"/><bold/><italic/></charPr></header>'
+    xml = """<section>
+        <p><run><endNote number="1"><p><run charPrIDRef="5"><t>why</t></run></p></endNote></run>
+        <run charPrIDRef="5"><t>which</t></run><run><t> one?</t></run></p>
+        <p><run charPrIDRef="5"><t>정답 및 해설</t></run></p>
+        <p><run><t>unrelated answer</t></run></p></section>"""
+    with ZipFile(path, "w") as archive:
+        archive.writestr("Contents/header.xml", header)
+        archive.writestr("Contents/section0.xml", xml)
+    with ZipFile(path) as archive:
+        styles = extractor._hwpx_styles(archive, archive.namelist())
+    content = _collect_hwpx_question_contents([ElementTree.fromstring(xml)], styles)[0]
+    assert content.paragraphs == ("\ufff67which\ufff60 one?",)
+    result = extract_hwpx_endnotes(str(path), include_problem_reconstruction=True, include_paired_reconstruction=True)
+    assert len(result.problem_visuals) == len(result.paired_visuals) == 1

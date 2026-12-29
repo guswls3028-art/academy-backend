@@ -388,6 +388,12 @@ def test_legacy_callback_rechecks_printed_numbers_and_replay_preserves_review(mo
         "answers": [{"question_number": n, "answer": str(i)} for i, n in enumerate((1, 3, 3, 4), 1)],
         "explanations": [{"question_number": n, "text": f"풀이 {n}"} for n in (1, 3, 4)],
     }
+    payload["explanations"][1].update(
+        image_key="tenants/7/exams/explanations/31/crop/q003.png",
+        source_render_mode="source_region_preserved",
+        source_attachment_image_key="tenants/7/exams/explanation-sources/31/source/page-001.png",
+        source_attachment_requires_review=True,
+    )
 
     scope = Mock()
     scope.filter.return_value.values_list.return_value.first.return_value = "7"
@@ -405,6 +411,9 @@ def test_legacy_callback_rechecks_printed_numbers_and_replay_preserves_review(mo
     assert rows[0].region_meta["paired_source_status"] == "partial"
     assert all(row.region_meta["answer_missing"] and not row.region_meta["answer_candidate"] for row in rows)
     assert [row.explanation_text for row in rows] == ["", "", "풀이 3", ""]
+    assert rows[2].explanation_image_key == payload["explanations"][1]["image_key"]
+    for field in ("source_render_mode", "source_attachment_image_key", "source_attachment_requires_review"):
+        assert rows[2].region_meta[field] == payload["explanations"][1][field]
     rows[0].region_meta["answer_candidate"] = "teacher edit"
     complete()
     proposals.objects.bulk_create.assert_called_once()

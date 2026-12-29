@@ -14,6 +14,7 @@ import uuid
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -36,6 +37,36 @@ MAX_PIXELS = 20_000_000
 ALLOWED_IMAGE_FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
 
 
+def validate_exam_image(upload_file) -> str:
+    if not upload_file:
+        raise ValidationError({"detail": "file is required"})
+
+    content_type = upload_file.content_type or ""
+    if content_type not in ALLOWED_TYPES:
+        raise ValidationError({"detail": f"허용되지 않는 파일 형식입니다. ({content_type})"})
+
+    if upload_file.size > MAX_SIZE:
+        raise ValidationError({"detail": "파일 크기는 10MB 이하여야 합니다."})
+
+    try:
+        from PIL import Image
+
+        with Image.open(upload_file) as image:
+            image_format = str(image.format or "").upper()
+            width, height = image.size
+            if image_format not in ALLOWED_IMAGE_FORMATS:
+                raise ValueError("unsupported image format")
+            if width < 1 or height < 1 or width * height > MAX_PIXELS:
+                raise ValueError("image pixel limit exceeded")
+            image.verify()
+    except Exception:
+        raise ValidationError({"detail": "정상적인 PNG, JPG 또는 WEBP 이미지만 올릴 수 있습니다."})
+    finally:
+        upload_file.seek(0)
+
+    return ALLOWED_IMAGE_FORMATS[image_format]
+
+
 class ExamImageUploadView(APIView):
     """문항/해설 이미지 R2 업로드 → image_key + image_url 반환."""
 
@@ -56,45 +87,8 @@ class ExamImageUploadView(APIView):
         assert_template_editable(template)
 
         upload_file = request.FILES.get("file")
-        if not upload_file:
-            return Response(
-                {"detail": "file is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        content_type = upload_file.content_type or ""
-        if content_type not in ALLOWED_TYPES:
-            return Response(
-                {"detail": f"허용되지 않는 파일 형식입니다. ({content_type})"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if upload_file.size > MAX_SIZE:
-            return Response(
-                {"detail": "파일 크기는 10MB 이하여야 합니다."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            from PIL import Image
-
-            with Image.open(upload_file) as image:
-                image_format = str(image.format or "").upper()
-                width, height = image.size
-                if image_format not in ALLOWED_IMAGE_FORMATS:
-                    raise ValueError("unsupported image format")
-                if width < 1 or height < 1 or width * height > MAX_PIXELS:
-                    raise ValueError("image pixel limit exceeded")
-                image.verify()
-        except Exception:
-            return Response(
-                {"detail": "정상적인 PNG, JPG 또는 WEBP 이미지만 올릴 수 있습니다."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        finally:
-            upload_file.seek(0)
-
-        ext = ALLOWED_IMAGE_FORMATS[image_format]
+        ext = validate_exam_image(upload_file)
+        content_type = upload_file.content_type
         unique_id = uuid.uuid4().hex[:12]
         image_key = f"tenants/{tenant.id}/exams/images/{template.id}/{unique_id}.{ext}"
 

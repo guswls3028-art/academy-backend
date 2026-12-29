@@ -113,6 +113,7 @@ def run_pdf_question_pipeline(
     seg_result = segment_questions_multipage(
         local_path,
         prefer_exam_raster=source_role == "problem",
+        exam_pdf=source_role in {"problem", "explanation"},
     )
     register_pdf_seg_tmp_dirs(seg_result.get("tmp_dirs") or [])
     is_pdf = seg_result["is_pdf"]
@@ -198,6 +199,17 @@ def run_pdf_question_pipeline(
             job_id=job.id,
             source_role=source_role,
         )
+        if source_role == "explanation" and is_pdf:
+            crops = _crop_and_upload_explanation_images(
+                explanations=entries, pages=pages, tenant_id=tenant_id,
+                exam_id=payload.get("exam_id"), job_id=job.id, paired=True,
+            )
+            for entry in entries:
+                key = crops.get(entry["question_number"])
+                if key and entry.get("image_key"):
+                    entry["source_attachment_image_key"] = entry["image_key"]
+                    entry["image_key"] = key
+                    entry["source_render_mode"] = "source_region_preserved"
         result = {
             "exam_id": payload.get("exam_id"),
             "source_role": source_role,
@@ -213,7 +225,7 @@ def run_pdf_question_pipeline(
             result["explanations"] = entries
         return AIResult.done(job.id, result)
 
-    # 보조 자료는 번호와 원본 페이지만 사용한다. 문제지는 빈 결과도 다시 만들지 않는다.
+    # 문제지는 빈 결과도 다시 만들지 않는다.
     if is_pdf:
         excluded_pages = _find_academy_review_cover_pages(
             full_text_by_page,
@@ -778,6 +790,12 @@ def _extract_numbered_support_entries(
         page_text = _normalize_support_entry_markers(
             str(full_text_by_page.get(page_idx) or "")
         )
+        if source_role == "explanation":
+            page_text = re.sub(
+                r"(?im)^[ \t]*(?:(?:Q\.?|해설)[ \t]*(\d{1,3})[.):]|\[(\d{1,3})\]|\((\d{1,3})\))[ \t]*",
+                lambda match: f"{match[1] or match[2] or match[3]}. ",
+                page_text,
+            )
         for match in _SUPPORT_ENTRY_RE.finditer(page_text):
             number = int(match.group(1))
             if number <= 0:
@@ -1196,6 +1214,7 @@ def _crop_and_upload_question_images(
         logger.warning("CROP_NO_PAGE_IMAGES | job_id=%s", job_id)
         return {}
 
+    from academy.adapters.ai.detection.exam_pdf_regions import trim_exam_box
     from academy.adapters.ai.detection.question_fragments import compose_crop
 
     images_by_path = {
@@ -1203,6 +1222,8 @@ def _crop_and_upload_question_images(
         for p in pages if p["page_index"] in page_images
     }
     pages_by_id = {page["page_index"]: page.get("image_path") for page in pages}
+    native_pages = {p["page_index"] for p in pages if p.get("_exam_layout")}
+    trimmed_passages = {}
     related = {
         (p["page_index"], tuple(box)): parts for p in pages
         for box, parts in zip(p.get("boxes", []), p.get("related_crops", [])) if parts
@@ -1243,6 +1264,24 @@ def _crop_and_upload_question_images(
 
         # 크롭 + PNG 인코딩
         parts = related.get((page_idx, tuple(bbox))) or []
+        if page_idx in native_pages:
+            x, y, w, h = trim_exam_box(img, (x, y, x2 - x, y2 - y))
+            x2, y2 = x + w, y + h
+            q["bbox"] = (x, y, w, h)
+        mark = q.get("_passage")
+        if mark and not mark[-1]:
+            source, start, end, left, top, right, bottom, _ = mark
+            original = (left, top, right, bottom)
+            if source in page_images and source in native_pages:
+                if mark not in trimmed_passages:
+                    a, b, c, d = trim_exam_box(page_images[source], (left, top, right - left, bottom - top))
+                    trimmed_passages[mark] = (a, b, a + c, b + d)
+                rect = trimmed_passages[mark]
+                parts = [
+                    {**p, "bounds": rect} if p["before"] and p["source"] == pages_by_id[source]
+                    and p["bounds"] == original else p for p in parts
+                ]
+                q["_passage"] = (source, start, end, *rect, False)
         crop = compose_crop(img[y:y2, x:x2], parts, images_by_path.get)
         if crop is None:
             continue
@@ -1280,6 +1319,7 @@ def _crop_and_upload_explanation_images(
     tenant_id: Optional[str],
     exam_id: Optional[str],
     job_id: str,
+    paired: bool = False,
 ) -> Dict[int, str]:
     """Preserve numbered teacher solution regions as images when available."""
     if not tenant_id or not exam_id or not explanations:
@@ -1287,41 +1327,63 @@ def _crop_and_upload_explanation_images(
 
     import cv2
 
+    from academy.adapters.ai.detection.exam_pdf_regions import solution_regions, trim_exam_box
+
     try:
         from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
     except Exception:
         return {}
 
     pages_by_index = {int(page.get("page_index", 0)): page for page in pages}
+    numbers_by_page = defaultdict(list)
+    for item in explanations:
+        if item.get("question_number"):
+            numbers_by_page[item["page_index"]].append(item["question_number"])
+    counts = Counter(item.get("question_number") for item in explanations)
+    regions = {
+        index: solution_regions(pages_by_index[index], numbers)
+        for index, numbers in numbers_by_page.items() if index in pages_by_index
+    }
     result: Dict[int, str] = {}
+    cached_path, image = None, None
     for explanation in explanations:
         number = explanation.get("question_number")
-        if explanation.get("continues_on_next_page"):
+        if explanation.get("continues_on_next_page") or counts[number] != 1:
             continue
         page = pages_by_index.get(int(explanation.get("page_index") or 0))
         if not number or not page:
             continue
-        numbers = list(page.get("numbers") or [])
-        boxes = list(page.get("boxes") or [])
-        try:
-            box_index = numbers.index(int(number))
-        except ValueError:
-            continue
-        if box_index >= len(boxes):
+        box = regions.get(page["page_index"], {}).get(number)
+        if not box:
+            # An attached solution file may be scanned or have ambiguous
+            # reading order. Keep its full review page instead of guessing.
+            if paired or page.get("_exam_layout"):
+                continue
+            numbers = list(page.get("numbers") or [])
+            boxes = list(page.get("boxes") or [])
+            if numbers.count(int(number)) != 1 or numbers.index(int(number)) >= len(boxes):
+                continue
+            box = boxes[numbers.index(int(number))]
+        if paired and not explanation.get("image_key"):
             continue
         image_path = str(page.get("image_path") or "")
         if not image_path:
             continue
-        image = cv2.imread(image_path)
+        if cached_path != image_path:
+            image = cv2.imread(image_path)
+            cached_path = image_path
         if image is None:
             continue
-        x, y, width, height = (int(value) for value in boxes[box_index])
+        x, y, width, height = (int(value) for value in box)
         image_height, image_width = image.shape[:2]
         x, y = max(x, 0), max(y, 0)
         right = min(x + width, image_width)
         bottom = min(y + height, image_height)
         if right <= x or bottom <= y:
             continue
+        if page.get("_exam_layout"):
+            x, y, width, height = trim_exam_box(image, (x, y, right - x, bottom - y))
+            right, bottom = x + width, y + height
         success, buffer = cv2.imencode(".png", image[y:bottom, x:right])
         if not success:
             continue
