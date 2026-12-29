@@ -43,8 +43,8 @@ def weekly_report(tenant, anchor, *, staff):
     )
     completion = {day.week: False for day in days.values()}
     graded_count = Counter()
-    correct_sum = Counter()
-    question_hits = Counter()
+    # Each Day has a fixed printed order. Sum these same counts for the Day average.
+    question_hits = {pk: [0] * len(day.answer_key) for pk, day in days.items()}
     personal_answers = {}
     for homework_id, enrollment_id, choices in cohort.iterator():
         if enrollment_id == enrollment and choices is not None:
@@ -53,10 +53,10 @@ def weekly_report(tenant, anchor, *, staff):
             continue
         key = days[homework_id].answer_key
         graded_count[homework_id] += 1
+        hits_by_number = question_hits[homework_id]
         for offset, (choice, answer) in enumerate(zip(choices, key)):
             if choice == answer:
-                question_hits[homework_id, offset] += 1
-                correct_sum[homework_id] += 1
+                hits_by_number[offset] += 1
         if enrollment_id == enrollment:
             personal_answers[homework_id] = choices
 
@@ -78,7 +78,7 @@ def weekly_report(tenant, anchor, *, staff):
                 zip(personal_answers[homework_id], day.answer_key, labels), start=day.first_number,
             ):
                 label, source = question_fields(label if label.strip() else "")
-                hits = question_hits[homework_id, number - day.first_number]
+                hits = question_hits[homework_id][number - day.first_number]
                 counts = Counter(attempted=1, correct=int(choice == answer), missed=graded - hits,
                                  samples=graded, hidden=int(not compare))
                 cumulative[label].update(counts)
@@ -103,7 +103,7 @@ def weekly_report(tenant, anchor, *, staff):
             "achieved": correct * 100 >= day.threshold * count if correct is not None else None,
             "homework_id": homework_id, "day": day.day, "title": day.homework.title, "count": count,
             "correct": correct, "personal_pct": round(100 * correct / count, 1) if correct is not None else None,
-            "class_average_pct": round(100 * correct_sum[homework_id] / (graded * count), 1) if compare else None,
+            "class_average_pct": round(100 * sum(question_hits[homework_id]) / (graded * count), 1) if compare else None,
             "class_graded": graded,
         })
     rates = {
