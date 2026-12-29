@@ -44,6 +44,7 @@ PERMANENT_DELETE_STUDENT_RELATIONS = frozenset({
     ("community_resourceread", "student_id"),
     ("community_resourceuse", "student_id"),
     ("results_student_reported_score", "student_id"),
+    ("results_schoolreportphoto", "student_id"),
     ("exams_exam_online_access", "student_id"),
     ("surveys_response", "student_id"),
     ("surveys_recipient", "student_id"),
@@ -900,7 +901,7 @@ def _permanently_delete_selected_students(
         "submissions_submissionmedia", "submissions_omruploadbatchitem",
         "submissions_homeworkmediapreview",
         "submissions_submission",
-        "results_student_reported_score", "student_support_session",
+        "results_student_reported_score", "results_schoolreportphoto", "student_support_session",
         "surveys_response", "surveys_recipient",
         "homework_results_homeworkscore", "homework_assignment", "homework_enrollment",
         "lectures_sectionassignment",
@@ -970,6 +971,7 @@ def _permanently_delete_selected_students(
                 ("community_postentity", "created_by_id"),
                 ("community_postreply", "created_by_id"),
                 ("results_student_reported_score", "student_id"),
+                ("results_schoolreportphoto", "student_id"),
                 ("surveys_response", "student_id"),
                 ("surveys_recipient", "student_id"),
                 ("student_support_session", "student_id"),
@@ -1210,6 +1212,17 @@ def _permanently_delete_selected_students(
                     ).values_list("id", flat=True)
                 )
 
+        # The inventory collector follows the photo FK in the reverse direction too.
+        # Refuse either a mismatched original or a file bound to an unselected family.
+        photos = apps.get_model("results", "SchoolReportPhoto")._base_manager
+        if (photos.filter(student_id__in=student_ids).exclude(
+                tenant=tenant, evidence_file__tenant=tenant, evidence_file__scope="student",
+                evidence_file__student_ps=F("student__ps_number"),
+            ).exists() or photos.filter(evidence_file_id__in=inventory_file_ids).exclude(
+                tenant=tenant, student_id__in=student_ids,
+            ).exists()):
+            raise StudentLifecycleError("storage_cleanup_scope_mismatch", "성적표 사진의 학생과 보관함 소유권을 확인할 수 없습니다.")
+
         cleanup_intent_ids: tuple[int, ...] = tuple()
         deletable_inventory_file_ids: tuple[int, ...] = tuple()
         if submission_ids:
@@ -1289,6 +1302,7 @@ def _permanently_delete_selected_students(
 
         for tbl in [
             "results_student_reported_score",
+            "results_schoolreportphoto",
             "student_support_session",
             "video_inactivevideoentitlement",
             "video_directvideoentitlement",

@@ -520,6 +520,7 @@ def execute_notification_batch(
     process: bool = True,
     confirmed_homework_guards: dict | None = None,
     class_alert_session_id: int | None = None,
+    report_send_at=None,
 ) -> dict:
     """
     payload의 수신자 목록에 대해 알림톡 발송 실행.
@@ -573,6 +574,21 @@ def execute_notification_batch(
         ):
             return {"error": "학생의 퇴원 상태가 변경되었습니다. 미리보기를 다시 확인해 주세요.", "code": "preview_changed"}
 
+    photo_accounts = {}
+    if notification_type == SCHOOL_REPORT_REQUEST_TRIGGER and payload["school_report_source"].get("photo_only") is True:
+        from apps.support.results.school_reports import missing_student_accounts
+        from apps.support.messaging.school_report_requests import parse_term
+
+        selected = [row["student_id"] for row in recipients if not row.get("excluded")]
+        photo_accounts = missing_student_accounts(
+            tenant, parse_term(payload["school_report_source"]), selected, photo_only=True,
+        )
+        if set(selected) != set(photo_accounts) or "teacher_memo" not in payload["school_report_source"]:
+            return {"error": "성적표 제출 상태가 바뀌었습니다.", "code": "preview_changed"}
+    if report_send_at is not None and (
+        not photo_accounts or process or timezone.is_naive(report_send_at) or report_send_at <= timezone.now()
+    ):
+        return {"error": "사진 제출 요청 예약 시각을 확인해 주세요.", "code": "invalid_schedule"}
     failed = 0
     blocked = 0
     outbox_specs = []
@@ -596,7 +612,7 @@ def execute_notification_batch(
             outbox_specs.append(
                 {
                     "trigger": canonical_event_type,
-                    "send_at": timezone.now(),
+                    "send_at": report_send_at or timezone.now(),
                     "payload": {
                         "tenant_id": tenant.id,
                         "to": phone,
@@ -620,6 +636,8 @@ def execute_notification_batch(
                             "origin_type": SCHOOL_REPORT_REQUEST_TRIGGER,
                             "origin_id": "{academic_year}:{semester}:{exam_round}".format(**payload["school_report_source"]),
                             "actor_id": payload["school_report_actor_id"],
+                            **({"domain_object_id": f"report_photo:{photo_accounts[r['student_id']]}"}
+                               if photo_accounts else {}),
                         } if notification_type == SCHOOL_REPORT_REQUEST_TRIGGER else {}),
                     },
                 }
@@ -700,7 +718,9 @@ def _preview_batch_result(tenant, batch_id, receipt):
     }
 
 
-def consume_preview_token_and_execute(token_str: str, tenant, *, session_type=None, actor_user_id=None) -> dict:
+def consume_preview_token_and_execute(
+    token_str: str, tenant, *, session_type=None, actor_user_id=None, report_send_at=None,
+) -> dict:
     """Consume a preview token only after its durable outbox batch exists."""
     from apps.domains.messaging.models import NotificationPreviewToken
     from apps.domains.messaging.security import redact_consumed_preview_payload
@@ -767,6 +787,7 @@ def consume_preview_token_and_execute(token_str: str, tenant, *, session_type=No
             staff_id=token.created_by_id,
             process=False,
             confirmed_homework_guards=confirmed_homework_guards,
+            **({"report_send_at": report_send_at} if report_send_at is not None else {}),
         )
         if "error" in batch_result:
             return {"error": batch_result["error"], "code": batch_result.get("code", ""), "status": 400}
@@ -786,7 +807,7 @@ def consume_preview_token_and_execute(token_str: str, tenant, *, session_type=No
         token.save(update_fields=["used_at", "batch_id", "payload", "expires_at"])
 
     outbox_ids = batch_result.pop("_outbox_ids", [])
-    if outbox_ids:
+    if outbox_ids and report_send_at is None:
         from apps.domains.messaging.models import ScheduledNotification
         from apps.domains.messaging.scheduled import process_due_notifications
 

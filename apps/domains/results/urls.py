@@ -101,7 +101,11 @@ from apps.domains.results.views.admin_attempt_history_view import AdminAttemptHi
 
 from apps.support.results.clinic_route_dependencies import AdminClinicBookingViewSet
 
+from apps.domains.results.views.report_photo import AccountPhotoView, PhotoOcrRetryView
+
 urlpatterns = [
+    path("school-reports/me/photo/", AccountPhotoView.as_view(), name="school-report-account-photo"),
+    path("school-reports/photo-ocr/<int:file_id>/retry/", PhotoOcrRetryView.as_view(), name="school-report-photo-retry"),
     path("school-reports/", SchoolReportRosterView.as_view(), name="school-report-roster"),
     path("school-reports/me/outstanding/", MyOutstandingSchoolReportsView.as_view(), name="school-report-outstanding"),
     path("school-reports/me/", MySchoolReportView.as_view(), name="school-report-me"),

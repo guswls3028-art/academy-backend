@@ -36,6 +36,11 @@ def handle_tools_job(job: AIJob) -> AIResult:
 
         return handle_staff_excel_export(job)
 
+    if job_type == "school_report_photo_ocr":
+        from apps.domains.results.services.report_photo_worker import handle_photo
+
+        return handle_photo(job)
+
     if job_type == "public_resource_reader":
         from apps.domains.landing_public.services.resource_reader import handle_public_resource_reader_job
 

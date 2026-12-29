@@ -64,6 +64,33 @@
         ],
         "type": "string"
       },
+      "AccountUploadRequest": {
+        "properties": {
+          "academic_year": {
+            "type": "integer"
+          },
+          "exam_round": {
+            "$ref": "#/components/schemas/ExamRoundEnum"
+          },
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "selected_student_id": {
+            "type": "integer"
+          },
+          "semester": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "academic_year",
+          "exam_round",
+          "file",
+          "semester"
+        ],
+        "type": "object"
+      },
       "AchievementLevelEnum": {
         "description": "* `A` - A\n* `B` - B\n* `C` - C\n* `D` - D\n* `E` - E",
         "enum": [
@@ -10897,6 +10924,17 @@
         ],
         "type": "object"
       },
+      "OcrResponse": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/Status6d6Enum"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "OmrRotateRescanConflict": {
         "properties": {
           "code": {
@@ -16469,6 +16507,38 @@
           "y"
         ],
         "type": "object"
+      },
+      "PhotoOcrStatusEnum": {
+        "description": "* `pending` - pending\n* `completed` - completed\n* `failed` - failed",
+        "enum": [
+          "pending",
+          "completed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "PhotoResult": {
+        "properties": {
+          "exam_label": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PhotoResultStatusEnum"
+          }
+        },
+        "required": [
+          "exam_label",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PhotoResultStatusEnum": {
+        "description": "* `ready` - ready\n* `submitted` - submitted",
+        "enum": [
+          "ready",
+          "submitted"
+        ],
+        "type": "string"
       },
       "PlanEnum": {
         "description": "* `all` - 전체 기능",
@@ -22453,6 +22523,12 @@
           "original_name": {
             "type": "string"
           },
+          "photo_ocr_status": {
+            "$ref": "#/components/schemas/PhotoOcrStatusEnum"
+          },
+          "photo_ocr_text": {
+            "type": "string"
+          },
           "r2_key": {
             "type": "string"
           },
@@ -27535,6 +27611,15 @@
           "no_show",
           "cancelled",
           "rejected"
+        ],
+        "type": "string"
+      },
+      "Status6d6Enum": {
+        "description": "* `pending` - pending\n* `completed` - completed\n* `failed` - failed",
+        "enum": [
+          "pending",
+          "completed",
+          "failed"
         ],
         "type": "string"
       },
@@ -66452,6 +66537,147 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SchoolReportOutstanding"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/school-reports/me/photo/": {
+      "get": {
+        "operationId": "school_report_account_photo_status",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "academic_year",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "* `first` - first\n* `second` - second",
+            "in": "query",
+            "name": "exam_round",
+            "required": true,
+            "schema": {
+              "enum": [
+                "first",
+                "second"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "selected_student_id",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "semester",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      },
+      "post": {
+        "operationId": "school_report_account_photo",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/school-reports/photo-ocr/{file_id}/retry/": {
+      "post": {
+        "operationId": "school_report_photo_retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OcrResponse"
                 }
               }
             },

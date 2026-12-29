@@ -130,6 +130,8 @@ class SchoolReportNewerScoreSerializer(SchoolReportScoreResponseSerializer):
 
 
 class SchoolReportEvidenceFileSerializer(serializers.Serializer):
+    photo_ocr_status = serializers.ChoiceField(choices=("pending", "completed", "failed"), required=False)
+    photo_ocr_text = serializers.CharField(required=False, allow_blank=True)
     id = serializers.IntegerField()
     r2_key = serializers.CharField()
     original_name = serializers.CharField()
@@ -296,15 +298,15 @@ class SchoolReportRosterView(APIView):
         )
         paginator = SchoolReportPagination()
         page = paginator.paginate_queryset(roster, request, view=self)
-        alimtalk_available = (
-            not require_evidence and term.source == SCHOOL and school_report_alimtalk_available(request, request.tenant)
-        )
+        available = term.source == SCHOOL and school_report_alimtalk_available(request, request.tenant)
+        memo_available = available and bool(memo_route(request.tenant))
+        alimtalk_available = memo_available if require_evidence else available
         response = paginator.get_paginated_response(roster_entries(
-            request.tenant, term, page, alimtalk_available=alimtalk_available,
+            request.tenant, term, page, alimtalk_available=alimtalk_available, photo_only=require_evidence,
         ))
         response.data.update(counts)
-        response.data.update(roster_selection(roster, alimtalk_available=alimtalk_available))
-        response.data["alimtalk_memo_available"] = alimtalk_available and bool(memo_route(request.tenant))
+        response.data.update(roster_selection(roster, alimtalk_available=alimtalk_available, photo_only=require_evidence))
+        response.data["alimtalk_memo_available"] = memo_available
         response.data["alimtalk_requested_today_ids"] = [
             int(pk) for pk in requested_today(request.tenant, term, response.data["alimtalk_eligible_ids"])
         ]
@@ -324,7 +326,7 @@ class SchoolReportDetailView(APIView):
     def get(self, request, student_id):
         term = _validated_term(request.query_params).term()
         student = staff_student(request.tenant, student_id)
-        return Response(term_detail(request.tenant, student, term))
+        return Response(term_detail(request.tenant, student, term, staff=True))
 
 
 class SchoolReportRequestView(APIView):

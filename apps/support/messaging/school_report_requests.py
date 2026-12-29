@@ -157,7 +157,7 @@ def prepare_memo_preview(tenant, source, context, preview):
 
 
 def parse_term(values):
-    if values.get("require_evidence", False) is not False:
+    if values.get("require_evidence", False) is not False and values.get("photo_only") is not True:
         raise ValueError("성적표 원본 필수 요청은 앱 알림을 이용해 주세요.")
     year = values.get("academic_year")
     semester = values.get("semester")
@@ -185,6 +185,8 @@ def _term_context(term, host):
 
 def school_report_preview_context(tenant, source):
     term = parse_term(source)
+    if source.get("photo_only") is True and source.get("type") != SCHOOL_REPORT_MEMO:
+        raise ValueError("사진 제출용 안내 문구를 확인해 주세요.")
     student_ids = source.get("student_ids")
     if (
         not isinstance(student_ids, list) or not 1 <= len(student_ids) <= 100
@@ -192,7 +194,7 @@ def school_report_preview_context(tenant, source):
     ):
         raise ValueError("요청 대상은 1~100명의 학생을 선택해 주세요.")
     student_ids = list(dict.fromkeys(student_ids))
-    eligible = missing_student_accounts(tenant, term, student_ids)
+    eligible = missing_student_accounts(tenant, term, student_ids, photo_only=source.get("photo_only") is True)
     if len(eligible) != len(student_ids):
         raise ValueError("제출 상태와 학생 계정·전화번호가 바뀌었는지 확인하고 다시 선택해 주세요.")
     primary_host = _primary_host(tenant)
@@ -224,6 +226,9 @@ def school_report_confirmation_valid(tenant, payload):
         if not host:
             return False
         context = _term_context(term, host)
+        photo_only = source.get("photo_only") is True
+        if photo_only and not has_memo:
+            return False
         url = context["사이트링크"]
         if has_memo:
             memo = validate_memo(source["teacher_memo"])
@@ -250,7 +255,7 @@ def school_report_confirmation_valid(tenant, payload):
             row["student_id"]: (row["phone_raw"], row["student_name"])
             for row in payload["recipients"]
         }
-        eligible = missing_student_accounts(tenant, term, list(selected), lock=True)
+        eligible = missing_student_accounts(tenant, term, list(selected), lock=True, photo_only=photo_only)
         if "prior_admissions" in source and source["prior_admissions"] != requested_today(tenant, term, selected):
             return False
     except (KeyError, TypeError, ValueError, ValidationError):

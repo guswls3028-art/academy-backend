@@ -460,6 +460,7 @@ def _persist_inventory_upload(
     icon: str,
     r2_key: str,
     validated_scores,
+    attach=None,
 ):
     try:
         upload_fileobj_to_r2_storage(
@@ -492,7 +493,7 @@ def _persist_inventory_upload(
         ) from exc
 
     try:
-        return _attach_inventory_upload(
+        return (attach or _attach_inventory_upload)(
             tenant=tenant,
             scope=scope,
             student_ps=student_ps,

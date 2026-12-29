@@ -1368,6 +1368,32 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         self.assertTrue(StudentReportedScore.objects.filter(id=foreign_score.id).exists())
 
     @patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
+    def test_report_photo_cleanup_requires_student_inventory_ownership(self, remove):
+        model = django_apps.get_model("results", "SchoolReportPhoto")
+        key = f"tenants/{self.tenant_a.id}/students/{self.student_a.ps_number}/inventory/report.jpg"
+        file = InventoryFile.objects.create(
+            tenant=self.tenant_a, scope="student", student_ps="OTHER", display_name="report.jpg",
+            r2_key=key, original_name="report.jpg", size_bytes=54, content_type="image/jpeg",
+        )
+        photo = model.objects.create(
+            tenant=self.tenant_a, student=self.student_a, academic_year=2026, semester=2,
+            exam_round="second", evidence_file=file, origin="parent", ocr_text="QA",
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self._call(self.tenant_a, self.admin_a, [self.student_a.id])
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertTrue(model.objects.filter(tenant=self.tenant_a, id=photo.id).exists())
+        remove.assert_not_called()
+        file.student_ps = self.student_a.ps_number
+        file.save(update_fields=["student_ps"])
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self._call(self.tenant_a, self.admin_a, [self.student_a.id])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(model.objects.filter(tenant=self.tenant_a, id=photo.id).exists())
+        self.assertFalse(InventoryFile.objects.filter(id=file.id).exists())
+        remove.assert_called_once_with(key=key)
+
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
     def test_permanent_delete_cleans_student_inventory_evidence_after_commit(
         self,
         delete_object_r2_storage,
