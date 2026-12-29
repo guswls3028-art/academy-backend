@@ -8,6 +8,9 @@ from tempfile import SpooledTemporaryFile
 from django.db import transaction
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, inline_serializer
+from rest_framework import serializers
+from rest_framework.parsers import MultiPartParser
 from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -152,7 +155,26 @@ def _save(exam, data, key, kind):
 
 class QuestionImagesView(APIView):
     permission_classes = [TenantResolvedAndStaff]
+    parser_classes = [MultiPartParser]
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("kind", enum=["problem", "explanation"]),
+            OpenApiParameter("source", enum=["current", "original", "attachment"]),
+            OpenApiParameter("id", int), OpenApiParameter("image_version"),
+        ],
+        responses={
+            (200, "application/json"): inline_serializer("QuestionImageList", fields={
+                "status": serializers.CharField(), "sources": serializers.ListField(child=serializers.CharField()),
+                "items": inline_serializer("QuestionImageRow", many=True, fields={
+                    "id": serializers.IntegerField(), "number": serializers.IntegerField(),
+                    "page_index": serializers.IntegerField(), "image_version": serializers.CharField(),
+                    "problem_image_url": serializers.CharField(), "explanation_image_url": serializers.CharField(),
+                }),
+            }),
+            (200, "image/*"): OpenApiTypes.BINARY, (200, "application/pdf"): OpenApiTypes.BINARY,
+        },
+    )
     def get(self, request, exam_id):
         exam = _exam(request, exam_id)
         params = request.query_params
@@ -162,7 +184,8 @@ class QuestionImagesView(APIView):
             if params.get("source") == "original":
                 return _file(sources.get(kind), exam)
             item = _target(exam, params)
-            key = _keys(item)[kind == "explanation"]
+            problem, explanation = _keys(item)
+            key = explanation if kind == "explanation" else problem
             if kind == "explanation" and params.get("source") == "attachment":
                 key = (item.region_meta or {}).get("source_attachment_image_key")
             return _file(key, exam)
@@ -182,6 +205,16 @@ class QuestionImagesView(APIView):
             ],
         })
 
+    @extend_schema(
+        request=inline_serializer("QuestionImageUpload", fields={
+            "file": serializers.FileField(), "kind": serializers.ChoiceField(choices=["problem", "explanation"]),
+            "number": serializers.IntegerField(required=False), "id": serializers.IntegerField(required=False),
+            "image_version": serializers.CharField(required=False),
+        }),
+        responses=inline_serializer("QuestionImageSaved", fields={
+            "id": serializers.IntegerField(), "number": serializers.IntegerField(), "status": serializers.CharField(),
+        }),
+    )
     def post(self, request, exam_id):
         exam = _exam(request, exam_id)
         kind = request.data.get("kind")
