@@ -583,6 +583,13 @@ def _claim_due_notifications(
             )
 
         for notification in due:
+            if (notification.trigger == "school_report_request" and isinstance(notification.payload, dict)
+                    and str(notification.payload.get("domain_object_id", "")).startswith("report_photo:")):
+                from apps.support.messaging.report_photo_delivery import target
+                if not target(notification):
+                    cancel_locked_notification(notification, "report_photo_recipient_changed")
+                    terminal_count += 1
+                    continue
             if notification.trigger == "clinic_reservation_created":
                 from apps.domains.clinic.contracts import booking_notice_is_current
 

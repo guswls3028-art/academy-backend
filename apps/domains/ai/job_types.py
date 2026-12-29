@@ -19,6 +19,7 @@ AI_JOB_TYPES = frozenset({
     "ppt_generation",
     "wrong_note_pdf_generation",
     "public_resource_reader",
+    "school_report_photo_ocr",
     "problem_studio_package",
     "problem_studio_transfer",
     "problem_studio_transcription",
@@ -41,6 +42,7 @@ TOOL_WORKER_JOB_TYPES = frozenset({
     "staff_excel_export",
     "wrong_note_pdf_generation",
     "public_resource_reader",
+    "school_report_photo_ocr",
     "problem_review_export",
 })
 
@@ -58,6 +60,7 @@ BASIC_ALLOWED_JOB_TYPES = frozenset({
     "ppt_generation",
     "wrong_note_pdf_generation",
     "public_resource_reader",
+    "school_report_photo_ocr",
     "problem_studio_package",
     "problem_studio_transfer",
     "problem_studio_transcription",

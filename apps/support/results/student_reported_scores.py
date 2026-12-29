@@ -542,8 +542,14 @@ def score_submission_map_for_inventory_files(*, tenant: Any, file_ids: list[int]
     return output
 
 
+def _has_report_photo(tenant, ids):
+    from apps.domains.results.models import SchoolReportPhoto
+
+    return SchoolReportPhoto.objects.filter(tenant=tenant, evidence_file_id__in=ids).exists()
+
+
 def inventory_file_has_reported_score(*, tenant: Any, file_id: int) -> bool:
-    return StudentReportedScore.objects.filter(
+    return _has_report_photo(tenant, [file_id]) or StudentReportedScore.objects.filter(
         tenant=tenant,
         evidence_file_id=file_id,
         status__in=(StudentReportedScore.Status.PENDING, StudentReportedScore.Status.VERIFIED),
@@ -553,7 +559,7 @@ def inventory_file_has_reported_score(*, tenant: Any, file_id: int) -> bool:
 def inventory_files_have_reported_score(*, tenant: Any, file_ids: list[int]) -> bool:
     if not file_ids:
         return False
-    return StudentReportedScore.objects.filter(
+    return _has_report_photo(tenant, file_ids) or StudentReportedScore.objects.filter(
         tenant=tenant,
         evidence_file_id__in=file_ids,
         status__in=(StudentReportedScore.Status.PENDING, StudentReportedScore.Status.VERIFIED),
@@ -564,7 +570,7 @@ def inventory_files_have_any_reported_score(*, tenant: Any, file_ids: list[int])
     """Use for bulk/overwrite paths that must route score evidence through audited single delete."""
     if not file_ids:
         return False
-    return StudentReportedScore.objects.filter(
+    return _has_report_photo(tenant, file_ids) or StudentReportedScore.objects.filter(
         tenant=tenant,
         evidence_file_id__in=file_ids,
     ).exists()

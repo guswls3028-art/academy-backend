@@ -17,6 +17,7 @@ from apps.domains.lectures.models import Lecture
 from apps.domains.results.models import StudentReportedScore
 from apps.domains.students.models import Student, StudentTag, Tag
 from apps.shared.utils.student_contact import contact_phone
+from apps.support.results.report_photos import active_photos, serialize_original
 from apps.support.results.student_reported_scores import (
     lock_student_score_submission_references,
     owned_score_evidence,
@@ -145,6 +146,8 @@ def _available_periods(tenant, student):
     for values in periods:
         if (term := SchoolReportTerm.from_values(values)) is not None:
             has_evidence[term] = has_evidence.get(term, False) or not values["direct_entry"]
+    for photo in active_photos(tenant).filter(student=student).values("academic_year", "semester", "exam_round"):
+        has_evidence[SchoolReportTerm(**photo)] = True
     return has_evidence
 
 
@@ -181,7 +184,10 @@ def _collection_status(roster, tenant, term, *, require_evidence=False):
     requested = _term_requests(tenant, term).filter(recipient_id=OuterRef("user_id"), payload__require_evidence=True)
     return roster.annotate(
         report_has_scores=Exists(scores),
-        report_has_evidence=Exists(scores.filter(direct_entry=False)),
+        report_has_evidence=(
+            Exists(scores.filter(direct_entry=False))
+            | Exists(active_photos(tenant, term).filter(student_id=OuterRef("pk")))
+        ),
         report_evidence_required=Exists(requested),
     ).annotate(
         report_submitted=F("report_has_evidence") if require_evidence else (
@@ -257,7 +263,7 @@ def _evidence_files(rows):
     return list(files.values())
 
 
-def term_detail(tenant, student, term):
+def term_detail(tenant, student, term, *, staff=False):
     rows = list(_term_scores(tenant, term).filter(student=student).select_related("evidence_file"))
     scores, newer = _current_scores(rows)
     periods = sorted(
@@ -271,17 +277,20 @@ def term_detail(tenant, student, term):
     requested_at = request_state["latest"]
     required = bool(request_state["required"])
     files = _evidence_files(rows)
+    photo = active_photos(tenant, term).filter(student=student).select_related("evidence_file").first()
+    if photo:
+        files.insert(0, serialize_original(photo, staff=staff))
     return {
         **term.as_dict(),
         "student_id": student.pk,
         "student_name": student.name,
         "school": _school_name(student),
         "grade": student.grade,
-        "status": "submitted" if rows and (not required or files) else "missing",
+        "status": "submitted" if files or (rows and not required) else "missing",
         "require_evidence": required,
         "has_evidence": bool(files),
         "evidence_files": files,
-        "submitted_at": _submitted_at(rows),
+        "submitted_at": photo.created_at.isoformat() if photo else _submitted_at(rows),
         "requested_at": requested_at.isoformat() if requested_at else None,
         "scores": scores,
         "newer_scores": newer,
@@ -408,10 +417,9 @@ def roster_query(tenant, term, filters):
     counts = roster.aggregate(
         total_count=Count("pk"), submitted_count=Count("pk", filter=Q(report_submitted=True)),
         evidence_count=Count("pk", filter=Q(report_has_evidence=True)),
-        with_scores=Count("pk", filter=Q(report_has_scores=True)),
+        score_only_count=Count("pk", filter=Q(report_has_scores=True, report_has_evidence=False)),
     )
     counts["missing_count"] = counts["total_count"] - counts["submitted_count"]
-    counts["score_only_count"] = counts.pop("with_scores") - counts["evidence_count"]
     counts["evidence_missing_count"] = counts["total_count"] - counts["evidence_count"]
     return roster, counts
 
@@ -428,6 +436,7 @@ def roster_page(tenant, term, roster, search=None, status=None, *, require_evide
     if require_evidence:
         requests = requests.filter(payload__require_evidence=True)
     return roster.annotate(
+        report_photo_present=Exists(active_photos(tenant, term).filter(student_id=OuterRef("pk"))),
         request_account_active=Exists(_account_access(tenant).filter(user_id=OuterRef("user_id"))),
         requested_at=Subquery(requests.order_by("-created_at").values("created_at")[:1]),
     ).only(
@@ -435,7 +444,7 @@ def roster_page(tenant, term, roster, search=None, status=None, *, require_evide
     ).order_by("name", "id")
 
 
-def roster_selection(roster, *, alimtalk_available=False):
+def roster_selection(roster, *, alimtalk_available=False, photo_only=False):
     eligible, remindable, alimtalk = [], [], []
     unavailable = 0
     fields = ["pk", "request_account_active", "requested_at"]
@@ -450,7 +459,7 @@ def roster_selection(roster, *, alimtalk_available=False):
             eligible.append(pk)
         if active and alimtalk_available:
             phone, identifier, evidence_required = contact
-            if not identifier and not evidence_required and contact_phone(phone):
+            if not identifier and (photo_only or not evidence_required) and contact_phone(phone):
                 alimtalk.append(pk)
     return {
         "alimtalk_eligible_ids": alimtalk,
@@ -459,7 +468,12 @@ def roster_selection(roster, *, alimtalk_available=False):
     }
 
 
-def roster_entries(tenant, term, students, *, alimtalk_available=False):
+def roster_entries(tenant, term, students, *, alimtalk_available=False, photo_only=False):
+    photos = {
+        photo.student_id: photo for photo in active_photos(tenant, term).filter(
+            student_id__in=[s.pk for s in students if s.report_photo_present],
+        ).select_related("evidence_file")
+    }
     grouped = {student.pk: [] for student in students}
     if grouped:
         for row in _term_scores(tenant, term).filter(student_id__in=grouped).select_related("evidence_file").only(
@@ -479,14 +493,18 @@ def roster_entries(tenant, term, students, *, alimtalk_available=False):
             "status": "submitted" if student.report_submitted else "missing",
             "require_evidence": student.report_evidence_required,
             "has_evidence": student.report_has_evidence,
-            "evidence_files": _evidence_files(grouped[student.pk]),
+            "evidence_files": (
+                [serialize_original(photos[student.pk], staff=True)] if student.pk in photos else []
+            ) + _evidence_files(grouped[student.pk]),
             "score_count": len({row.subject.casefold() for row in grouped[student.pk]}),
-            "submitted_at": _submitted_at(grouped[student.pk]),
+            "submitted_at": (
+                photos[student.pk].created_at.isoformat() if student.pk in photos else _submitted_at(grouped[student.pk])
+            ),
             "requested_at": student.requested_at.isoformat() if student.requested_at else None,
             "can_request": student.request_account_active and not student.report_submitted and student.requested_at is None,
             "can_request_alimtalk": (
                 alimtalk_available and student.request_account_active and not student.report_submitted
-                and not student.report_evidence_required
+                and (photo_only or not student.report_evidence_required)
                 and not student.uses_identifier and bool(contact_phone(student.phone))
             ),
         }
@@ -523,13 +541,15 @@ def _missing_targets(tenant, term, student_ids, *, lock, require_evidence=False)
     return _collection_status(students, tenant, term, require_evidence=require_evidence).filter(report_submitted=False)
 
 
-def missing_student_accounts(tenant, term, student_ids, *, lock=False):
-    """Alimtalk only supports the ordinary score request. Recheck even after preview."""
-    missing = _missing_targets(tenant, term, student_ids, lock=lock)
+def missing_student_accounts(tenant, term, student_ids, *, lock=False, photo_only=False):
+    """A photo invitation must never exclude a student solely for entering a score."""
+    missing = _missing_targets(tenant, term, student_ids, lock=lock, require_evidence=photo_only)
+    if not photo_only:
+        missing = missing.filter(report_evidence_required=False)
     # School collection is for the student's own phone, including at student-first academies.
     return {
         pk: user_id for pk, user_id, phone in missing.filter(
-            report_evidence_required=False, uses_identifier=False,
+            uses_identifier=False,
         ).values_list("id", "user_id", "phone") if contact_phone(phone)
     }
 

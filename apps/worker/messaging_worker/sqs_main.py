@@ -116,6 +116,7 @@ logger = logging.getLogger("messaging_worker")
 _NON_RETRYABLE_SEND_FAILURES = (
     "clinic_booking_closed",
     "grade_homework_review_changed",
+    "report_photo_recipient_changed",
     "weekly_guide_recipient_changed",
     "class_attendance_recipient_changed",
     "recipient_contact_changed",
@@ -1404,6 +1405,20 @@ def main() -> int:
                             tenant_id,
                             channel_source,
                         )
+                        if event_type_msg == "school_report_memo" and (
+                            str(data.get("domain_object_id") or "").startswith("report_photo:")
+                            or "/report-photo#PERSONAL-LINK" in text_
+                        ):
+                            from apps.support.messaging.report_photo_delivery import prepare_delivery
+                            try:
+                                replacements_ = prepare_delivery(
+                                    data, business_tenant_id, business_key, replacements_ or [],
+                                )
+                            except ValueError:
+                                return {"status": "error", "reason": "report_photo_recipient_changed",
+                                        "provider_called": False, "definitely_not_accepted": True,
+                                        "provider_retryable": False}
+                            # The SMS fallback is disabled. No bearer credential in text/logs.
                         return send_one_alimtalk(
                             cfg, to=to_, sender=sender_, pf_id=pf_id_,
                             template_id=template_id_, replacements=replacements_, text=text_,

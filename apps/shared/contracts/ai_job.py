@@ -22,6 +22,7 @@ AIJobType = Literal[
     "ppt_generation",
     "wrong_note_pdf_generation",
     "public_resource_reader",
+    "school_report_photo_ocr",
     "problem_studio_package",
     "problem_studio_transfer",
     "problem_studio_transcription",
