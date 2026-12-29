@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -80,6 +81,10 @@ def build_messaging_observer_payloads(
         if recipient.phone == original_phone:
             continue
         observer_payload = dict(original_payload)
+        # A manual batch shares one occurrence per recipient role. Its copies
+        # all point at the same observer, so retain the original row identity.
+        if original_outbox.origin_type == "manual_send":
+            observer_payload["occurrence_key"] = f"dispatch:observer:{original_outbox.dispatch_key.hex}"
         observer_payload.update(
             {
                 "to": recipient.phone,
@@ -94,15 +99,62 @@ def build_messaging_observer_payloads(
     return payloads
 
 
+def is_observer_copy(payload: object) -> bool:
+    return isinstance(payload, dict) and (
+        payload.get("target_type") == "messaging_observer"
+        or payload.get("origin_type") == "messaging_observer"
+    )
+
+
+def stale_observer_copies(tenant_id: int, copies: dict[int, dict], *, before_send: bool = False) -> set[int]:
+    """Recheck the saved recipient and source without retargeting any copy."""
+    from apps.domains.messaging.models import ScheduledNotification
+
+    recipients = {
+        (f"user:{recipient.user_id}", recipient.phone)
+        for recipient in get_messaging_observer_recipients(tenant_id)
+    }
+    originals = {}
+    for key, payload in copies.items():
+        match = re.fullmatch(r"outbox:([1-9][0-9]{0,17})", str(payload.get("origin_id") or ""))
+        if (
+            match
+            and payload.get("origin_type") == "messaging_observer"
+            and payload.get("target_type") == "messaging_observer"
+            and (str(payload.get("target_id")), _normalize_phone(payload.get("to"))) in recipients
+        ):
+            originals[key] = int(match[1])
+    current = dict(ScheduledNotification.objects.filter(
+        tenant_id=tenant_id, pk__in=originals.values(),
+    ).exclude(
+        status__in=[ScheduledNotification.Status.CANCELLED, ScheduledNotification.Status.FAILED],
+    ).exclude(origin_type="messaging_observer").values_list("pk", "status"))
+    # The scheduler can claim both rows together. A worker must never overtake
+    # a still cancellable original, even if the queue accepted only the copy.
+    if before_send and ScheduledNotification.Status.PENDING in current.values():
+        raise RuntimeError("observer_source_pending")
+    return {key for key in copies if originals.get(key) not in current}
+
+
+def assert_current_observer_delivery(payload: dict, *, tenant_id: int, business_key: str) -> None:
+    """A queued copy must still belong to this business tenant and recipient."""
+    if not is_observer_copy(payload):
+        return
+    from apps.domains.messaging.models import ScheduledNotification
+
+    copy_id = ScheduledNotification.objects.filter(
+        tenant_id=tenant_id, origin_type="messaging_observer",
+        origin_id=payload.get("origin_id"), business_idempotency_key=business_key,
+        status__in=[ScheduledNotification.Status.SENT, ScheduledNotification.Status.DISPATCHING],
+    ).values_list("pk", flat=True).first()
+    if not copy_id or stale_observer_copies(tenant_id, {copy_id: payload}, before_send=True):
+        raise ValueError("observer_delivery_changed")
+
+
 def observer_copy_block_reason(*, trigger: str = "", payload: object = None) -> str:
     """Re-check sensitive observer copies at every retry/worker boundary."""
 
-    if not isinstance(payload, dict):
-        return ""
-    if not (
-        payload.get("target_type") == "messaging_observer"
-        or payload.get("origin_type") == "messaging_observer"
-    ):
+    if not is_observer_copy(payload):
         return ""
     from apps.domains.messaging.security import is_sensitive_notification
     from apps.domains.messaging.policy import SCHOOL_REPORT_MEMO, SCHOOL_REPORT_REQUEST_TRIGGER

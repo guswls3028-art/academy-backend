@@ -117,6 +117,56 @@ class ManualSendFixture:
 
 
 class ManualSendRequestTests(ManualSendFixture, TestCase):
+    def test_cancel_pending_original_also_retires_only_its_own_observer_copies(self):
+        observer = self.make_user("staff", "cancel-observer", phone="01077778888")
+        MessagingObserver.objects.create(tenant=self.tenant, user=observer)
+        when = (timezone.now() + timedelta(hours=1)).isoformat()
+        data = self.payload(scheduled_send_at=when)
+        self.assertEqual(self.post(data).data["accepted_count"], 1)
+        original = ScheduledNotification.objects.get(origin_type="manual_send")
+        copy = ScheduledNotification.objects.get(origin_type="messaging_observer")
+        foreign = ScheduledNotification.objects.create(
+            tenant=self.owner, trigger="manual_send", send_at=original.send_at,
+            origin_type=copy.origin_type, origin_id=copy.origin_id, payload={},
+        )
+        self.assertEqual(self.post({**data, "client_request_id": str(uuid4())}).status_code, 200)
+        ScheduledNotification.objects.filter(pk__in=[original.pk, copy.pk]).update(
+            next_attempt_at=original.send_at, error_message="hourly_dispatch_quota_deferred",
+        )
+        path = reverse("messaging-scheduled-cancel", args=[original.pk])
+        request = APIRequestFactory().post(path)
+        force_authenticate(request, user=self.admin)
+        request.tenant = self.tenant
+        self.assertEqual(resolve(path).func(request, pk=original.pk).status_code, 200)
+        for row in (original, copy):
+            row.refresh_from_db()
+            self.assertEqual(row.status, "cancelled")
+            self.assertIsNone(row.next_attempt_at)
+            self.assertTrue(row.payload["redacted"])
+            self.assertNotIn("to", row.payload)
+            self.assertNotIn("text", row.payload)
+        self.assertEqual(ScheduledNotification.objects.filter(status="pending").count(), 3)
+        foreign.refresh_from_db()
+        self.assertEqual(foreign.status, "pending")
+        self.assertEqual(self.logs().data["request_trace"]["cancelled_count"], 1)
+        self.assertEqual(self.post(data).data["cancelled_count"], 1)
+        self.enqueue.assert_not_called()
+
+    def test_each_personalized_original_has_a_distinct_replay_safe_observer_copy(self):
+        observer = self.make_user("staff", "batch-observer", phone="01077778888")
+        MessagingObserver.objects.create(tenant=self.tenant, user=observer)
+        second = self.make_student(self.tenant, "TRACE02")
+        second.name, second.phone = "다른학생", "01055556666"
+        second.save(update_fields=["name", "phone"])
+        data = self.payload(student_ids=[self.student.pk, second.pk])
+        self.assertEqual(self.post(data).data["accepted_count"], 2)
+        self.assertTrue(self.post(data).data["replayed"])
+        keys = ScheduledNotification.objects.filter(origin_type="messaging_observer").values_list(
+            "business_idempotency_key", flat=True,
+        )
+        self.assertEqual(len(set(keys)), 2)
+        self.assertEqual(self.enqueue.call_count, 4)
+
     def test_first_admission_lost_response_replay_and_waiting_trace(self):
         first = self.post()
         self.assertEqual(first.status_code, 200)
@@ -344,7 +394,6 @@ class ManualSendRequestTests(ManualSendFixture, TestCase):
         self.assertEqual(len(count_queries), 2)
 
     def run_worker_duplicate(self, *, ambiguous, different_message_id):
-        from apps.worker.messaging_worker import sqs_main
         self.enqueue_patcher.stop()
         fake_queue = MagicMock()
         fake_queue.send_message.return_value = True
@@ -359,6 +408,18 @@ class ManualSendRequestTests(ManualSendFixture, TestCase):
         self.assertEqual(fake_queue.send_message.call_count, 1)
         message = fake_queue.send_message.call_args.kwargs["message"]
         self.assertTrue(message["occurrence_key"].startswith("dispatch:manual:"))
+        with patch("apps.worker.messaging_worker.sqs_main.send_one_alimtalk", side_effect=provider) as send:
+            self.consume_duplicate(fake_queue, message, different_message_id)
+            self.assertEqual(send.call_count, 1)
+        log = NotificationLog.objects.get(origin_type="manual_send", origin_id=self.request_id)
+        self.assertEqual(log.status, "ambiguous" if ambiguous else "sent")
+        self.assertEqual(log.source_tenant_id, self.tenant.pk)
+        self.assertEqual(log.amount_deducted, Decimal("8"))
+        self.tenant.refresh_from_db()
+        self.assertEqual(self.tenant.credit_balance, Decimal("992"))
+
+    def consume_duplicate(self, fake_queue, message, different_message_id):
+        from apps.worker.messaging_worker import sqs_main
         raw = [
             {"Body": json.dumps(message), "ReceiptHandle": "receipt-first", "MessageId": "message-first"},
             {"Body": json.dumps(message), "ReceiptHandle": "receipt-second", "MessageId": "message-second" if different_message_id else "message-first"},
@@ -379,18 +440,59 @@ class ManualSendRequestTests(ManualSendFixture, TestCase):
                 sqs_main, "acquire_job_lock", return_value=True,
             ), patch.object(sqs_main, "release_job_lock"), patch.object(sqs_main, "_record_progress"), patch.object(
                 sqs_main.signal, "signal",
-            ), patch.object(sqs_main, "send_one_alimtalk", side_effect=provider) as send:
+            ):
                 self.assertEqual(sqs_main.main(), 0)
-                self.assertEqual(send.call_count, 1)
         finally:
             sqs_main._shutdown = False
-        log = NotificationLog.objects.get(origin_type="manual_send", origin_id=self.request_id)
-        self.assertEqual(log.status, "ambiguous" if ambiguous else "sent")
         self.assertEqual(fake_queue.delete_message.call_count, 2)
+
+    def check_observer_delivery(self, change=None):
+        from apps.domains.messaging.solapi_mock import MockSolapiMessageService
+
+        observer = self.make_user("staff", "queued-observer", phone="01077778888")
+        assignment = MessagingObserver.objects.create(tenant=self.tenant, user=observer)
+        self.enqueue_patcher.stop()
+        queue = MagicMock()
+        queue.send_message.return_value = True
+        client = MagicMock(wraps=MockSolapiMessageService())
+        with (
+            patch("apps.domains.messaging.sqs_queue.get_queue_client", return_value=queue),
+            patch("apps.domains.messaging.policy.check_recipient_allowed", return_value=True),
+            patch("academy.adapters.compute.ec2_control.ensure_messaging_worker_asg_min_capacity"),
+            patch("apps.worker.messaging_worker.sqs_main._get_solapi_client", return_value=client),
+        ):
+            self.assertEqual(self.post().status_code, 200)
+            messages = [call.kwargs["message"] for call in queue.send_message.call_args_list]
+            self.assertEqual(len(messages), 2)
+            copy, = [msg for msg in messages if msg["target_type"] == "messaging_observer"]
+            if change == "revoked":
+                assignment.delete()
+            elif change == "phone":
+                User.objects.filter(pk=observer.pk).update(phone="01099998888")
+            elif change == "cancelled":
+                ScheduledNotification.objects.filter(origin_type="manual_send").update(status="cancelled")
+            self.consume_duplicate(queue, copy, True)
+        log = NotificationLog.objects.get(origin_type="messaging_observer")
         self.assertEqual(log.source_tenant_id, self.tenant.pk)
-        self.assertEqual(log.amount_deducted, Decimal("8"))
+        self.assertEqual(client.send.call_count, 0 if change else 1)
+        self.assertEqual(log.status, "failed" if change else "sent")
+        if change:
+            self.assertEqual(log.failure_reason, "observer_delivery_changed")
+        self.assertEqual(log.amount_deducted, Decimal("0" if change else "8"))
         self.tenant.refresh_from_db()
-        self.assertEqual(self.tenant.credit_balance, Decimal("992"))
+        self.assertEqual(self.tenant.credit_balance, Decimal("1000" if change else "992"))
+
+    def test_worker_delivers_current_observer_once(self):
+        self.check_observer_delivery()
+
+    def test_worker_blocks_removed_observer_before_provider(self):
+        self.check_observer_delivery("revoked")
+
+    def test_worker_never_retargets_changed_observer_phone(self):
+        self.check_observer_delivery("phone")
+
+    def test_worker_rejects_queued_copy_of_cancelled_original(self):
+        self.check_observer_delivery("cancelled")
 
     def test_successful_same_sqs_message_duplicate_never_calls_provider_twice(self):
         self.run_worker_duplicate(ambiguous=False, different_message_id=False)
@@ -407,6 +509,38 @@ class ManualSendRequestTests(ManualSendFixture, TestCase):
 
 @skipUnless(connection.vendor == "postgresql", "requires real PostgreSQL row locking")
 class ManualSendRequestPostgreSQLTests(ManualSendFixture, TransactionTestCase):
+    def test_cancel_and_scheduler_claim_are_serialized(self):
+        from apps.domains.messaging.scheduled import process_due_notifications
+
+        observer = self.make_user("staff", "race-observer", phone="01077778888")
+        MessagingObserver.objects.create(tenant=self.tenant, user=observer)
+        data = self.payload(scheduled_send_at=(timezone.now() + timedelta(hours=1)).isoformat())
+        self.assertEqual(self.post(data).status_code, 200)
+        rows = ScheduledNotification.objects.filter(tenant=self.tenant)
+        rows.update(send_at=timezone.now() - timedelta(minutes=1))
+        original = rows.get(origin_type="manual_send")
+        ids = list(rows.values_list("id", flat=True))
+        self.assertEqual(len(ids), 2)
+
+        def dispatch():
+            close_old_connections()
+            try:
+                return process_due_notifications(notification_ids=ids)["processed"]
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                path = reverse("messaging-scheduled-cancel", args=[original.pk])
+                request = APIRequestFactory().post(path)
+                force_authenticate(request, user=self.admin)
+                request.tenant = self.tenant
+                self.assertEqual(resolve(path).func(request, pk=original.pk).status_code, 200)
+                self.assertEqual(pool.submit(dispatch).result(timeout=10), 0)
+            self.assertEqual(pool.submit(dispatch).result(timeout=10), 0)
+        self.assertEqual(rows.filter(status="cancelled").count(), 2)
+        self.enqueue.assert_not_called()
+
     def race(self, cases):
         barrier = threading.Barrier(2)
         def submit(case):

@@ -119,6 +119,7 @@ _NON_RETRYABLE_SEND_FAILURES = (
     "weekly_guide_recipient_changed",
     "class_attendance_recipient_changed",
     "recipient_contact_changed",
+    "observer_delivery_changed",
     "alimtalk_failed_or_rejected",
     "alimtalk_requires_pf_id_and_template_id",
     "InvalidParameterValue",
@@ -1418,7 +1419,9 @@ def main() -> int:
                         if provider_send_started:
                             return True
                         from apps.support.messaging.student_dependencies import assert_current_delivery_contact
+                        from apps.domains.messaging.observers import assert_current_observer_delivery
 
+                        assert_current_observer_delivery(data, tenant_id=business_tenant_id, business_key=business_key)
                         assert_current_delivery_contact(data, business_tenant_id=business_tenant_id)
                         if data.get("event_type") == "clinic_reservation_created":
                             from apps.domains.clinic.contracts import booking_notice_is_current

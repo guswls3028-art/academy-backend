@@ -321,7 +321,8 @@ def dispatch_notification_now(
                     | Q(
                         origin_type="messaging_observer",
                         origin_id=f"outbox:{notification.id}",
-                    )
+                    ),
+                    tenant_id=notification.tenant_id,
                 )
                 .order_by("id")
                 .values_list("id", flat=True)
@@ -464,7 +465,8 @@ def _ensure_notification_dispatch_identity(notification) -> None:
         notification.save(update_fields=update_fields)
 
 
-def _cancel_stale_notification(notification, reason):
+def cancel_locked_notification(notification, reason):
+    """Retire an outbox under its row lock and remove retry-only data."""
     notification.status = notification.Status.CANCELLED
     notification.next_attempt_at = None
     notification.error_message = reason
@@ -533,6 +535,15 @@ def _claim_due_notifications(
         from apps.support.messaging.grade_homework_review import stale_grade_homework_outboxes
 
         stale_grade_outboxes = stale_grade_homework_outboxes(tenants, due)
+        from apps.domains.messaging.observers import is_observer_copy, stale_observer_copies
+
+        copies_by_tenant = {}
+        for row in due:
+            if is_observer_copy(row.payload):
+                copies_by_tenant.setdefault(row.tenant_id, {})[row.pk] = row.payload
+        stale_copies = set()
+        for tenant_id, copies in copies_by_tenant.items():
+            stale_copies.update(stale_observer_copies(tenant_id, copies))
         provider_daily_limit = get_provider_daily_dispatch_limit()
         provider_daily_usage = get_provider_daily_notification_usage(now=now)
         provider_day_start, provider_day_end = get_provider_day_window(now=now)
@@ -576,11 +587,11 @@ def _claim_due_notifications(
                 from apps.domains.clinic.contracts import booking_notice_is_current
 
                 if not booking_notice_is_current(notification.payload or {}, notification.tenant_id):
-                    _cancel_stale_notification(notification, "clinic_booking_closed")
+                    cancel_locked_notification(notification, "clinic_booking_closed")
                     terminal_count += 1
                     continue
             if _clinic_participant_reminder_is_stale(notification):
-                _cancel_stale_notification(notification, "clinic_participant_closed")
+                cancel_locked_notification(notification, "clinic_participant_closed")
                 terminal_count += 1
                 continue
             terminal_error = _terminal_payload_error(notification.payload, trigger=notification.trigger)
@@ -651,8 +662,12 @@ def _claim_due_notifications(
                 )
                 reconciled_count += 1
                 continue
+            if notification.pk in stale_copies:
+                cancel_locked_notification(notification, "observer_delivery_changed")
+                terminal_count += 1
+                continue
             if notification.pk in stale_grade_outboxes:
-                _cancel_stale_notification(notification, "grade_homework_review_changed")
+                cancel_locked_notification(notification, "grade_homework_review_changed")
                 terminal_count += 1
                 continue
             if notification.attempt_count >= MAX_ENQUEUE_ATTEMPTS:
