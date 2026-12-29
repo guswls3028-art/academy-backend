@@ -1527,8 +1527,17 @@ def test_atomic_lock_uses_conditional_put_renew_and_owner_release(monkeypatch) -
 
 
 def test_release_freshness_allows_forward_only_and_rejects_stale_or_divergent(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
+    if sys.platform == "win32":
+        # After patch.dict(os.environ), the Windows CRT can omit empty Git
+        # config values from the native environment. Pass the intact Python
+        # mapping to real Git for both fixture setup and ancestry checks.
+        from functools import partial
+        import os
+
+        monkeypatch.setattr(subprocess, "run", partial(subprocess.run, env=os.environ.copy()))
+
     freshness = _load_release_freshness_module()
     repo = tmp_path / "repo"
     repo.mkdir()
