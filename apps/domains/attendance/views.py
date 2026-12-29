@@ -653,8 +653,6 @@ class AttendanceViewSet(ModelViewSet):
             session_id=session_id,
             student_ids=student_ids,
         )
-        reconcile_roster_learning_todo_targets(created)
-
         # 차시 학생 등록(bulk_create)은 행정 작업 — 입실 알림톡을 발송하지 않음.
         # 일반 강의 입실/결석 안내는 별도 수동 preview → confirm 경로만 사용한다.
 

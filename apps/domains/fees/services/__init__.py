@@ -593,9 +593,10 @@ def auto_assign_fees_on_enrollment(tenant, student, lecture, enrollment):
             if not student_fee.is_active:
                 student_fee.is_active = True
                 update_fields.append("is_active")
-            if student_fee.billing_end_month:
-                student_fee.billing_end_month = ""
-                update_fields.append("billing_end_month")
+                # 재활성화할 때만 종료월을 열고, 활성 비용의 수동 기한은 보존한다.
+                if student_fee.billing_end_month:
+                    student_fee.billing_end_month = ""
+                    update_fields.append("billing_end_month")
             if update_fields:
                 student_fee.save(update_fields=[*update_fields, "updated_at"])
                 created_count += 1

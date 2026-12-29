@@ -57,6 +57,7 @@ def get_result_import_candidates(
     *,
     exam_id: int,
     tenant: Any,
+    requested_ids: set[int] | None = None,
 ) -> list[ResultImportCandidateRecord]:
     from apps.domains.enrollment.models import Enrollment, SessionEnrollment
     from apps.domains.exams.models import Exam, ExamEnrollment
@@ -89,6 +90,11 @@ def get_result_import_candidates(
             .values_list("enrollment_id", flat=True)
             .distinct()
         )
+
+    # Decide whether the exam has its own roster before narrowing to edited rows.
+    # An unassigned student must not fall back to session membership.
+    if requested_ids is not None:
+        enrollment_ids = [eid for eid in enrollment_ids if eid in requested_ids]
 
     enrollments = (
         Enrollment.objects.filter(

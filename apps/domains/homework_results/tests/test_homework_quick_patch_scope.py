@@ -720,6 +720,55 @@ class HomeworkQuickPatchScopeTests(TestCase):
         self.assertIsNone(score.max_score)
         self.assertEqual(score.meta, {"status": HomeworkScore.MetaStatus.NOT_SUBMITTED})
 
+    def test_partial_update_score_replaces_missing_mark_in_staff_and_student_totals(self):
+        apps.get_model("enrollment", "SessionEnrollment").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=self.assigned_enrollment,
+        )
+        student = self.assigned_enrollment.student.user
+        TenantMembership.ensure_active(tenant=self.tenant, user=student, role="student")
+        score = HomeworkScore.objects.create(
+            homework=self.homework, session=self.session, enrollment=self.assigned_enrollment,
+            meta={"note": "keep"},
+        )
+
+        def read(url, user):
+            request = self.factory.get(url)
+            request.tenant = self.tenant
+            force_authenticate(request, user=user)
+            match = resolve(url)
+            response = match.func(request, **match.kwargs)
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+
+        for value in (85, 0):
+            with self.subTest(score=value):
+                self._partial_update(score, {"status": "NOT_SUBMITTED"})
+                corrected = self._partial_update(score, {"score": value})
+                staff = read(f"/api/v1/results/admin/sessions/{self.session.pk}/scores/", self.admin)
+                summary = read("/api/v1/student/grades/", student)
+                staff_total = staff["rows"][0]["homework_total"]
+                self.assertEqual(staff_total, summary["session_totals"][0]["homework_total"])
+                self.assertEqual(staff_total["score"], value)
+                self.assertEqual(staff_total["scored_count"], 1)
+                self.assertTrue(staff_total["complete"])
+                score.refresh_from_db()
+                self.assertEqual((score.score, score.meta), (value, {"note": "keep"}))
+                self.assertEqual(corrected.data["meta"], score.meta)
+
+    def test_partial_update_respects_explicit_missing_mark_and_rejects_invalid_correction(self):
+        score = HomeworkScore.objects.create(
+            homework=self.homework, session=self.session, enrollment=self.assigned_enrollment,
+            score=75, max_score=100,
+        )
+        for payload in ({"score": 85, "status": "NOT_SUBMITTED"}, {"score": None}, {"teacher_approved": False}):
+            saved = self._partial_update(score, payload)
+            self.assertIsNone(saved.data["score"])
+            self.assertEqual(saved.data["meta"], {"status": "NOT_SUBMITTED"})
+        self._partial_update(score, {"score": 101}, expected_status=400)
+        score.refresh_from_db()
+        self.assertIsNone(score.score)
+        self.assertEqual(score.meta, {"status": "NOT_SUBMITTED"})
+
     def test_partial_update_status_null_clears_not_submitted_meta(self):
         score = HomeworkScore.objects.create(
             homework=self.homework,

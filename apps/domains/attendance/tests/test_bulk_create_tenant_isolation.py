@@ -118,7 +118,7 @@ class TestBulkCreateTenantIsolation(TestCase):
             ))
         self.assertEqual(exam.exam_enrollments.count(), 5)
         self.assertEqual(homework.assignments.count(), 5)
-        self.assertEqual(inserts, [1, 1])
+        self.assertEqual(inserts, [1, 0])  # An unchanged roster must not reassign removed work.
 
     def test_same_tenant_student_accepted(self):
         """같은 테넌트 학생 → 201 정상 생성."""

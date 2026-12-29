@@ -15,6 +15,7 @@ from apps.domains.attendance.roster_membership import (
     write_session_roster_membership,
 )
 from apps.support.attendance.roster_dependencies import require_attendance_tenant
+from apps.support.attendance.learning_todo_eligibility import reconcile_roster_learning_todo_targets
 
 
 def roster_object_id(value, label: str) -> int:
@@ -75,7 +76,7 @@ def create_attendance_roster(*, tenant, session_id, student_ids) -> list[Attenda
             {"detail": f"이 학원에 속하지 않는 학생 ID: {invalid_student_ids}"}
         )
 
-    by_student: dict[int, Attendance] = {}
+    by_student: dict[int, SessionRosterMembership] = {}
     for student_id in dict.fromkeys(normalized_student_ids):
         enrollment, _ = enroll_repo.enrollment_get_or_create(
             tenant=tenant,
@@ -83,13 +84,15 @@ def create_attendance_roster(*, tenant, session_id, student_ids) -> list[Attenda
             student_id=student_id,
             defaults={"status": "ACTIVE"},
         )
-        membership = ensure_session_roster_membership(
+        by_student[student_id] = ensure_session_roster_membership(
             tenant=tenant,
             session=session,
             enrollment=enrollment,
             allow_session_reregistration=True,
         )
-        by_student[student_id] = membership.attendance
 
+    reconcile_roster_learning_todo_targets(
+        entry.attendance for entry in by_student.values() if entry.needs_learning_sync
+    )
     # Preserve the positional response contract even for a repeated input ID.
-    return [by_student[sid] for sid in normalized_student_ids]
+    return [by_student[sid].attendance for sid in normalized_student_ids]
