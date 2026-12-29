@@ -510,22 +510,35 @@ Write-Host ""
 Write-Host "[7/10] ECR (컨테이너 이미지)"
 
 foreach ($repo in $ECR_REPOS) {
+    $countFailure = "조회 실패"
     try {
-        $imgJson = aws ecr describe-images `
+        # With text output AWS CLI evaluates the count once per page.
+        $pageCounts = @(aws ecr describe-images `
             --repository-name $repo `
             --region $REGION `
             --query "length(imageDetails)" `
-            --output text 2>&1
-        $imgCount = [int]$imgJson
+            --output text 2>$null)
+        if ($LASTEXITCODE -ne 0) { throw $countFailure }
+        if ([string]::IsNullOrWhiteSpace(($pageCounts -join ""))) {
+            $countFailure = "응답 없음"
+            throw $countFailure
+        }
+        $countFailure = "응답 오류"
+        [long]$imgCount = 0
+        foreach ($page in $pageCounts) {
+            if ($page -notmatch '^[0-9]+$') { throw $countFailure }
+            $imgCount += [long]$page
+        }
 
         if ($imgCount -gt 100) {
             Write-Check "⚠️" "${repo}: ${imgCount}개 이미지 (정리 필요)"
-            Add-Warning "ECR $repo에 이미지 ${imgCount}개 — 100개 초과"
+            Add-Warning "ECR ${repo}에 이미지 ${imgCount}개 — 100개 초과"
         } else {
             Write-Check "✅" "${repo}: ${imgCount}개 이미지"
         }
     } catch {
-        Write-Check "⚠️" "${repo}: 조회 실패"
+        Write-Check "⚠️" "${repo}: 이미지 수 $countFailure"
+        Add-Warning "ECR ${repo} 이미지 수 $countFailure"
     }
 }
 

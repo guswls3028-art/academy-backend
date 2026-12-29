@@ -121,8 +121,46 @@ The wrapper checks:
 - remote Django checks on the live `academy-api` container
 - video Batch queue/compute environment validity in `PostDeploy` and `Deep`
 
+The wrapper honors an explicit `-ApiBaseUrl` over the configured API address.
+Both health endpoints must return HTTP 200 and one JSON object identifying
+`service` as `academy-api`. The liveness check at `/healthz` requires
+`status=ok`. The database check at `/health` requires `status=healthy` and
+`database=connected`. Missing or malformed fields fail the check. The verdict
+includes the HTTP status and omits the response body and parser errors.
+Confirm the selected host and database connectivity before rerunning.
+
 `PostDeploy` and `Deep` modes treat warnings as release-blocking and run remote Django checks on every healthy InService API instance.
 
 Use `-Json` when automation needs machine-readable output. In JSON mode the wrapper suppresses progress logs and writes only one JSON payload to stdout.
 
 This script is read-only. It does not mutate AWS resources or production data, aside from normal SSM command history.
+
+## CloudWatch alarm coverage
+
+The AWS stage reads all states of both metric and composite alarms. The
+`cloudwatch_service_alarms` row requires the `academy-api-UserImpact` composite
+defined in [cloudwatch.ps1](../../scripts/v1/resources/cloudwatch.ps1). It covers
+API target 5XX errors and unhealthy hosts.
+
+- A service metric or composite in `ALARM` fails the canary with exit 1. The
+  existing scaling controls remain excluded from the metric check.
+- A failed query, incomplete inventory, malformed state or missing required
+  composite also fails with exit 1. Check the selected account, region,
+  CloudWatch read permissions and alarm configuration before rerunning.
+- `INSUFFICIENT_DATA` on the required composite produces a warning. Quick
+  mode exits 0 with a `WARNING` verdict. PostDeploy, Deep and
+  `-StrictWarnings` exit 2. Recheck after data resumes.
+
+The separate [operations health check](../../scripts/v1/run-ops-healthcheck.ps1)
+sums the image counts from all ECR pages per repository. More than 100 images
+triggers a warning. A valid count of zero is accepted. Failed, empty and
+malformed responses appear separately in the warning summary. Confirm the
+repository and read access, then rerun before considering any cleanup.
+
+The PR and release verification contract runs both synthetic checks. To repeat
+either check locally, run the corresponding script without AWS or HTTP access.
+
+```powershell
+pwsh -File scripts/v1/test-production-canary.ps1
+pwsh -File scripts/v1/test-ops-healthcheck.ps1
+```
