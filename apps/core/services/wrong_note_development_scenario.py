@@ -1010,6 +1010,9 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
     latest = api(staff, "GET", report, params=target)
     require(latest["days"][0]["correct"] == 1 and [item["number"] for item in latest["wrong"]] == [2, 3],
             "Teacher report did not preserve the latest photo marks")
+    require(latest["days"][0]["class_average_pct"] == 33.3
+            and [q["class_correct_pct"] for q in latest["questions"]] == [100, 0, 0],
+            "Day average and per-question rates must use the same graded photo")
     return {"weekly": True, "mock_exam": True, "private_chat": True}
 
 

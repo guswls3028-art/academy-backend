@@ -425,6 +425,39 @@ class WeeklyOmrTests(TestCase):
         with patch.dict("os.environ", ACADEMY_RUNTIME_ENV="production"):
             self.assertEqual(staff.get(path, target).status_code, 200)
 
+    def test_question_counts_and_day_average_match_after_photo_and_replacement(self):
+        day = self.config(first_number=21, answer_key="123", question_types=["A", "B", "A"]).data["day"]
+        self.submit(day["revision"], choices="111")
+        for n, marks in enumerate(("1-*", "123"), start=2):
+            user = get_user_model().objects.create_user(username=f"qa-count-{n}", tenant=self.tenant)
+            student = apps.get_model("students", "Student").objects.create(
+                tenant=self.tenant, user=user, name="QA", ps_number=f"QA0{n}", omr_code=f"{n:08}",
+            )
+            enrollment = apps.get_model("enrollment", "Enrollment").objects.create(
+                tenant=self.tenant, student=student, lecture=self.session.lecture,
+            )
+            apps.get_model("homework", "HomeworkAssignment").objects.create(
+                tenant=self.tenant, session=self.session, homework=self.homework, enrollment=enrollment,
+            )
+            WeeklyOmrResponse.objects.create(day=self.homework.weeklyomrday, enrollment=enrollment,
+                                             choices=marks, via_photo=True)
+        url = f"/api/v1/homeworks/{self.homework.pk}/weekly-omr/report/"
+        target = {"enrollment_id": self.enrollment.pk}
+        student_client = self.client_for(self.user)
+        visible = student_client.get(url, target).data
+        self.assertEqual([q["class_correct_pct"] for q in visible["questions"]], [100.0, 33.3, 33.3])
+        self.assertEqual(visible["days"][0]["class_average_pct"], 55.6)
+        self.assertEqual([row["class_wrong_pct"] for row in visible["types"]], [33.3, 66.7])
+        WeeklyOmrResponse.objects.create(day=self.homework.weeklyomrday, enrollment=enrollment,
+                                         choices="", via_photo=True, attempt=2)
+        hidden = student_client.get(url, target).data
+        self.assertIsNone(hidden["days"][0]["class_average_pct"])
+        self.assertTrue(all(q["class_correct_pct"] is None for q in hidden["questions"]))
+        self.assertTrue(all(row["class_wrong_pct"] is None for row in hidden["types"]))
+        teacher = self.client_for(self.staff).get(url, target).data
+        self.assertEqual(teacher["days"][0]["class_average_pct"], 33.3)
+        self.assertEqual([q["class_correct_pct"] for q in teacher["questions"]], [100.0, 0.0, 0.0])
+
     def test_parent_can_only_read_selected_linked_child_week(self):
         self.config()
         user = get_user_model().objects.create_user(username="qa-parent", tenant=self.tenant)
