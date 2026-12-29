@@ -150,6 +150,47 @@ class MessagingObserverOutboxTests(TestCase):
 
         self.assertEqual(ScheduledNotification.objects.count(), 1)
 
+    @patch("apps.domains.messaging.services.enqueue_alimtalk", return_value=True)
+    def test_delayed_copy_rechecks_current_role_without_stopping_original(self, enqueue):
+        original = self._create(trigger="manual_send")[0]
+        self.membership.role = "student"
+        self.membership.save(update_fields=["role"])
+
+        process_due_notifications()
+
+        original.refresh_from_db()
+        copy = ScheduledNotification.objects.get(origin_type="messaging_observer")
+        self.assertEqual(original.status, "sent")
+        self.assertEqual(copy.status, "cancelled")
+        self.assertEqual(copy.error_message, "observer_delivery_changed")
+        self.assertNotIn("to", copy.payload)
+        self.assertIsNone(copy.next_attempt_at)
+        enqueue.assert_called_once()
+        self.assertEqual(enqueue.call_args.kwargs["target_type"], "student")
+
+    @patch("apps.domains.messaging.services.enqueue_alimtalk")
+    def test_preexisting_pending_copy_of_cancelled_original_never_queues(self, enqueue):
+        original = self._create(trigger="manual_send")[0]
+        ScheduledNotification.objects.filter(pk=original.pk).update(status="cancelled")
+        process_due_notifications()
+        copy = ScheduledNotification.objects.get(origin_type="messaging_observer")
+        self.assertEqual(copy.status, "cancelled")
+        enqueue.assert_not_called()
+
+    def test_worker_waits_until_source_is_no_longer_cancellable(self):
+        from apps.domains.messaging.observers import assert_current_observer_delivery
+
+        original = self._create(trigger="manual_send")[0]
+        copy = ScheduledNotification.objects.get(origin_type="messaging_observer")
+        ScheduledNotification.objects.filter(pk=copy.pk).update(status="sent")
+        params = {"tenant_id": self.tenant.pk, "business_key": copy.business_idempotency_key}
+        with self.assertRaisesRegex(RuntimeError, "observer_source_pending"):
+            assert_current_observer_delivery(copy.payload, **params)
+        ScheduledNotification.objects.filter(pk=original.pk).update(status="sent")
+        assert_current_observer_delivery(copy.payload, **params)
+        with self.assertRaisesRegex(ValueError, "observer_delivery_changed"):
+            assert_current_observer_delivery(copy.payload, **{**params, "tenant_id": self.tenant.pk + 1})
+
     def test_student_role_suppresses_observer_copy(self):
         self.membership.role = "student"
         self.membership.save(update_fields=["role"])

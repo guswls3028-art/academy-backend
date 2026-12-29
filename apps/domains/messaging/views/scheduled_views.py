@@ -2,6 +2,7 @@
 예약 발송 조회/취소 뷰.
 """
 
+from django.db import transaction
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -12,7 +13,7 @@ from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.messaging.models import ScheduledNotification
 from apps.domains.messaging.policy import CLINIC_NOTIFICATION_TRIGGERS
 from apps.domains.messaging.serializers import ScheduledNotificationSerializer
-from apps.domains.messaging.security import redact_terminal_delivery_payload
+from apps.domains.messaging.scheduled import cancel_locked_notification
 
 
 class ScheduledNotificationListView(APIView):
@@ -51,28 +52,23 @@ class ScheduledNotificationListView(APIView):
 class ScheduledNotificationCancelView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndStaff]
 
+    @transaction.atomic
     def post(self, request, pk: int):
-        notification_qs = ScheduledNotification.objects.filter(
-            tenant=request.tenant,
-            pk=pk,
-        )
-        notification = notification_qs.first()
+        locked = ScheduledNotification.objects.select_for_update().filter(tenant=request.tenant)
+        notification = locked.filter(pk=pk).first()
         if not notification:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        updated = notification_qs.filter(
-            status=ScheduledNotification.Status.PENDING,
-        ).update(
-            status=ScheduledNotification.Status.CANCELLED,
-            payload=redact_terminal_delivery_payload(
-                trigger=notification.trigger,
-                payload=notification.payload,
-            ),
-        )
-        if updated != 1:
+        if notification.status != ScheduledNotification.Status.PENDING:
             return Response(
                 {"detail": "대기 중인 예약 발송만 취소할 수 있습니다."},
                 status=status.HTTP_409_CONFLICT,
             )
 
-        notification.refresh_from_db()
+        cancel_locked_notification(notification, "")
+        if notification.origin_type != "messaging_observer":
+            for copy in locked.filter(
+                origin_type="messaging_observer", origin_id=f"outbox:{pk}",
+                status=ScheduledNotification.Status.PENDING,
+            ).order_by("id"):
+                cancel_locked_notification(copy, "observer_delivery_changed")
         return Response(ScheduledNotificationSerializer(notification).data)

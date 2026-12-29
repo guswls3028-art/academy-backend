@@ -137,6 +137,20 @@ class MessagingDeliveryAlertTests(TestCase):
             "tenant": self.customer.code, "state": "worker_dependency_failure", "count": 2, "window_minutes": 30,
         }])
 
+    def test_observer_alert_counts_distinct_retries_without_expected_cancellations(self):
+        for number, status in enumerate(("failed", "retryable_failed", "retryable_failed")):
+            NotificationLog.objects.create(
+                tenant=self.owner, source_tenant=self.customer, status=status, origin_type="messaging_observer",
+                message_mode="alimtalk", failure_reason="private-fixture", business_idempotency_key=f"copy-{number}",
+            )
+            if number < 2:
+                self.assertIsNone(rule_messaging_delivery_health())
+        result = rule_messaging_delivery_health()
+        self.assertEqual(result["repeated_failures"], {"observer_delivery_retry_failed": 2})
+        self.assertEqual(result["rows"], [
+            {"state": "observer_delivery_retry_failed", "count": 2, "window_minutes": 30},
+        ])
+
     def test_provider_failure_alert_and_logs_exclude_raw_response(self):
         sentinel = "synthetic-private-provider-response"
         self.get.side_effect = RuntimeError(sentinel)

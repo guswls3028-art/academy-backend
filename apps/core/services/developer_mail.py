@@ -55,6 +55,7 @@ def _alert_context(kind, row):
         if row.get("state") in {
             "failed", "retryable_failed", "ambiguous", "worker_dependency_failure",
             "messaging_queue_ack_failed", "class_attendance_admission_failed",
+            "observer_delivery_retry_failed",
         }:
             return {"state": row["state"], "count": int(row.get("count", 1))}
     return None

@@ -378,6 +378,29 @@ DB 실패·검증 거절·transaction rollback은 receipt/outbox와 커밋 후 �
 28. **클리닉 수동 재촉의 예약 생명주기 결속** — 예약 취소·거절·일정 변경과 세션 삭제는 같은 DB transaction에서 이전 participant의 미발송 수동 `clinic_reminder`를 `cancelled`로 끝내고 `next_attempt_at`과 수신 payload를 제거한다. dispatcher도 claim 직전에 origin의 tenant/participant가 여전히 활성 학생의 `booked` 예약인지 확인하므로, 이미 due가 된 stale 행도 외부 발송하지 않는다. 합법적인 새 예약에는 새 participant occurrence를 사용하며 이전 occurrence를 재개하지 않는다. 재촉의 최초 접수·outbox claim·메시징 worker의 공급자 호출 직전에 같은 예약의 실제 종료 시각과 등원·하원·완료 기록을 확인한다. 종료된 1회·반복·회차 일괄 재촉과 그 참관 사본은 발송하지 않는다. 회차 일괄 참관 사본은 원 outbox의 학원·회차·학생을 확인한다. 기존 승인 접수 영수증과 과거 출결 정정 이력은 유지한다.
 28. **테넌트별 참관 수신자** — 명시적으로 설정된 `MessagingObserver`는 해당 업무 tenant에서 새로 생성되는 비계정 알림톡의 동일 본문·승인 봉투 사본을 별도 outbox로 받는다. durable outbox의 `trigger` 또는 payload `event_type`이 `registration_approved_student`, `registration_approved_parent`, `password_find_otp`, `password_reset_student`, `password_reset_parent` 중 하나이면 아이디·비밀번호·OTP를 포함할 수 있으므로 참관 사본을 무조건 만들지 않는다. 두 값이 어긋나는 legacy/malformed producer도 중앙 `is_sensitive_notification()` 판정으로 fail-closed한다. 원 수신자 outbox와 UI 접수 건수는 바꾸지 않고, 허용된 사본은 `target_type=messaging_observer`, `origin_type=messaging_observer`, `origin_id=outbox:<원본 ID>`로 추적한다. 원 수신번호와 같은 참관 번호 및 참관자 간 중복 번호는 한 번만 발송한다. 발송 순간에도 활성 사용자, 활성 `owner/admin/staff` tenant membership, `010` 11자리 전화번호를 모두 요구한다. 즉시 발송의 참관 사본은 원본과 같은 commit 후 처리 묶음에 포함한다. 참관 사본에는 학생 이름·출결 등 개인정보가 포함될 수 있으므로 owner의 명시적 승인 아래 `python manage.py set_messaging_observers --tenant-id <id> --user-id <id> ... --apply --ack-sensitive-content`로만 전체 집합을 교체한다. 중단은 `--clear --apply`로 즉시 적용하며 기존 로그와 outbox는 감사 이력으로 보존한다.
 
+### 예약 취소와 참관 사본의 최종 확인
+
+교직원이 대기 중인 원본을 취소하면 같은 학원에서 그 원본에 연결된 대기 사본도
+한 트랜잭션으로 취소한다. 재시도 시각과 수신번호·본문은 지우고 감사용 식별자는
+보존한다. 사본만 취소해도 원본에는 영향을 주지 않는다. 이미 큐 등록이 시작된
+원본은 409로 거절하므로 발송 내역에서 진행 상태를 확인한다. 공급사가 접수한
+발송은 회수하지 않는다.
+
+예약 처리와 공급사 호출 직전에 원본이 취소·실패했거나 같은 학원의 참관 지정,
+활성 계정·역할 또는 원래 번호가 유효하지 않으면 해당 사본을 보내지 않는다.
+큐 등록 전에는 취소하고 등록 뒤에는 `observer_delivery_changed`로 기록하며
+차감하지 않는다. 원본이 아직 대기 중이면 워커가 사본을 먼저 보내지 않고 재시도한다.
+참관자가 바뀌어도 기존 문구를 다른 번호로 넘기지 않는다. 담당자는 참관 설정과
+원본 상태를 확인한다. 30분 안에 서로 다른 사본 두 건 이상에서 기술적 오류로
+재시도가 계속되면 기존 알림톡 상태 점검이 건수로 알린다. 정상적인 취소는 제외한다.
+
+새 수동 일괄 발송은 원본별 참관 사본에 서로 다른 처리 키를 사용한다. 최초
+요청의 재시도·큐 재수신은 기존 키를 재사용하며, 이전 예약과 발송 기록을 변경하거나
+누락분을 자동 재발송하지 않는다. 원본 접수 건수는 이전과 동일하다.
+`test_manual_send_requests.py`, `test_messaging_observers.py`와
+`test_messaging_delivery_alerts.py`에서 취소와 동시 처리, 다중 수신자,
+권한·번호 변경, 중복 소비·차감 및 운영 알림을 검사한다.
+
 ## 운영 검증
 
 - 배포 후 실발송 검증은 `pwsh scripts/v1/run-messaging-verify-send.ps1 -AwsProfile default`만 사용한다.

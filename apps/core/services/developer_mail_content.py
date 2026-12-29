@@ -25,6 +25,7 @@ MESSAGING_STATES = {
     "ambiguous": "발송 결과가 불확실합니다. 중복 전송을 막기 위해 공급사 결과부터 확인해 주세요.",
     "worker_dependency_failure": "발송 프로그램의 필수 구성 요소를 불러오지 못했습니다.",
     "messaging_queue_ack_failed": "전송 작업의 완료 기록에 실패했습니다.",
+    "observer_delivery_retry_failed": "여러 알림톡 참관 사본이 발송되지 않아 재시도 중입니다. 발송 기록을 확인해 주세요.",
     "class_attendance_admission_failed": "출석 알림 예약에 실패했습니다.",
 }
 CODE_LABEL = (

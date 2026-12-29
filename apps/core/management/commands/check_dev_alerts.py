@@ -566,6 +566,18 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
         for row in import_failures
     )
 
+    # Revocation and cancellation are expected terminal decisions. Only
+    # repeated technical failures on different copies need intervention.
+    observer_failures = NotificationLog.objects.filter(
+        sent_at__gte=since, message_mode="alimtalk", origin_type="messaging_observer",
+        status="retryable_failed",
+    ).exclude(business_idempotency_key="").aggregate(
+        jobs=Count("business_idempotency_key", distinct=True),
+    )["jobs"]
+    if observer_failures >= 2:
+        rows.insert(0, {"state": "observer_delivery_retry_failed", "count": observer_failures,
+                        "window_minutes": window_minutes})
+
     failed_ack_jobs = OpsAuditLog.objects.filter(
         action="messaging.queue_ack_failed", result="failed", created_at__gte=since,
     ).aggregate(jobs=Count("payload__job", distinct=True))["jobs"]
@@ -615,6 +627,7 @@ def rule_messaging_delivery_health(window_minutes: int = 30):
             key: count
             for key, count in (
                 ("messaging_queue_ack_failed", failed_ack_jobs),
+                ("observer_delivery_retry_failed", observer_failures),
                 ("class_attendance_admission_failed", failed_class_dates),
             )
             if count >= 2

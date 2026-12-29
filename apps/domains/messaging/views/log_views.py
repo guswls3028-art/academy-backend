@@ -66,6 +66,8 @@ def _safe_failure_projection(log: NotificationLog) -> tuple[str, str]:
         )
     if not raw:
         return "", ""
+    if "observer_delivery_changed" in raw:
+        return "observer_delivery_changed", "원본 발송이나 참관 수신 정보가 바뀌어 참관 사본을 보내지 않았습니다."
     if "recipient_contact_changed" in raw:
         return "recipient_contact_changed", "수신 연락처가 변경되어 발송하지 않았습니다. 현재 연락처를 확인한 뒤 다시 발송해 주세요."
     if any(marker in raw for marker in ("notenoughbalance", "insufficient_balance", "balance")):
