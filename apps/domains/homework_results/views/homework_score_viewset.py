@@ -299,7 +299,15 @@ class HomeworkScoreViewSet(ModelViewSet):
             next_score = None
             next_max = None
         teacher_approved = vd.get("teacher_approved")
-        if isinstance(obj.meta, dict) and obj.meta.get("status") == HomeworkScore.MetaStatus.VIDEO_MAKEUP:
+        existing_status = obj.meta.get("status") if isinstance(obj.meta, dict) else None
+        if (
+            existing_status == HomeworkScore.MetaStatus.NOT_SUBMITTED
+            and meta_status is status_marker
+            and vd.get("score") is not None
+        ):
+            # A numeric correction (including zero) replaces the old missing mark.
+            meta_status = None
+        if existing_status == HomeworkScore.MetaStatus.VIDEO_MAKEUP:
             if next_score is None and meta_status != HomeworkScore.MetaStatus.NOT_SUBMITTED:
                 meta = dict(obj.meta)
                 if "score" in vd or meta_status is None or teacher_approved is True:

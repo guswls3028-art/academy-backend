@@ -19,6 +19,7 @@ class RosterMembershipError(ValueError):
 class SessionRosterMembership:
     session_enrollment: Any
     attendance: Attendance
+    needs_learning_sync: bool
 
 
 @transaction.atomic
@@ -65,7 +66,7 @@ def write_session_roster_membership(
             "재등록해 주세요."
         )
 
-    attendance, _ = enroll_repo.attendance_get_or_create_tenant(
+    attendance, attendance_created = enroll_repo.attendance_get_or_create_tenant(
         tenant=tenant,
         enrollment=enrollment,
         session=session,
@@ -86,15 +87,19 @@ def write_session_roster_membership(
         enrollment=enrollment,
     )
 
-    session_enrollment, _ = enroll_repo.session_enrollment_get_or_create_tenant(
+    session_enrollment, membership_created = enroll_repo.session_enrollment_get_or_create_tenant(
         tenant=tenant,
         session=session,
         enrollment=enrollment,
     )
-    if attendance.status == "SECESSION":
+    session_enrollment.enrollment = enrollment
+    restored = attendance.status == "SECESSION"
+    if restored:
         attendance.status = "UNSET"
         attendance.save(update_fields=["status"])
     return SessionRosterMembership(
         session_enrollment=session_enrollment,
         attendance=attendance,
+        # Replaying an unchanged roster must not undo a teacher's later deselection.
+        needs_learning_sync=attendance_created or membership_created or restored,
     )
