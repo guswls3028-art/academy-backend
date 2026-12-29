@@ -685,9 +685,21 @@ def verify_domain_lists(http, tenant, enrollment):
 
 def verify_student_lists(http, checks):
     participants, participant_id, invoice_path, expected, (session_id, corrected) = checks
-    totals = api(http, "GET", "student/grades/")["session_totals"]
+    board = api(http, "GET", "student/grades/")
+    totals = board["session_totals"]
     require([t["homework_total"] for t in totals if t["session_id"] == session_id] == [corrected],
             "Student did not receive the corrected homework total")
+    home = api(http, "GET", "student/grades/", params={"scope": "rows"})
+    require(set(home) == {"exams", "homeworks"}, "Home projection includes board-only data")
+    for key, fields in (
+        ("exams", ("exam_id", "enrollment_id", "session_id", "total_score", "learning_todo_eligible")),
+        ("homeworks", ("homework_id", "enrollment_id", "session_id", "score", "learning_todo_eligible",
+                       "teacher_accepted", "submission_media_locked")),
+    ):
+        require([[row[field] for field in fields] for row in board[key]] ==
+                [[row[field] for field in fields] for row in home[key]], "Home and full grade rows differ")
+    require(any(row["session_id"] == session_id and row["score"] == corrected["score"]
+                for row in home["homeworks"]), "Corrected homework missing from Home")
     rows = api(http, "GET", participants)["results"]
     require(len(rows) == 1 and rows[0]["id"] == participant_id and
             not {"staff_memo", "memo", "completion_history", "recipient_contacts"}.intersection(rows[0]),
