@@ -470,6 +470,8 @@ def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
 
 
 def verify_manual_grades(http, tenant, enrollment, lesson):
+    from apps.domains.progress.models import SessionProgress
+
     exam = Exam.objects.create(tenant=tenant, title="합성 직접 채점", exam_type="regular", grading_mode="written",
                                manual_grading_method="score", choice_question_count=0, max_score=100, pass_score=50)
     exam.sessions.add(lesson)
@@ -491,17 +493,31 @@ def verify_manual_grades(http, tenant, enrollment, lesson):
     require(preview["ok"] and not preview["applied"] and preview["rows"][0]["total_score"] == 90
             and not Result.objects.filter(target_type="exam", target_id=exam.pk).exists(),
             "Grade preview differs or wrote a result")
+    peer = Enrollment.objects.filter(tenant=tenant, lecture=lesson.lecture).exclude(pk=enrollment.pk).get()
+    ExamEnrollment.objects.create(exam=exam, enrollment=peer)
     payload = {"rows": [row], "apply": True}
-    require(api(http, "POST", path, json=payload)["applied"], "Initial grades not applied")
-    saved = api(http, "GET", path)["rows"][0]
+    api(http, "POST", path, 400, json={**payload, "rows": [{**row, "enrollment_id": enrollment.pk + 0.5}]})
+    require(not Result.objects.filter(target_type="exam", target_id=exam.pk).exists(),
+            "Malformed enrollment was graded")
+    batch = {**payload, "rows": [row, {**row, "enrollment_id": peer.pk}]}
+    require(api(http, "POST", path, json=batch)["applied"], "Initial grades not applied")
+    other_progress = SessionProgress.objects.get(session=lesson, enrollment=peer)
+    unchanged = other_progress.updated_at
+
+    def read_student_row():
+        return next(r for r in api(http, "GET", path)["rows"] if r["enrollment_id"] == enrollment.pk)
+
+    saved = read_student_row()
     require(saved["enrollment_id"] == enrollment.pk and saved["cells"][str(second.pk)]["score"] == 40,
             "Initial grade reload differs")
     row["cells"][str(second.pk)]["score"] = 45
     api(http, "POST", path, 400, json=payload)
     row["expected_version"] = saved["expected_version"]
     require(api(http, "POST", path, json=payload)["applied"], "Grade correction not applied")
-    corrected = api(http, "GET", path)["rows"][0]
+    corrected = read_student_row()
     require(corrected["cells"][str(second.pk)]["score"] == 45, "Corrected grade reload differs")
+    other_progress.refresh_from_db()
+    require(other_progress.updated_at == unchanged, "Single-row correction rewrote another student's progress")
     return exam.pk
 
 

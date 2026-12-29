@@ -1064,10 +1064,11 @@ def _question_specs(*, exam: Any, tenant: Any) -> list[QuestionSpec]:
     return specs
 
 
-def _exam_candidates(*, exam: Any, tenant: Any) -> list[Candidate]:
+def _exam_candidates(*, exam: Any, tenant: Any, requested_ids: set[int] | None = None) -> list[Candidate]:
     records = get_result_import_candidates(
         exam_id=int(exam.id),
         tenant=tenant,
+        requested_ids=requested_ids,
     )
     enrollment_ids = [record.enrollment_id for record in records]
     absence_counts = current_exam_absence_counts(
