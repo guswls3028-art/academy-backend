@@ -7,9 +7,9 @@ ECR Manifest-Aware Cleanup Script
 - sha- 태그가 무한 누적 (lifecycle keep 5인데 33개 잔존)
 
 해법:
-1. latest + 최신 sha- N개만 보존
-2. 보존 대상 외 tagged index를 먼저 삭제 (자식 참조 해제)
-3. 고아된 untagged manifest 삭제
+1. 운영·롤백·별도 태그와 보호 대상 인덱스의 하위 이미지를 보존
+2. 최초 계획의 대상만 재확인하고 인덱스부터 삭제
+3. 삭제 후 보존 및 삭제 결과를 읽고 새로 발견한 이미지는 다음 계획에 남김
 
 사용법:
   python ecr-cleanup.py --dry-run                    # 삭제 대상만 출력
@@ -70,6 +70,7 @@ MANIFEST_TYPES = {TYPE_MANIFEST, TYPE_DOCKER_MANIFEST}
 
 # Tags that must never be deleted
 ALWAYS_KEEP_TAGS = {"latest"}
+RELEASE_TAG = re.compile(r"sha-[0-9a-f]{8,40}(?:-run-[0-9]+-[0-9]+)?")
 RUNTIME_DIGEST_MAX_ATTEMPTS = 40
 RUNTIME_DIGEST_RETRY_SECONDS = 15
 
@@ -488,12 +489,21 @@ def collect_release_manifest_digests() -> dict[str, str]:
 def get_all_images(repo: str) -> list[dict]:
     """Get all images with pagination."""
     images = []
+    seen = set()
     token = None
     while True:
         extra = ["--next-token", token] if token else []
         raw = aws_ecr("describe-images", "--repository-name", repo, *extra)
         data = json.loads(raw)
-        images.extend(data.get("imageDetails", []))
+        if not isinstance(data.get("imageDetails"), list):
+            raise RuntimeError(f"Missing ECR inventory for {repo}")
+        for img in data["imageDetails"]:
+            digest = img.get("imageDigest", "")
+            if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or digest in seen
+                    or not isinstance(img.get("imageTags", []), list)):
+                raise RuntimeError(f"Malformed or duplicate ECR entry for {repo}")
+            seen.add(digest)
+            images.append(img)
         token = data.get("nextToken")
         if not token:
             break
@@ -503,13 +513,16 @@ def get_all_images(repo: str) -> list[dict]:
 def parse_pushed_at(img: dict) -> datetime:
     """Parse imagePushedAt to datetime for sorting."""
     pushed = img.get("imagePushedAt", "")
-    if isinstance(pushed, (int, float)):
+    if type(pushed) in (int, float):
         return datetime.fromtimestamp(pushed, tz=timezone.utc)
     try:
         # AWS CLI returns ISO format strings
-        return datetime.fromisoformat(str(pushed).replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return datetime.min.replace(tzinfo=timezone.utc)
+        timestamp = datetime.fromisoformat(str(pushed).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Missing or invalid imagePushedAt for release retention") from exc
+    if timestamp.tzinfo is None:
+        raise ValueError("Ambiguous imagePushedAt for release retention")
+    return timestamp
 
 
 def resolve_child_digests(repo: str, index_digest: str) -> list[str]:
@@ -521,17 +534,15 @@ def resolve_child_digests(repo: str, index_digest: str) -> list[str]:
         "--accepted-media-types", json.dumps(list(INDEX_TYPES)),
     )
     data = json.loads(raw)
-    children = []
-    for image in data.get("images", []):
-        manifest_str = image.get("imageManifest", "{}")
-        try:
-            manifest = json.loads(manifest_str)
-        except json.JSONDecodeError:
-            continue
-        for m in manifest.get("manifests", []):
-            child_digest = m.get("digest", "")
-            if child_digest:
-                children.append(child_digest)
+    if data.get("failures") or len(data.get("images", [])) != 1:
+        raise RuntimeError(f"Cannot verify protected index in {repo}")
+    image = data["images"][0]
+    if image.get("imageId", {}).get("imageDigest") != index_digest:
+        raise RuntimeError(f"Protected index digest mismatch in {repo}")
+    manifest = json.loads(image["imageManifest"])
+    children = [m.get("digest", "") for m in manifest.get("manifests", [])]
+    if not children or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in children):
+        raise RuntimeError(f"Incomplete protected index in {repo}")
     return children
 
 
@@ -564,7 +575,8 @@ def identify_protected_set(
         tags = set(img.get("imageTags", []))
         if tags & ALWAYS_KEEP_TAGS:
             always_keep.append(img)
-        elif any(t.startswith("sha-") for t in tags):
+        # A digest deletion removes every tag, including QA and manual aliases.
+        elif all(RELEASE_TAG.fullmatch(t) for t in tags):
             sha_tagged.append(img)
         else:
             # Unknown tag pattern — protect by default
@@ -630,9 +642,9 @@ def classify_deletable(
 ) -> tuple[list[str], list[str]]:
     """
     Classify deletable images into ordered phases:
-    - Phase A: tagged indexes to untag+delete (old sha- parents)
-    - Phase B: untagged indexes (orphaned parents)
-    - Phase C: untagged manifests (orphaned children)
+    - Phase A: old release indexes and untagged indexes
+    - Phase B: old release manifests and untagged manifests
+    - Phase C: readback only
 
     Returns: (indexes_to_delete, manifests_to_delete)
     """
@@ -687,8 +699,11 @@ def batch_delete(repo: str, digests: list[str], label: str) -> tuple[int, int]:
         )
         result = json.loads(raw) if raw.strip() and raw.strip() != "{}" else {}
 
-        deleted = len(result.get("imageIds", []))
-        failed = len(result.get("failures", []))
+        confirmed = {item.get("imageDigest") for item in result.get("imageIds", [])}
+        if confirmed - set(batch):
+            raise RuntimeError(f"Unexpected ECR deletion receipt for {repo}")
+        deleted = len(confirmed)
+        failed = max(len(batch) - deleted, len(result.get("failures", [])))
         total_deleted += deleted
         total_failed += failed
 
@@ -702,6 +717,26 @@ def batch_delete(repo: str, digests: list[str], label: str) -> tuple[int, int]:
             print(f"    {label} batch {i // 100 + 1}: deleted={deleted}")
 
     return total_deleted, total_failed
+
+
+def _delete_planned(repo, digests, label, planned):
+    """Check each batch against its original inventory before deleting by digest."""
+    deleted = 0
+    for start in range(0, len(digests), 100):
+        batch = digests[start:start + 100]
+        current = {img["imageDigest"]: img for img in get_all_images(repo)}
+        for digest in batch:
+            img = current.get(digest)
+            original = planned[digest]
+            if (not img or set(img.get("imageTags", [])) != set(original.get("imageTags", []))
+                    or img.get("imageManifestMediaType") != original.get("imageManifestMediaType")
+                    or img.get("imagePushedAt") != original.get("imagePushedAt")):
+                raise RuntimeError(f"ECR cleanup target changed in {repo}. Rerun the dry run.")
+        count, failed = batch_delete(repo, batch, label)
+        if failed:
+            raise RuntimeError(f"Unconfirmed ECR deletions in {repo}: {failed}")
+        deleted += count
+    return deleted
 
 
 def cleanup_repo(
@@ -757,36 +792,29 @@ def cleanup_repo(
         print("  [DRY-RUN] No deletions performed.")
         return result
 
+    planned = {img["imageDigest"]: img for img in images}
     # Phase A: Delete old tagged + untagged indexes (releases child references)
     if del_indexes:
         print(f"\n  Phase A: Deleting {len(del_indexes)} index manifests (parents)...")
-        d, f = batch_delete(repo, del_indexes, "index")
-        result["deleted"] += d
-        result["failed"] += f
+        result["deleted"] += _delete_planned(repo, del_indexes, "index", planned)
 
     # Phase B: Delete orphaned platform manifests (children freed by Phase A)
     if del_manifests:
         print(f"\n  Phase B: Deleting {len(del_manifests)} platform manifests (children)...")
-        d, f = batch_delete(repo, del_manifests, "manifest")
-        result["deleted"] += d
-        result["failed"] += f
+        result["deleted"] += _delete_planned(repo, del_manifests, "manifest", planned)
 
-    # Phase C: Re-scan for any newly orphaned untagged images
-    # (children of indexes deleted in Phase A that weren't in our initial list)
-    print("\n  Phase C: Re-scanning for newly orphaned images...")
-    images_after = get_all_images(repo)
-    remaining_untagged = [
-        img["imageDigest"]
-        for img in images_after
-        if not img.get("imageTags") and img["imageDigest"] not in protected
-    ]
-    if remaining_untagged:
-        print(f"  Phase C: Found {len(remaining_untagged)} newly orphaned images, deleting...")
-        d, f = batch_delete(repo, remaining_untagged, "orphan")
-        result["deleted"] += d
-        result["failed"] += f
+    # Phase C is read-only. Newly observed images require a fresh plan.
+    retained = protected.intersection(planned)
+    for delay in (0, 2, 5):
+        if delay:
+            time.sleep(delay)
+        images_after = get_all_images(repo)
+        current = {img["imageDigest"] for img in images_after}
+        if retained <= current and not (deletable_digests & current):
+            break
     else:
-        print("  Phase C: No newly orphaned images.")
+        raise RuntimeError(f"ECR readback differs from the cleanup plan for {repo}")
+    print(f"  Phase C: Verified plan. New digests left untouched: {len(current - planned.keys())}")
 
     print(f"\n  Result: deleted={result['deleted']}, failed={result['failed']}")
     return result
@@ -850,6 +878,8 @@ Examples:
     parser.add_argument("--keep", type=int, default=10,
                         help="Number of sha- tagged images to keep per repo (default: 10)")
     args = parser.parse_args()
+    if args.keep < 1:
+        parser.error("--keep must be positive")
 
     repos = [args.repo] if args.repo else REPOS
 
