@@ -94,9 +94,26 @@ class ReportPhotoTests(TestCase):
 
         values, bind = prepare()
         _, stale_bind = prepare()
-        self.assertTrue(bind())
+        from apps.domains.messaging.solapi_mock import MockSolapiMessageService
+        from apps.worker.messaging_worker.sqs_main import send_one_alimtalk
+
+        provider = MockSolapiMessageService()
+        with patch("apps.worker.messaging_worker.sqs_main._get_solapi_client", return_value=provider), patch.object(
+            provider, "send", wraps=provider.send,
+        ) as observed:
+            result = send_one_alimtalk(
+                None, to=data["to"], sender="01000000000", pf_id="TEST-PF", template_id=data["template_id"],
+                replacements=values, text=data["text"], before_provider_call=bind,
+            )
+            self.assertEqual(result["status"], "ok")
+            observed.assert_called_once()
+            message = observed.call_args.args[0]
         self.assertFalse(stale_bind())
-        token = next(item["value"] for item in values if item["key"] == "사이트링크").split("#")[-1]
+        self.assertTrue(message.kakao_options.disable_sms)
+        url = message.kakao_options.variables["#{사이트링크}"]
+        self.assertTrue(url.startswith("https://school.example.test/report-photo#"))
+        token = url.split("#")[-1]
+        self.assertNotIn(token, message.text)
         self.assertNotIn(token, str(data))
         self.assertNotIn(token, str(row.payload))
         self.assertEqual(self.link(token).status_code, 404)
