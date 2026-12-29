@@ -384,6 +384,21 @@ def _question_answer_types(
     }
 
 
+def _grading_id(value: Any) -> int | None:
+    if isinstance(value, str):
+        value = value.strip()
+        if not (value.isascii() and value.isdecimal() and len(value) <= 19):
+            return None
+        value = int(value)
+    return value if type(value) is int and 0 < value <= 2**63 - 1 else None
+
+
+def _grading_number(value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError("A boolean is not a score")
+    return float(value)
+
+
 def plan_manual_grading(
     *,
     exam: Any,
@@ -395,7 +410,6 @@ def plan_manual_grading(
         exam, has_choices=any(q.kind == "choice" for q in questions),
         has_essays=any(q.kind == "essay" and q.has_assigned_points for q in questions),
     )
-    candidates = _exam_candidates(exam=exam, tenant=tenant)
     editable_ids = _editable_question_ids(exam=exam, questions=questions)
     questions, question_score_updates, original_question_scores, score_errors = (
         _question_score_overrides(
@@ -430,6 +444,13 @@ def plan_manual_grading(
         )
         return plan
 
+    row_ids = [
+        _grading_id(row.get("enrollment_id")) if isinstance(row, dict) else None
+        for row in raw_rows
+    ]
+    candidates = _exam_candidates(
+        exam=exam, tenant=tenant, requested_ids={eid for eid in row_ids if eid is not None},
+    )
     candidates_by_id = {
         candidate.enrollment_id: candidate for candidate in candidates
     }
@@ -455,15 +476,13 @@ def plan_manual_grading(
     seen: set[int] = set()
     exam_scoring_totals: tuple[float, float] | None = None
 
-    for row_index, raw_row in enumerate(raw_rows, start=1):
+    for row_index, (raw_row, enrollment_id) in enumerate(zip(raw_rows, row_ids), start=1):
         if not isinstance(raw_row, dict):
             plan.errors.append(
                 _error(row_index, "row", "학생 채점 행 형식을 확인해 주세요.")
             )
             continue
-        try:
-            enrollment_id = int(raw_row.get("enrollment_id"))
-        except (TypeError, ValueError):
+        if enrollment_id is None:
             plan.errors.append(
                 _error(row_index, "enrollment_id", "학생 정보를 확인해 주세요.")
             )
@@ -726,10 +745,14 @@ def apply_manual_grading(
     now = timezone.now()
     adjustments = None
     essay_ids = {q.question_id for q in plan.questions if q.kind == "essay"}
+    single_enrollment = None
 
     for planned_row in plan.rows:
         enrollment_id = planned_row.candidate.enrollment_id
-        validate_exam_enrollment_assigned(exam, enrollment_id)
+        used_roster_fallback = validate_exam_enrollment_assigned(exam, enrollment_id)
+        # Grid autosave edits one student. A new roster or points change can affect peers.
+        if len(plan.rows) == 1 and not plan.question_score_updates and not used_roster_fallback:
+            single_enrollment = enrollment_id
         if planned_row.restore_submission_id:
             # Grading locks Submission -> Enrollment -> Result -> Attempt.
             # Take the scan first so restoring it cannot invert that order.
@@ -1005,7 +1028,7 @@ def apply_manual_grading(
 
     def _dispatch_progress() -> None:
         try:
-            dispatch_progress_pipeline(exam_id=exam_id)
+            dispatch_progress_pipeline(exam_id=exam_id, enrollment_id=single_enrollment)
         except Exception:
             logger.exception(
                 "progress pipeline dispatch failed after manual grading "
@@ -1072,9 +1095,8 @@ def _question_score_overrides(
     errors: list[dict[str, Any]] = []
 
     for raw_question_id, raw_score in raw_scores.items():
-        try:
-            question_id = int(raw_question_id)
-        except (TypeError, ValueError):
+        question_id = _grading_id(raw_question_id)
+        if question_id is None:
             errors.append(
                 _error(None, "question_scores", "문항 배점 대상을 확인해 주세요.")
             )
@@ -1091,11 +1113,11 @@ def _question_score_overrides(
             continue
         try:
             # Individual bounds and their optimistic snapshot must round-trip exactly.
-            score = float(raw_score)
-            expected_score = float(
+            score = _grading_number(raw_score)
+            expected_score = _grading_number(
                 raw_expected.get(str(question_id), raw_expected.get(question_id))
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             errors.append(
                 _error(
                     None,
@@ -1255,8 +1277,8 @@ def _parse_manual_cell(
         return None, "O, X, 0 중 하나를 선택해 주세요."
 
     try:
-        score = float(raw_cell.get("score"))
-    except (TypeError, ValueError):
+        score = _grading_number(raw_cell.get("score"))
+    except (TypeError, ValueError, OverflowError):
         return None, "0점 이상인 점수를 입력해 주세요."
     if not math.isfinite(score) or score < 0 or score > float(max_score):
         return None, f"0점부터 {float(max_score):g}점까지 입력할 수 있습니다."

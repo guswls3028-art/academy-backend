@@ -268,4 +268,6 @@ $workflowSource = Get-Content -Raw -LiteralPath (Join-Path $ScriptRoot "..\..\.g
 Assert-True ($workflowSource.Contains('Deploy verification FAILED: an owning deploy job ended as $deploy_result')) "manifest promotion must fail closed after any owning deploy-job failure"
 
 & (Join-Path $PSScriptRoot 'test-tenant-r2-read.ps1')
+& (Join-Path $PSScriptRoot 'test-ops-healthcheck.ps1')
+& (Join-Path $PSScriptRoot 'test-production-canary.ps1')
 Write-Host "Verification contract checks passed." -ForegroundColor Green

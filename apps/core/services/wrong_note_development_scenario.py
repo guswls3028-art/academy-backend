@@ -470,6 +470,8 @@ def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
 
 
 def verify_manual_grades(http, tenant, enrollment, lesson):
+    from apps.domains.progress.models import SessionProgress
+
     exam = Exam.objects.create(tenant=tenant, title="합성 직접 채점", exam_type="regular", grading_mode="written",
                                manual_grading_method="score", choice_question_count=0, max_score=100, pass_score=50)
     exam.sessions.add(lesson)
@@ -491,17 +493,31 @@ def verify_manual_grades(http, tenant, enrollment, lesson):
     require(preview["ok"] and not preview["applied"] and preview["rows"][0]["total_score"] == 90
             and not Result.objects.filter(target_type="exam", target_id=exam.pk).exists(),
             "Grade preview differs or wrote a result")
+    peer = Enrollment.objects.filter(tenant=tenant, lecture=lesson.lecture).exclude(pk=enrollment.pk).get()
+    ExamEnrollment.objects.create(exam=exam, enrollment=peer)
     payload = {"rows": [row], "apply": True}
-    require(api(http, "POST", path, json=payload)["applied"], "Initial grades not applied")
-    saved = api(http, "GET", path)["rows"][0]
+    api(http, "POST", path, 400, json={**payload, "rows": [{**row, "enrollment_id": enrollment.pk + 0.5}]})
+    require(not Result.objects.filter(target_type="exam", target_id=exam.pk).exists(),
+            "Malformed enrollment was graded")
+    batch = {**payload, "rows": [row, {**row, "enrollment_id": peer.pk}]}
+    require(api(http, "POST", path, json=batch)["applied"], "Initial grades not applied")
+    other_progress = SessionProgress.objects.get(session=lesson, enrollment=peer)
+    unchanged = other_progress.updated_at
+
+    def read_student_row():
+        return next(r for r in api(http, "GET", path)["rows"] if r["enrollment_id"] == enrollment.pk)
+
+    saved = read_student_row()
     require(saved["enrollment_id"] == enrollment.pk and saved["cells"][str(second.pk)]["score"] == 40,
             "Initial grade reload differs")
     row["cells"][str(second.pk)]["score"] = 45
     api(http, "POST", path, 400, json=payload)
     row["expected_version"] = saved["expected_version"]
     require(api(http, "POST", path, json=payload)["applied"], "Grade correction not applied")
-    corrected = api(http, "GET", path)["rows"][0]
+    corrected = read_student_row()
     require(corrected["cells"][str(second.pk)]["score"] == 45, "Corrected grade reload differs")
+    other_progress.refresh_from_db()
+    require(other_progress.updated_at == unchanged, "Single-row correction rewrote another student's progress")
     return exam.pk
 
 
@@ -509,11 +525,21 @@ def verify_session_copy(http, tenant, enrollment):
     from datetime import date
     from apps.domains.attendance.models import Attendance
     from apps.domains.enrollment.models import SessionEnrollment
+    from apps.domains.fees.models import FeeTemplate, StudentFee
 
     lecture = enrollment.lecture
     peer = Enrollment.objects.filter(tenant=tenant, lecture=lecture).exclude(pk=enrollment.pk).get()
     source = Session.objects.create(lecture=lecture, order=3, title="QA source", date=date(2030, 8, 7))
     target = Session.objects.create(lecture=lecture, order=4, title="QA target", date=date(2030, 8, 14))
+    homework = Homework.objects.create(tenant=tenant, session=target, title="QA copied roster")
+    template = FeeTemplate.objects.create(
+        tenant=tenant, lecture=lecture, name="QA tuition", fee_type=FeeTemplate.FeeType.TUITION, amount=5000,
+    )
+    fee = StudentFee.objects.create(
+        tenant=tenant, enrollment=enrollment, student=enrollment.student, fee_template=template,
+    )
+    fee_path = f"fees/student-fees/{fee.pk}/"
+    api(http, "PATCH", fee_path, json={"billing_start_month": "2030-12", "billing_end_month": "2030-12"})
     for member in (enrollment, peer):
         SessionEnrollment.objects.create(tenant=tenant, session=source, enrollment=member)
         Attendance.objects.create(tenant=tenant, session=source, enrollment=member, status="UNSET")
@@ -531,6 +557,36 @@ def verify_session_copy(http, tenant, enrollment):
             and copied["schedules"][0]["date"] == target.date.isoformat()
             and not Attendance.objects.filter(session=target, enrollment=peer).exists(),
             "Schedule copy restored a withdrawn student or lost an active one")
+    require(homework.assignments.get().enrollment_id == enrollment.pk, "Copied roster missing homework")
+    payload = {"session": target.pk, "enrollments": [enrollment.pk, enrollment.pk]}
+    repeated = api(http, "POST", "enrollments/session-enrollments/bulk_create/", 201, json=payload)
+    require(len(repeated) == 2 and repeated[0]["id"] == repeated[1]["id"], "Roster retry mismatch")
+    require(api(http, "GET", fee_path)["billing_end_month"] == "2030-12", "Fee end month reopened")
+    for year, month, count in ((2030, 12, 1), (2031, 1, 0)):
+        result = api(http, "POST", "fees/invoices/generate/", json={
+            "billing_year": year, "billing_month": month, "due_date": f"{year}-{month:02d}-20",
+        })
+        require(result["created"] == count and not result["errors"], "Unexpected post-roster invoice")
+    return verify_homework_correction(http, target, homework, enrollment)
+
+
+def verify_homework_correction(http, lesson, homework, enrollment):
+    root = f"results/admin/sessions/{lesson.pk}/"
+    headers = {"X-Score-Editor-Client": "qa-copied-roster", "X-Score-Session-Id": str(lesson.pk)}
+    api(http, "PUT", root + "score-draft/", headers=headers, json={"changes": []})
+    missing = api(http, "PATCH", "homework/scores/quick/", headers=headers, json={
+        "session_id": lesson.pk, "homework_id": homework.pk, "enrollment_id": enrollment.pk,
+        "score": None, "meta_status": "NOT_SUBMITTED", "expected_updated_at": None,
+    })
+    require(missing["meta"]["status"] == "NOT_SUBMITTED", "Missing mark was not persisted")
+    detail = f"homework/scores/{missing['id']}/"
+    api(http, "PATCH", detail, 400, headers=headers, json={"score": -1})
+    api(http, "PATCH", detail, headers=headers, json={"score": 85})
+    api(http, "POST", root + "score-draft/commit/", 204, binary=True, headers=headers, json={})
+    rows = api(http, "GET", root + "scores/")["rows"]
+    total = next(row["homework_total"] for row in rows if row["enrollment_id"] == enrollment.pk)
+    require(total["score"] == 85 and total["scored_count"] == 1, "Homework correction absent from total")
+    return lesson.pk, total
 
 
 def verify_inventory_recovery(http):
@@ -601,7 +657,7 @@ def verify_domain_lists(http, tenant, enrollment):
     summary = api(http, "GET", summary_path)
     require(all(summary[k] == baseline[k] + 1 for k in ("qna_pending", "counsel_pending", "clinic_pending")),
             "Teacher pending counts differ")
-    verify_session_copy(http, tenant, enrollment)
+    correction = verify_session_copy(http, tenant, enrollment)
 
     staff = Staff.objects.create(tenant=tenant, name="QA Staff", is_active=False)
     ExpenseRecord.objects.create(tenant=tenant, staff=staff, date=day, title="QA", amount=3000, status="PENDING")
@@ -624,11 +680,14 @@ def verify_domain_lists(http, tenant, enrollment):
     expected = [payments[1].pk, payments[0].pk]
     require([p["id"] for p in api(http, "GET", path)["payments"]] == expected, "Fee installment order differs")
     verify_inventory_recovery(http)
-    return participants, participant.pk, path, expected
+    return participants, participant.pk, path, expected, correction
 
 
 def verify_student_lists(http, checks):
-    participants, participant_id, invoice_path, expected = checks
+    participants, participant_id, invoice_path, expected, (session_id, corrected) = checks
+    totals = api(http, "GET", "student/grades/")["session_totals"]
+    require([t["homework_total"] for t in totals if t["session_id"] == session_id] == [corrected],
+            "Student did not receive the corrected homework total")
     rows = api(http, "GET", participants)["results"]
     require(len(rows) == 1 and rows[0]["id"] == participant_id and
             not {"staff_memo", "memo", "completion_history", "recipient_contacts"}.intersection(rows[0]),
