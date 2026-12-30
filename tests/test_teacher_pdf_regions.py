@@ -156,3 +156,20 @@ def test_isolated_answer_labels_without_a_body_are_not_solution_images(tmp_path)
     _tab(page, 46, 115, 1, "정답 ④")
     _tab(page, 312, 115, 2, "정답 ①")
     assert _read(doc, tmp_path) == []
+
+
+def test_last_solution_can_continue_onto_page_without_a_heading(tmp_path):
+    doc = fitz.open()
+    p = _sheet(doc)
+    _key(p, "①②")
+    _text(p, 40, 160, "1) ① [First]")
+    _text(p, 40, 185, "Full explanation.")
+    _text(p, 310, 156, "2) ② [Second]")
+    _text(p, 310, 755, "More on next page.")
+    p = _sheet(doc)
+    _text(p, 40, 62, "Final paragraph without its own number.")
+    _text(p, 30, 824, "Page footer")
+    first, second = _read(doc, tmp_path)
+    assert [part[0] for part in second["_regions"]] == [0, 1]
+    assert "Final paragraph" in second["text"] and "footer" not in second["text"]
+    assert "Final paragraph" not in first["text"]

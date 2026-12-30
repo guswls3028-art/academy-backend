@@ -375,6 +375,48 @@ def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_pap
     return uploaded["job_id"], review_ms
 
 
+def verify_reanalysis(http, exam, seal):
+    """Run the operator's existing-source path against only this disposable approved fixture."""
+    from apps.domains.exams.management.commands.review_exam_source import review_source
+
+    target = dict(tenant_id=exam.tenant_id, exam_id=exam.pk)
+    ids = ExamQuestion.objects.filter(sheet__exam=exam).order_by("number")
+    before = list(ids.values_list("pk", "number", "score", "question_kind"))
+    answers = AnswerKey.objects.get(exam=exam).answers
+    plan = review_source(**target)
+    job_id = review_source(**target, stage=plan["version"])["job"]
+    require(review_source(**target, stage=plan["version"])["job"] == job_id, "Rerun was duplicated")
+    jobs = AIJobModel.objects.filter(tenant_id=str(exam.tenant_id), job_id=job_id,
+                                     source_domain="exam_source_review", source_id=str(exam.pk))
+    job = poll(jobs.get, lambda row: row.status == "DONE" and row.completed_at is not None,
+               lambda row: row.status == "FAILED", "Existing source review", 420)
+    require_acks(seal, [job])
+    require(not exam.question_proposals.exists(), "Staging touched the exam")
+    report = review_source(**target, inspect_job=job_id)
+    require(report["questions"] == report["explanations"] == 5, "Unexpected rerun image counts")
+    review_source(**target, publish=job_id, expected_questions=5, expected_explanations=5)
+    review_path = f"exams/{exam.pk}/segmentation-review/"
+    review = api(http, "GET", review_path)
+    exam.refresh_from_db()
+    require(exam.segmentation_status == "ready" and review["status"] == "review_required"
+            and review["existing_question_numbers"] == [1, 2, 3, 4, 5]
+            and all(r["explanation_page_index"] == 1 for r in review["items"]),
+            "Reanalysis blocked an approved sheet or lost its teacher page")
+    proposed = list(exam.question_proposals.order_by("number").values_list(
+        "number", "problem_image_key", "explanation_image_key",
+    ))
+    body = {"items": [{k: r[k] for k in ("id", "number", "included", "image_version")}
+                      for r in review["items"]]}
+    api(http, "POST", review_path + "approve/", 400, json=body)
+    api(http, "POST", review_path + "approve/", json={**body, "review_existing_images": True})
+    require(proposed == list(ids.values_list("number", "image_key", "explanation__image_key"))
+            and before == list(ids.values_list("pk", "number", "score", "question_kind"))
+            and answers == AnswerKey.objects.get(exam=exam).answers
+            and api(http, "GET", review_path)["status"] == "ready"
+            and not exam.question_proposals.exists(), "Image-only review changed grading data")
+    return job_id
+
+
 def verify_numbered_paper(http, tenant, seal):
     """Keep the numbered-paper worker receipt separate from both student print fixtures."""
     require_learning_scenario(tenant, seal)
@@ -408,7 +450,8 @@ def verify_numbered_paper(http, tenant, seal):
             require(page.width > 1200 and page.height > 1800, "Numbered source page unavailable")
         crops.add(png)
     require(len(crops) == 5, "Numbered explanation crops are missing or duplicated")
-    return {"acknowledged_job": job_id, "explanation_crops": len(crops)}
+    return {"acknowledged_job": job_id, "explanation_crops": len(crops),
+            "acknowledged_source_review": verify_reanalysis(http, exam, seal)}
 
 
 def verify_mixed_review(http, source_exam):

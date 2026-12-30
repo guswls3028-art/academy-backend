@@ -135,7 +135,7 @@ def run_hwp_question_pipeline(
             include_paired_reconstruction=True,
             include_problem_reconstruction=True,
         )
-        if not extraction.control_numbers or (not is_hwpx and not extraction.visuals):
+        if not extraction.control_numbers or not (extraction.paired_visuals or extraction.visuals):
             raise ValueError("번호가 있는 미주 해설 이미지가 없습니다.")
     except Exception:
         logger.exception(
@@ -155,7 +155,10 @@ def run_hwp_question_pipeline(
                 ),
             },
         )
-    missing_visual_numbers = (extraction.missing_paired_visual_numbers if is_hwpx
+    # Native text-only HWP notes have no embedded picture. Check precisely
+    # the rendered candidates we will store, including mixed text and pictures.
+    use_paired = is_hwpx or bool(extraction.paired_visuals)
+    missing_visual_numbers = (extraction.missing_paired_visual_numbers if use_paired
                               else extraction.missing_visual_numbers)
     if missing_visual_numbers:
         return AIResult.done(
