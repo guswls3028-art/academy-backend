@@ -2,6 +2,8 @@ from hashlib import sha256
 from io import StringIO
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -25,6 +27,22 @@ from academy.framework.workers.ai_sqs_worker import _delete_with_ack
 
 
 class WrongNoteDevelopmentScopeTests(SimpleTestCase):
+    def test_numbered_paper_adds_a_distinct_worker_fixture(self):
+        from academy.application.use_cases.ai.pipelines.numbered_pdf_pipeline import _identify
+        from apps.core.services.wrong_note_development_scenario import expected_answer, synthetic_paper
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "exam.pdf"
+            for count in (5, 25):
+                path.write_bytes(synthetic_paper(count))
+                self.assertIsNone(_identify(str(path), "problem"))
+            path.write_bytes(synthetic_paper(5, numbered_paper=True))
+            questions, solutions = _identify(str(path), "problem")
+        self.assertEqual([q.number for q in questions], [1, 2, 3, 4, 5])
+        self.assertEqual([q.number for q in questions if q.context], [1, 2, 3])
+        self.assertEqual([(s["question_number"], s["answer"], s["page_index"]) for s in solutions],
+                         [(n, expected_answer(n), 1) for n in range(1, 6)])
+
     def test_wrong_note_seal_cannot_authorize_frontend_cleanup(self):
         code, tenant_id, token = "qa-ymath-realuse-wn-123-1-abcdef123456", 98, "b" * 64
         record = {

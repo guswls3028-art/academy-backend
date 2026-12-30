@@ -6,7 +6,7 @@ import logging
 from typing import Any, Callable, Dict, Optional
 
 from academy.domain.tools.segmentation_review import (
-    NUMBER_WARNINGS, internal_number_gaps, match_numbered_source,
+    NUMBER_WARNINGS, internal_number_gaps, match_numbered_source, review_number,
 )
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
@@ -38,7 +38,7 @@ def attach_paired_source_results(
     result_payload = dict(primary_result.result or {})
     questions = result_payload.get("questions") or []
     detected_numbers = {
-        int(question.get("original_number") or question.get("number"))
+        review_number(question)
         for question in questions
         if question.get("original_number") or question.get("number")
     }
@@ -101,6 +101,8 @@ def attach_paired_source_results(
 
     if not (explanation_requested or explanation_download_url):
         teacher_explanations = list(result_payload.get("explanations") or [])
+        source_issues.extend(issue for issue in result_payload.get("source_issues") or []
+                             if issue.startswith("explanation_"))
     matched_explanations, ambiguous, extra_explanations = match_numbered_source(
         questions, teacher_explanations,
     )
@@ -149,7 +151,8 @@ def attach_paired_source_results(
         source_issues.append("answer_source_preserved_manual_review")
     else:
         answers = list(result_payload.get("answers") or [])
-        source_issues.extend(result_payload.get("source_issues") or [])
+        source_issues.extend(issue for issue in result_payload.get("source_issues") or []
+                             if not issue.startswith("explanation_"))
         ambiguous.update(result_payload.get("ambiguous_question_numbers") or [])
 
     matched_answers, ambiguous_answers, extra_answers = match_numbered_source(questions, answers)

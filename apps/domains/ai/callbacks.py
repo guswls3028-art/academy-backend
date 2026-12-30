@@ -552,7 +552,9 @@ def _handle_exam_ai_result(
 
                 # Older workers can send duplicate printed numbers without
                 # warning metadata. Never reuse the first or last fact silently.
-                from academy.domain.tools.segmentation_review import NUMBER_WARNINGS, match_numbered_source
+                from academy.domain.tools.segmentation_review import (
+                    NUMBER_WARNINGS, match_numbered_source, review_number, workbook_ref,
+                )
 
                 explanation_by_number, ambiguous_explanations, extra_explanations = match_numbered_source(
                     questions_data or [], explanations_data or [],
@@ -599,11 +601,8 @@ def _handle_exam_ai_result(
                 ExamQuestionProposal.objects.filter(exam=exam).delete()
                 proposals = []
                 for position, q_data in enumerate(questions_data or [], start=1):
-                    detected_number = int(
-                        q_data.get("original_number")
-                        or q_data.get("number")
-                        or position
-                    )
+                    detected_number = review_number(q_data) or position
+                    ref = workbook_ref(q_data)
                     proposed_number = int(q_data.get("number") or position)
                     bbox = list(q_data.get("bbox") or [0, 0, 0, 0])
                     explanation = explanation_by_number.get(detected_number, {})
@@ -618,9 +617,10 @@ def _handle_exam_ai_result(
                             exam=exam,
                             position=position,
                             number=proposed_number,
-                            detected_number=detected_number,
+                            detected_number=ref[2] if ref else detected_number,
                             page_index=max(int(q_data.get("page_index") or 0), 0),
                             region_meta={
+                                **({"workbook_ref": list(ref)} if ref else {}),
                                 "x": int(bbox[0]) if len(bbox) > 0 else 0,
                                 "y": int(bbox[1]) if len(bbox) > 1 else 0,
                                 "w": int(bbox[2]) if len(bbox) > 2 else 0,
