@@ -44,7 +44,7 @@ def expected_answer(number):
     return str((number - 1) % 5 + 1)
 
 
-def synthetic_paper(count):
+def synthetic_paper(count, *, numbered_paper=False):
     """A wholly synthetic two-column paper, with independently numbered solutions."""
     font = Path(settings.BASE_DIR) / "domains/assets/omr/renderer/fonts/NotoSansKR-Regular.ttf"
     pdfmetrics.registerFont(TTFont("QaExam", str(font)))
@@ -57,7 +57,14 @@ def synthetic_paper(count):
 
     choices = "①②③④⑤"
     for first in range(1, count + 1, 5):
-        line(46, 34 if first == 6 else 56, "검증용 평가 · 수리 영역", 15)
+        if numbered_paper:
+            line(46, 40, "검증용 평가 · 2학년 과목코드 03", 15)
+            pdf.rect(28, 42, 539, 740)
+            pdf.line(297.5, 42, 297.5, 782)
+            line(48, 76, "[1~3] 다음 자료를 읽고 물음에 답하시오.", 9)
+            line(48, 90, "All numbers are positive integers.", 9)
+        else:
+            line(46, 34 if first == 6 else 56, "검증용 평가 · 수리 영역", 15)
         if first == 6:
             line(48, 74, "[6~8] 다음 자료를 읽고 물음에 답하시오.", 9)
             line(48, 90, "모든 수는 양의 정수입니다.", 9)
@@ -70,7 +77,7 @@ def synthetic_paper(count):
             if first == 6 and column:
                 x += 24
             # The short form exercises two alternate labels in the deployed worker.
-            label = {1: "[1]", 4: "Q4."}.get(n, f"{n}.") if count == 5 else f"{n}."
+            label = {1: "[1]", 4: "Q4."}.get(n, f"{n}.") if count == 5 and not numbered_paper else f"{n}."
             if n in (1, 4):
                 lines.append((x, y, f"{label} ({n} + 1) 의 값은?", 9))
             elif n in (2, 5):
@@ -87,11 +94,17 @@ def synthetic_paper(count):
             line(*args)
         pdf.showPage()
     for first in range(1, count + 1, 8):
-        line(45, 52, "빠른 정답" if first == 1 else "선생님 풀이", 16)
+        if numbered_paper:
+            line(45, 42, "정답 및 해설", 16)
+            for n in range(1, count + 1):
+                line(48 + (n - 1) * 52, 70, f"{n} {choices[(n - 1) % 5]}")
+        else:
+            line(45, 52, "빠른 정답" if first == 1 else "선생님 풀이", 16)
         for slot, n in enumerate(range(first, min(first + 8, count + 1))):
             column, row = divmod(slot, 4)
             x, y = 48 + column * 255, 106 + row * 148
-            line(x, y, f"{n}. [답] {choices[(n - 1) % 5]}")
+            choice = choices[(n - 1) % 5]
+            line(x, y, f"{n}) {choice} [자료 {n}]" if numbered_paper else f"{n}. [답] {choice}")
             line(x, y + 25, "[풀이]")
             line(x, y + 45, f"확인용 풀이 {n}번")
         pdf.showPage()
@@ -267,8 +280,9 @@ def verify_segmentation_retry(exam, seal):
     check_empty()
 
 
-def segment_and_approve(http, exam, count, *, attach_answers=False):
-    files = {"file": ("synthetic-science.pdf", synthetic_paper(count), "application/pdf")}
+def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_paper=False):
+    paper = synthetic_paper(count, numbered_paper=numbered_paper)
+    files = {"file": ("synthetic-science.pdf", paper, "application/pdf")}
     if attach_answers:
         with fitz.open() as answers:
             page = answers.new_page()
@@ -359,6 +373,38 @@ def segment_and_approve(http, exam, count, *, attach_answers=False):
     keys = api(http, "GET", "exams/answer-keys/", params={"exam": exam.pk})
     require([row["answers"] for row in keys["results"]] == [answers], "Staff answer key readback differs")
     return uploaded["job_id"], review_ms
+
+
+def verify_numbered_paper(http, tenant, seal):
+    """Keep the numbered-paper worker receipt separate from both student print fixtures."""
+    require_learning_scenario(tenant, seal)
+    exam = Exam.objects.create(tenant=tenant, title="합성 번호형 시험", exam_type="regular",
+                               grading_mode="choice", choice_question_count=5, max_score=100)
+    job_id, _ = segment_and_approve(http, exam, 5, numbered_paper=True)
+    jobs = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id=job_id, job_type="question_segmentation",
+                                     source_domain="exams", source_id=str(exam.pk))
+    job = poll(jobs.get, lambda row: row.status == "DONE" and row.completed_at is not None,
+               lambda row: row.status == "FAILED", "Numbered paper terminal receipt", 45)
+    require_acks(seal, [job])
+    rows = ExamQuestion.objects.filter(sheet__exam=exam).values_list("number", "region_meta")
+    shared = {n: meta["shared_passage_v1"] for n, meta in rows if meta.get("shared_passage_v1")}
+    require(set(shared) == {1, 2, 3} and len({s["group"] for s in shared.values()}) == 1
+            and all(s["number"] == n and s["height"] > 0 for n, s in shared.items()),
+            "Numbered paper lost its shared passage or included an unrelated question")
+    require(all(meta.get("source_render_mode") == "source_region_preserved"
+                and meta.get("source_attachment_image_key") for _, meta in rows),
+            "Numbered paper lost its teacher crops or originals")
+    path = f"exams/{exam.pk}/question-images/"
+    crops = set()
+    for row in api(http, "GET", path)["items"]:
+        params = {"kind": "explanation", "id": row["id"], "image_version": row["image_version"]}
+        png = api(http, "GET", path, params=params, binary=True)
+        image = fitz.Pixmap(png)
+        require(100 < image.width < 800 and 100 < image.height < 250,
+                "Numbered explanation is clipped or includes another solution")
+        crops.add(png)
+    require(len(crops) == 5, "Numbered explanation crops are missing or duplicated")
+    return {"acknowledged_job": job_id, "explanation_crops": len(crops)}
 
 
 def verify_mixed_review(http, source_exam):
@@ -1300,6 +1346,7 @@ def run(tenant, password):
         custom.update(verify_learning_reports(http, tenant, password, exam, homework, *enrollments))
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
         verify_mixed_review(http, exam)
+        custom["numbered_paper"] = verify_numbered_paper(http, tenant, seal)
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)

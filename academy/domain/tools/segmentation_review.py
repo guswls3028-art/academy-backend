@@ -54,6 +54,51 @@ def internal_number_gaps(numbers):
     return gaps
 
 
+def workbook_ref(row):
+    ref = row.get("workbook_ref")
+    if isinstance(ref, (list, tuple)) and len(ref) == 3 and all(type(v) is int and v > 0 for v in ref):
+        return tuple(ref)
+    return None
+
+
+def review_number(question):
+    # The printed local number alone cannot identify a multi-day item.
+    if workbook_ref(question):
+        return int(question["number"])
+    return int(question.get("original_number") or question.get("number") or 0)
+
+
+def _workbook_matches(questions, entries):
+    refs = {workbook_ref(q): review_number(q) for q in questions}
+    numbers = set(refs.values())
+    if None in refs or len(refs) != len(questions) or len(numbers) != len(questions) or any(
+        workbook_ref(q)[2] != q.get("original_number") for q in questions
+    ):
+        return {}, numbers, set()
+    # Only one printed series can be paired with an unscoped source.
+    single = len({ref[:2] for ref in refs}) == 1
+    by_local = {ref[2]: number for ref, number in refs.items()}
+    ambiguous = {review_number(q) for q in questions if "number_unverified" in (q.get("quality_flags") or [])}
+    extras = set()
+    matched = {}
+    for entry in entries:
+        ref = workbook_ref(entry)
+        local = int(entry.get("question_number") or 0)
+        number = refs.get(ref)
+        if "workbook_ref" not in entry:
+            if not single:
+                ambiguous.update(n for key, n in refs.items() if key[2] == local)
+            else:
+                number = by_local.get(local)
+        if not number:
+            extras.add(ref[2] if ref else local)
+        elif number in matched or (ref and local not in (number, ref[2])):
+            ambiguous.add(number)
+        else:
+            matched[number] = {**entry, "question_number": number}
+    return {n: row for n, row in matched.items() if n not in ambiguous}, ambiguous, extras
+
+
 def match_numbered_source(
     questions: list[dict], entries: list[dict],
 ) -> tuple[dict[int, dict], set[int], set[int]]:
@@ -63,9 +108,11 @@ def match_numbered_source(
     Run separately for answers and explanations so a conflict in one source
     cannot displace a trusted fact from the other.
     """
-    printed = Counter(
-        int(q.get("original_number") or q.get("number") or 0) for q in questions
-    )
+    if any("workbook_ref" in q for q in questions):
+        return _workbook_matches(questions, entries)
+    if len({ref[:2] for row in entries if (ref := workbook_ref(row))}) > 1:
+        return {}, {review_number(q) for q in questions}, set()
+    printed = Counter(review_number(q) for q in questions)
     counts = Counter(int(row.get("question_number") or 0) for row in entries)
     ambiguous = {n for n in printed if n > 0 and (printed[n] > 1 or counts[n] > 1)}
     for q in questions:

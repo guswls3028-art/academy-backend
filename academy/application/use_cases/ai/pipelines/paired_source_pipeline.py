@@ -6,7 +6,7 @@ import logging
 from typing import Any, Callable, Dict, Optional
 
 from academy.domain.tools.segmentation_review import (
-    NUMBER_WARNINGS, internal_number_gaps, match_numbered_source,
+    NUMBER_WARNINGS, internal_number_gaps, match_numbered_source, review_number,
 )
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
@@ -38,7 +38,7 @@ def attach_paired_source_results(
     result_payload = dict(primary_result.result or {})
     questions = result_payload.get("questions") or []
     detected_numbers = {
-        int(question.get("original_number") or question.get("number"))
+        review_number(question)
         for question in questions
         if question.get("original_number") or question.get("number")
     }
