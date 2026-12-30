@@ -175,7 +175,7 @@ def _support(solutions, raster, region, store, role):
         try:
             crop = _stack([region(piece)[0] for piece in source["_regions"]])
             key = store(crop, "explanations", f"q{index:03d}.png")[0]
-            if key and original:
+            if key:
                 entry.update(image_key=key, source_attachment_image_key=original,
                              source_render_mode="source_region_preserved")
         except Exception:
@@ -212,12 +212,24 @@ def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
             progress("extracting_text", 75, 3, "해설 추출")
         explanations, answers = _support(solutions, raster, region, store, role)
         raster.cache_clear()
+    issues = []
+    if tenant_id and exam_id:
+        if any(not e["image_key"] or (
+            e["source_render_mode"] == "source_region_preserved" and not e["source_attachment_image_key"]
+        ) for e in explanations):
+            issues.append("explanation_source_processing_failed")
+        if any(e["source_render_mode"] == "source_page_preserved" for e in explanations):
+            issues.append("explanation_source_preserved_manual_review")
+        if any(not a["source_image_key"] for a in answers) and role != "explanation":
+            issues.append("answer_source_processing_failed")
+    if issues:
+        result["source_issues"] = issues
     if not items:
         entries = answers if role == "answer" else explanations
         return {
             **result, "source_role": role, "source_entry_count": len(entries),
             "recognition_status": "recognized" if entries else "unrecognized", "ocr_augmented": False,
-            "source_issues": [] if entries else [f"{role}_entries_not_recognized"],
+            "source_issues": issues if entries else [f"{role}_entries_not_recognized"],
             "answers" if role == "answer" else "explanations": entries,
         }
     progress("matching", 85, 4, "문항·해설 매칭")

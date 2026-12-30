@@ -183,3 +183,31 @@ def test_callback_keeps_local_numbers_after_approval(db):
     saved = list(ExamQuestion.objects.filter(sheet__exam=exam).order_by("number"))
     assert [q.region_meta["workbook_ref"] for q in saved] == [[1, 1, 1], [2, 1, 1]]
     assert AnswerKey.objects.get(exam=exam).answers == {str(q.pk): str(q.number + 1) for q in saved}
+
+
+@pytest.mark.parametrize(("fail", "expected_mode", "issue"), [
+    ("/explanation-sources/", "source_region_preserved", "explanation_source_processing_failed"),
+    ("/explanations/", "source_page_preserved", "explanation_source_preserved_manual_review"),
+])
+def test_independent_teacher_storage_failure_keeps_other_image_and_warns(
+    tmp_path, monkeypatch, fail, expected_mode, issue,
+):
+    from academy.application.use_cases.ai.pipelines.paired_source_pipeline import attach_paired_source_results
+    from apps.core.services.wrong_note_development_scenario import synthetic_paper
+    from apps.shared.contracts.ai_job import AIJob
+    from apps.shared.contracts.ai_result import AIResult
+
+    paper = fitz.open(stream=synthetic_paper(5, numbered_paper=True), filetype="pdf")
+    result, saved = run(paper, tmp_path, monkeypatch, fail=fail)
+    job = AIJob.new(type="question_segmentation", payload={})
+    review = attach_paired_source_results(
+        job=job, primary_result=AIResult.done(job.id, result), payload={"exam_id": "10"},
+        tenant_id="7", record_progress=lambda *a, **k: None,
+    ).result
+    assert review["paired_source_status"] == "partial"
+    assert issue in review["source_issues"]
+    assert len(review["explanations"]) == 5
+    for e in review["explanations"]:
+        assert e["image_key"] in saved and not e.get("source_attachment_image_key")
+        assert e["source_render_mode"] == expected_mode
+    assert len({e["image_key"] for e in review["explanations"]}) == (1 if fail == "/explanations/" else 5)

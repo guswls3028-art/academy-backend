@@ -402,6 +402,10 @@ def verify_numbered_paper(http, tenant, seal):
         image = fitz.Pixmap(png)
         require(100 < image.width < 800 and 100 < image.height < 250,
                 "Numbered explanation is clipped or includes another solution")
+        if not crops:
+            original = api(http, "GET", path, params={**params, "source": "attachment"}, binary=True)
+            page = fitz.Pixmap(original)
+            require(page.width > 1200 and page.height > 1800, "Numbered source page unavailable")
         crops.add(png)
     require(len(crops) == 5, "Numbered explanation crops are missing or duplicated")
     return {"acknowledged_job": job_id, "explanation_crops": len(crops)}
