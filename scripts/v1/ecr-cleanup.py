@@ -30,7 +30,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REGION = "ap-northeast-2"
@@ -820,6 +820,189 @@ def cleanup_repo(
     return result
 
 
+QA_REPOSITORY = "guswls3028-art/academy-backend"
+QA_REPOS = {
+    "academy-api": "api", "academy-ai-worker-cpu": "ai", "academy-tools-worker": "tools",
+    "academy-messaging-worker": "messaging", "academy-base": "base",
+}
+QA_TAG = re.compile(r"qa-pr-([1-9][0-9]*)-([0-9a-f]{40})-run-([1-9][0-9]*)-([1-9][0-9]*)")
+
+
+def _qa_github(path):
+    result = subprocess.run(
+        ["gh", "api", "--hostname", "github.com", f"repos/{QA_REPOSITORY}/{path}"],
+        check=True, timeout=20, capture_output=True, text=True, encoding="utf-8",
+    )
+    return json.loads(result.stdout)
+
+
+def _qa_immutable(repo):
+    rows = aws_service("ecr", "describe-repositories", "--registry-id", ACCOUNT_ID,
+                       "--repository-names", repo)["repositories"]
+    row, = rows
+    return (
+        row["repositoryName"] == repo and row["registryId"] == ACCOUNT_ID
+        and row["imageTagMutability"] == "IMMUTABLE_WITH_EXCLUSION"
+        and row["imageTagMutabilityExclusionFilters"] == [{"filterType": "WILDCARD", "filter": "latest"}]
+    )
+
+
+def _qa_time(value):
+    return parse_pushed_at({"imagePushedAt": value})
+
+
+def _qa_run_complete(tag, images, cutoff, pr_cache):
+    """Bind every pushed service to a successful, expired candidate attempt."""
+    pr, sha, run, attempt = QA_TAG.fullmatch(tag).groups()
+    if pr not in pr_cache:
+        pull = _qa_github(f"pulls/{pr}")
+        commits = set()
+        if (pull["number"] == int(pr) and pull["state"] == "closed"
+                and pull["base"]["ref"] == "main"
+                and pull["base"]["repo"]["full_name"] == pull["head"]["repo"]["full_name"] == QA_REPOSITORY
+                and _qa_time(pull["closed_at"]) < cutoff and 0 < pull["commits"] <= 100):
+            commits = {c["sha"] for c in _qa_github(f"pulls/{pr}/commits?per_page=100")}
+            if len(commits) != pull["commits"]:
+                return False
+        pr_cache[pr] = commits
+    if sha not in pr_cache[pr]:
+        return False
+    path = f"actions/runs/{run}"
+    result = _qa_github(path)
+    if not (
+        result["id"] == int(run) and result["run_attempt"] == int(attempt)
+        and result["event"] == "workflow_dispatch" and result["head_branch"] == "main"
+        and result["repository"]["full_name"] == QA_REPOSITORY
+        and result["path"] == ".github/workflows/candidate-build-only.yml"
+        and result["status"] == "completed" and result["conclusion"] == "success"
+    ):
+        return False
+    page = _qa_github(f"{path}/attempts/{attempt}/jobs?per_page=100")
+    jobs = {job["name"]: job for job in page["jobs"]}
+    if len(jobs) != page["total_count"] or len(jobs) != len(page["jobs"]):
+        return False
+    successes = {
+        name for name, job in jobs.items()
+        if job["status"] == "completed" and job["conclusion"] == "success"
+        and job["run_id"] == int(run) and job["run_attempt"] == int(attempt)
+        and _qa_time(job["completed_at"]) < cutoff
+    }
+    prefix = "Push and scan immutable QA "
+    if not {"Verify complete QA image set", "Require complete QA image receipt"} <= successes:
+        return False
+    if {name[len(prefix):] for name in successes if name.startswith(prefix)} != set(images):
+        return False
+    for service, image in images.items():
+        job = jobs[prefix + service]
+        if not _qa_time(job["started_at"]) <= parse_pushed_at(image) <= _qa_time(job["completed_at"]):
+            return False
+    return True
+
+
+def _qa_targets(runtime):
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=21)
+    groups = defaultdict(dict)
+    blocked = set()
+    for repo, service in QA_REPOS.items():
+        images = get_all_images(repo)
+        # A child of any index must stay protected even if its own tag is old.
+        if any(row.get("imageManifestMediaType") not in MANIFEST_TYPES for row in images):
+            continue
+        for image in images:
+            tags = image.get("imageTags", [])
+            for tag in tags:
+                if not QA_TAG.fullmatch(tag):
+                    continue
+                if (len(tags) != 1 or service in groups[tag]
+                        or image["registryId"] != ACCOUNT_ID or image["repositoryName"] != repo
+                        or image["imageDigest"] in runtime[repo]
+                        or parse_pushed_at(image) >= cutoff
+                        or ("lastRecordedPullTime" in image
+                            and _qa_time(image["lastRecordedPullTime"]) >= now - timedelta(days=7))):
+                    blocked.add(tag)
+                groups[tag][service] = image
+    targets = []
+    pr_cache = {}
+    selected_runs = 0
+    for tag, images in sorted(groups.items()):
+        if tag in blocked or not {"api", "ai", "tools"} <= images.keys():
+            continue
+        if _qa_run_complete(tag, images, cutoff, pr_cache):
+            for image in images.values():
+                targets.append({
+                    "registryId": image["registryId"],
+                    "repositoryName": image["repositoryName"],
+                    "imageDigest": image["imageDigest"],
+                    "imageTags": [tag],
+                    "imagePushedAt": image["imagePushedAt"],
+                    "lastRecordedPullTime": image.get("lastRecordedPullTime"),
+                    "imageManifestMediaType": image["imageManifestMediaType"],
+                })
+            # One tag per repository per run. Keep each ECR request within 100 IDs.
+            selected_runs += 1
+            if selected_runs == 100:
+                break
+    if not all(_qa_immutable(repo) for repo in sorted({row["repositoryName"] for row in targets})):
+        return []
+    return targets
+
+
+def retire_qa_candidates(plan_path: Path, execute: bool, runtime: dict) -> None:
+    """Weekly only. Never widen the preview or delete a candidate by digest."""
+    owner = os.environ["ACADEMY_DEPLOY_LOCK_OWNER"]
+    try:
+        targets = _qa_targets(runtime)
+    except (KeyError, ValueError, TypeError, AttributeError, OSError, subprocess.SubprocessError):
+        print("::warning::Incomplete QA eligibility evidence. Preserving QA images.")
+        targets = []
+    plan = {"owner": owner, "targets": targets}
+    if not execute:
+        with plan_path.open("x", encoding="utf-8") as output:
+            json.dump(plan, output, sort_keys=True)
+        print(f"  Expired QA preview: {len(targets)} exact tags")
+        for row in targets:
+            print(f"    {row['repositoryName']} {row['imageTags'][0]} {row['imageDigest']}")
+        return
+    if plan != json.loads(plan_path.read_text(encoding="utf-8")):
+        print("::warning::QA plan changed. Keeping all QA images for the next preview.")
+        return
+    if not targets:
+        return
+    require_cleanup_lock()
+    for repo in QA_REPOS:
+        rows = [row for row in targets if row["repositoryName"] == repo]
+        if not rows:
+            continue
+        current = {img["imageDigest"]: img for img in get_all_images(repo)}
+        if (not _qa_immutable(repo)
+                or any(img.get("imageManifestMediaType") not in MANIFEST_TYPES for img in current.values())
+                or any(current.get(row["imageDigest"], {}).get(k) != v for row in rows for k, v in row.items())):
+            raise RuntimeError(f"QA inventory changed for {repo}. Preserve remaining tags.")
+        expected = {(row["imageTags"][0], row["imageDigest"]) for row in rows}
+        # Tag-only deletion keeps any alias added after the immutable-tag check.
+        result = json.loads(aws_ecr(
+            "batch-delete-image", "--registry-id", ACCOUNT_ID, "--repository-name", repo,
+            "--image-ids", json.dumps([{"imageTag": row["imageTags"][0]} for row in rows]),
+        ))
+        confirmed = {(item["imageTag"], item["imageDigest"]) for item in result["imageIds"]}
+        if result.get("failures") or confirmed != expected or len(result["imageIds"]) != len(expected):
+            raise RuntimeError(f"Unconfirmed QA tag deletion in {repo}")
+        removed = {digest for _, digest in expected}
+        tags = {tag for tag, _ in expected}
+        for delay in (0, 2, 5):
+            if delay:
+                time.sleep(delay)
+            after = get_all_images(repo)
+            digests = {img["imageDigest"] for img in after}
+            if (current.keys() - removed <= digests and not removed & digests
+                    and not any(tags.intersection(img.get("imageTags", [])) for img in after)):
+                break
+        else:
+            raise RuntimeError(f"QA tag readback differs from the plan for {repo}")
+        print(f"  Verified {len(expected)} expired QA tag removal(s) for {repo}")
+
+
 def verify_repo(repo: str) -> dict:
     """Post-cleanup verification."""
     print(f"\n  {repo}:")
@@ -875,11 +1058,19 @@ Examples:
     group.add_argument("--execute", action="store_true", help="Actually delete images")
     group.add_argument("--verify", action="store_true", help="Post-cleanup verification")
     parser.add_argument("--repo", choices=REPOS, help="Single repo (default: all)")
+    parser.add_argument("--qa-plan", type=Path, help="Weekly workflow only: write or compare expired QA tag preview")
     parser.add_argument("--keep", type=int, default=10,
                         help="Number of sha- tagged images to keep per repo (default: 10)")
     args = parser.parse_args()
     if args.keep < 1:
         parser.error("--keep must be positive")
+    if args.qa_plan:
+        expected = f"{QA_REPOSITORY}/.github/workflows/weekly-ecr-cleanup.yml@refs/heads/main"
+        owner = f"weekly-cleanup:{os.getenv('GITHUB_RUN_ID')}:{os.getenv('GITHUB_RUN_ATTEMPT')}"
+        if (args.repo or args.verify or os.getenv("GITHUB_WORKFLOW_REF") != expected
+                or not re.fullmatch(r"weekly-cleanup:[1-9][0-9]*:[1-9][0-9]*", owner)
+                or os.getenv("ACADEMY_DEPLOY_LOCK_OWNER") != owner):
+            parser.error("--qa-plan requires the main weekly workflow and all repositories")
 
     repos = [args.repo] if args.repo else REPOS
 
@@ -930,6 +1121,9 @@ Examples:
             runtime_digests=runtime_protected[repo],
         )
         results.append(r)
+
+    if args.qa_plan:
+        retire_qa_candidates(args.qa_plan, args.execute, runtime_protected)
 
     # Summary
     print(f"\n{'=' * 60}")

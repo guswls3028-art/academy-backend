@@ -267,7 +267,7 @@ ECR is not a cost problem. It is an **operational safety problem**. **[COMPLETED
 | Current production | Images with `:latest` tag | Active deployment |
 | Recent rollback points | Newest 10 images bearing only recognized release SHA tags | Rollback capability |
 | Runtime and rollback | Active instance, launch template, Batch definition and successful release manifest digests | Running and recoverable deployments |
-| Other tags | Any QA, manual, unknown or mixed non-release tag on the digest | Digest deletion removes all aliases |
+| Other tags | QA, manual, unknown or mixed non-release tags remain outside digest deletion | Digest deletion removes all aliases |
 | Manifest children | Platform manifests referenced by any protected Index | Structural integrity |
 
 **Rule: NEVER delete a protected image. All cleanup operates on the complement of the protected set.**
@@ -292,6 +292,10 @@ Step 5: Check receipts and read back retained and removed digests.
 
 The release workflow runs ECR cleanup under its deployment lock. The weekly
 workflow also runs `scripts/v1/batch-jobdef-cleanup.py` under the shared lock.
+Only the main weekly workflow can retire
+[expired, completed QA tags](../operations/candidate-build-only.md#완료된-qa-태그의-주간-정리)
+through a separate tag-only plan. Manual dispatch with `preview_only` shows both
+plans without applying them.
 The Batch job only deregisters older ACTIVE revisions for the eight production
 video names in `CLEANUP_NAMES`. It checks the account, region, name and revision
 in each ARN, keeps the newest five per name and verifies the retained and

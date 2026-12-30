@@ -1974,6 +1974,177 @@ def test_ecr_receipts_and_readback_match_original_digests(monkeypatch):
         cleanup.cleanup_repo("academy-api", 10, True)
 
 
+@pytest.fixture
+def expired_qa(monkeypatch):
+    cleanup = _load_ecr_cleanup_module()
+    tag = "qa-pr-509-" + "a" * 40 + "-run-123-1"
+    inventory = {repo: [] for repo in cleanup.QA_REPOS}
+    runtime = {repo: set() for repo in cleanup.REPOS}
+    started = "2026-01-01T00:00:00Z"
+    finished = "2026-01-01T00:20:00Z"
+    jobs = []
+    for i, (repo, service) in enumerate(cleanup.QA_REPOS.items()):
+        if service in ("base", "messaging"):  # successful releases reused by this run
+            continue
+        inventory[repo].append({
+            "repositoryName": repo, "registryId": cleanup.ACCOUNT_ID,
+            "imageDigest": f"sha256:{i:064x}", "imageTags": [tag],
+            "imageManifestMediaType": cleanup.TYPE_DOCKER_MANIFEST,
+            "imagePushedAt": "2026-01-01T00:05:00Z",
+        })
+        jobs.append("Push and scan immutable QA " + service)
+    jobs.extend(["Verify complete QA image set", "Require complete QA image receipt"])
+    repository = {"full_name": cleanup.QA_REPOSITORY}
+    responses = {
+        "pulls/509": {
+            "number": 509, "state": "closed", "closed_at": finished, "commits": 1,
+            "head": {"repo": repository}, "base": {"repo": repository, "ref": "main"},
+        },
+        "pulls/509/commits?per_page=100": [{"sha": "a" * 40}],
+        "actions/runs/123": {
+            "id": 123, "event": "workflow_dispatch", "head_branch": "main",
+            "path": ".github/workflows/candidate-build-only.yml", "repository": repository,
+            "run_attempt": 1, "status": "completed", "conclusion": "success",
+        },
+        "actions/runs/123/attempts/1/jobs?per_page=100": {
+            "total_count": len(jobs),
+            "jobs": [dict(name=name, run_id=123, run_attempt=1, started_at=started, completed_at=finished,
+                          status="completed", conclusion="success") for name in jobs],
+        },
+    }
+    monkeypatch.setattr(cleanup, "_qa_github", responses.__getitem__)
+    monkeypatch.setattr(cleanup, "get_all_images", lambda repo: inventory[repo])
+    monkeypatch.setattr(cleanup, "_qa_immutable", lambda repo: True)
+    monkeypatch.setattr(cleanup.time, "sleep", lambda _: None)
+    monkeypatch.setattr(cleanup, "aws_ecr", lambda *args: pytest.fail("Unexpected ECR mutation"))
+    monkeypatch.setattr(cleanup, "require_cleanup_lock", lambda: None)
+    monkeypatch.setenv("ACADEMY_DEPLOY_LOCK_OWNER", "weekly-cleanup:22:1")
+    return cleanup, inventory, runtime, responses
+
+
+@pytest.mark.parametrize("change", [
+    "active", "aliased", "index", "wrong-account", "fresh-pull", "malformed-date", "late-push",
+    "partial", "open", "wrong-commit", "failed", "rerun", "missing-job", "mutable", "expired-api",
+])
+def test_weekly_qa_preserves_whole_run_if_one_image_or_proof_is_unsafe(expired_qa, change, monkeypatch, tmp_path):
+    cleanup, inventory, runtime, evidence = expired_qa
+    image = inventory["academy-api"][0]
+    if change == "active":
+        runtime["academy-api"].add(image["imageDigest"])
+    elif change == "aliased":
+        image["imageTags"].append("manual")
+    elif change == "index":
+        image["imageManifestMediaType"] = cleanup.TYPE_INDEX
+    elif change == "wrong-account":
+        image["registryId"] = "0" * 12
+    elif change == "fresh-pull":
+        image["lastRecordedPullTime"] = cleanup.datetime.now(cleanup.timezone.utc).isoformat()
+    elif change == "malformed-date":
+        image["imagePushedAt"] = "unknown"
+    elif change == "late-push":
+        image["imagePushedAt"] = "2026-01-02T00:05:00Z"
+    elif change == "partial":
+        inventory["academy-api"] = []
+    elif change == "open":
+        evidence["pulls/509"]["state"] = "open"
+    elif change == "wrong-commit":
+        evidence["pulls/509/commits?per_page=100"] = [{"sha": "b" * 40}]
+    elif change == "failed":
+        evidence["actions/runs/123"]["conclusion"] = "failure"
+    elif change == "rerun":
+        evidence["actions/runs/123"]["run_attempt"] = 2
+    elif change == "missing-job":
+        evidence["actions/runs/123/attempts/1/jobs?per_page=100"]["jobs"].pop()
+    elif change == "mutable":
+        monkeypatch.setattr(cleanup, "_qa_immutable", lambda repo: False)
+    elif change == "expired-api":
+        monkeypatch.setattr(cleanup, "_qa_github", lambda path: (_ for _ in ()).throw(OSError()))
+    plan = tmp_path / "qa.json"
+    cleanup.retire_qa_candidates(plan, False, runtime)
+    assert json.loads(plan.read_text())["targets"] == []
+
+
+def test_weekly_qa_rechecks_digest_and_only_deletes_the_planned_tags(expired_qa, tmp_path, monkeypatch):
+    cleanup, inventory, runtime, _ = expired_qa
+    plan = tmp_path / "qa.json"
+    cleanup.retire_qa_candidates(plan, False, runtime)
+    assert len(json.loads(plan.read_text())["targets"]) == 3
+    original = inventory["academy-api"][0]["imageDigest"]
+    inventory["academy-api"][0]["imageDigest"] = "sha256:" + "f" * 64
+    cleanup.retire_qa_candidates(plan, True, runtime)
+    inventory["academy-api"][0]["imageDigest"] = original
+    removed = []
+
+    def remove(command, *args):
+        assert command == "batch-delete-image"
+        repo = args[args.index("--repository-name") + 1]
+        row, = inventory[repo]
+        tag, = row["imageTags"]
+        assert json.loads(args[args.index("--image-ids") + 1]) == [{"imageTag": tag}]
+        inventory[repo] = []
+        removed.append(repo)
+        return json.dumps({"imageIds": [{"imageTag": tag, "imageDigest": row["imageDigest"]}], "failures": []})
+
+    monkeypatch.setattr(cleanup, "aws_ecr", remove)
+    cleanup.retire_qa_candidates(plan, True, runtime)
+    assert sorted(removed) == ["academy-ai-worker-cpu", "academy-api", "academy-tools-worker"]
+
+
+@pytest.mark.parametrize("change", ["partial", "wrong-pair", "still-present", "new-alias"])
+def test_weekly_qa_aborts_on_late_drift_or_incomplete_response(expired_qa, tmp_path, monkeypatch, change):
+    cleanup, inventory, runtime, _ = expired_qa
+    plan = tmp_path / "qa.json"
+    cleanup.retire_qa_candidates(plan, False, runtime)
+    attempts = []
+
+    def mutate_after_plan():
+        if change == "new-alias":
+            inventory["academy-api"][0]["imageTags"].append("new-alias")
+
+    def remove(command, *args):
+        attempts.append(args[args.index("--repository-name") + 1])
+        row = inventory["academy-api"][0]
+        if change == "partial":
+            return '{"imageIds":[],"failures":[]}'
+        return json.dumps({"imageIds": [{
+            "imageTag": row["imageTags"][0],
+            "imageDigest": "sha256:" + "e" * 64 if change == "wrong-pair" else row["imageDigest"],
+        }], "failures": []})
+
+    monkeypatch.setattr(cleanup, "require_cleanup_lock", mutate_after_plan)
+    monkeypatch.setattr(cleanup, "aws_ecr", remove)
+    with pytest.raises(RuntimeError):
+        cleanup.retire_qa_candidates(plan, True, runtime)
+    assert attempts == ([] if change == "new-alias" else ["academy-api"])
+
+
+def test_only_main_weekly_cleanup_can_use_the_same_qa_plan(monkeypatch, tmp_path):
+    import yaml
+
+    cleanup = _load_ecr_cleanup_module()
+    weekly = yaml.safe_load(WEEKLY_CLEANUP_WORKFLOW.read_text(encoding="utf-8"))
+    for permission in ("actions", "pull-requests"):
+        assert weekly["permissions"][permission] == "read"
+    plans = [step for step in weekly["jobs"]["cleanup"]["steps"] if "--qa-plan" in step.get("run", "")]
+    assert len(plans) == 2
+    assert "--dry-run" in plans[0]["run"] and "--execute" in plans[1]["run"]
+    assert all(step["run"].endswith('--qa-plan "$RUNNER_TEMP/qa-plan.json"') for step in plans)
+    assert all(step["env"]["GH_TOKEN"] == "${{ github.token }}" for step in plans)
+    for step in weekly["jobs"]["cleanup"]["steps"]:
+        if "--execute" in step.get("run", ""):
+            assert "!inputs.preview_only" in step["if"]
+    assert "--qa-plan" not in DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", cleanup.QA_REPOSITORY + "/.github/workflows/weekly-ecr-cleanup.yml@refs/heads/main")
+    monkeypatch.setenv("GITHUB_RUN_ID", "22")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("ACADEMY_DEPLOY_LOCK_OWNER", "ci-deploy:22:1")
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--execute", "--qa-plan", str(tmp_path / "preview.json")])
+    monkeypatch.setattr(cleanup, "require_cleanup_lock", lambda: pytest.fail("acquired lock"))
+    with pytest.raises(SystemExit) as exc:
+        cleanup.main()
+    assert exc.value.code == 2
+
+
 def test_ecr_partial_delete_failure_is_counted(monkeypatch) -> None:
     cleanup = _load_ecr_cleanup_module()
     monkeypatch.setattr(
