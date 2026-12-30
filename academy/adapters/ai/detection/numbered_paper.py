@@ -190,6 +190,16 @@ def _workbook(doc, first, stop):
             events = [(r.y, r, mark[0]) for r, mark in markers if left <= r.x < right]
             events.extend((r.y, r, None) for r in heads)
             events.sort(key=lambda event: event[0])
+            # A long two-column question can finish in the opposite
+            # column before the next numbered stem. Never discard it.
+            if not single:
+                stop_y = events[0][0] - 5 if events else h * .93
+                leading = [r for r in body if left <= r.x < right and r.y < stop_y]
+                if leading:
+                    if (not items or items[-1].day != day or items[-1].body[-1][0] < i - 1
+                            or leading[0].y > h * .18 or any(r.right > right for r in leading)):
+                        return []
+                    items[-1].body.append((i, left, h * .068, right, stop_y))
             for j, (y, row, number) in enumerate(events):
                 y0 = y - 5
                 y1 = events[j + 1][0] - 5 if j + 1 < len(events) else h * .93

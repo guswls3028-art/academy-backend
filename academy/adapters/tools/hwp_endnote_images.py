@@ -216,7 +216,9 @@ def _collect_endnote_numbers(records) -> list[int]:
         if tag != _CTRL_HEADER_TAG or len(payload) < 8 or payload[:4] != _ENDNOTE_CHID:
             continue
         number = struct.unpack_from("<I", payload, 4)[0]
-        if 0 < number <= 999 and number not in numbers:
+        if 0 < number <= 999:
+            if number in numbers:
+                raise ValueError("Duplicate HWP endnote number")
             numbers.append(int(number))
     return numbers
 
@@ -1297,8 +1299,9 @@ def extract_hwp_endnotes(
             if include_problem_reconstruction:
                 problem_contents.extend(_collect_hwp_question_contents(iter(records), styles))
             for number in _collect_endnote_numbers(iter(records)):
-                if number not in control_numbers:
-                    control_numbers.append(number)
+                if number in control_numbers:
+                    raise ValueError("Duplicate HWP endnote number")
+                control_numbers.append(number)
         streams = _bindata_streams_by_id(ole)
         visuals: list[HwpEndnoteVisual] = []
         paired_visuals: list[HwpEndnoteVisual] = []
