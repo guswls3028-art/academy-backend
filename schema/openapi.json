@@ -19446,6 +19446,12 @@
       },
       "QuestionImageList": {
         "properties": {
+          "can_add": {
+            "type": "boolean"
+          },
+          "explanation_uses_problem_source": {
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/QuestionImageRow"
@@ -19463,6 +19469,8 @@
           }
         },
         "required": [
+          "can_add",
+          "explanation_uses_problem_source",
           "items",
           "sources",
           "status"
@@ -19473,6 +19481,10 @@
         "properties": {
           "explanation_image_url": {
             "type": "string"
+          },
+          "explanation_page_index": {
+            "nullable": true,
+            "type": "integer"
           },
           "id": {
             "type": "integer"
@@ -19492,6 +19504,7 @@
         },
         "required": [
           "explanation_image_url",
+          "explanation_page_index",
           "id",
           "image_version",
           "number",

@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndStaff
+from apps.domains.exams.services.image_review import apply_image_review, image_targets, review_status
 from apps.domains.exams.views.question_images import image_version
 from apps.domains.exams.models import (
     AnswerKey,
@@ -92,6 +93,12 @@ class ExamSegmentationReviewView(APIView):
             for item in proposals
             if isinstance(item.region_meta, dict)
         ]
+        existing_numbers = []
+        if any(meta.get("image_review_stamp") for meta in proposal_meta):
+            _, editable, stamp = image_targets(exam)
+            if any(meta.get("image_review_stamp") != stamp for meta in proposal_meta):
+                return Response({"detail": "기존 문항이 변경됐습니다. 원본을 다시 확인해 주세요."}, status=409)
+            existing_numbers = sorted(editable)
         paired_source_status = next(
             (
                 str(meta.get("paired_source_status") or "")
@@ -111,7 +118,8 @@ class ExamSegmentationReviewView(APIView):
         return Response(
             {
                 "exam_id": int(exam.id),
-                "status": exam.segmentation_status,
+                "status": review_status(exam),
+                "existing_question_numbers": existing_numbers,
                 "grading_mode": exam.grading_mode,
                 "choice_question_count": exam.choice_question_count,
                 "source_filename": exam.source_filename,
@@ -141,6 +149,7 @@ class ExamSegmentationReviewView(APIView):
                         "detected_number": item.detected_number,
                         "quality_flags": (item.region_meta or {}).get("quality_flags", []),
                         "page_index": item.page_index,
+                        "explanation_page_index": (item.region_meta or {}).get("explanation_page_index"),
                         "included": item.included,
                         "engine": item.engine,
                         "problem_crop_ratio": item.problem_crop_ratio,
@@ -152,7 +161,8 @@ class ExamSegmentationReviewView(APIView):
                         "problem_image_url": proposal_url(item.problem_image_key),
                         "explanation_text": item.explanation_text,
                         "explanation_text_requires_review": bool(
-                            item.explanation_text and not item.explanation_image_key
+                            item.explanation_text and (not item.explanation_image_key
+                                                       or (item.region_meta or {}).get("manual_explanation"))
                         ),
                         "explanation_image_url": proposal_url(item.explanation_image_key),
                         "source_render_mode": str(
@@ -261,7 +271,7 @@ class ExamSegmentationApproveView(APIView):
         ).first()
         if not exam_snapshot:
             return Response({"detail": "시험을 찾을 수 없습니다."}, status=404)
-        if exam_snapshot.segmentation_status != Exam.SegmentationStatus.REVIEW_REQUIRED:
+        if review_status(exam_snapshot) != Exam.SegmentationStatus.REVIEW_REQUIRED:
             return Response(
                 {"detail": "검수 대기 중인 시험만 확정할 수 있습니다."},
                 status=status.HTTP_409_CONFLICT,
@@ -344,13 +354,8 @@ class ExamSegmentationApproveView(APIView):
                 ).first()
                 if not exam:
                     raise ValidationError({"items": "시험을 찾을 수 없습니다."})
-                if exam.segmentation_status != Exam.SegmentationStatus.REVIEW_REQUIRED:
+                if review_status(exam) != Exam.SegmentationStatus.REVIEW_REQUIRED:
                     raise ValidationError({"items": "검수 상태가 변경되었습니다."})
-                if ExamQuestion.objects.filter(sheet__exam=exam).exists():
-                    raise ValidationError(
-                        {"items": "이미 확정된 문항이 있어 덮어쓰지 않았습니다."}
-                    )
-
                 proposals = list(
                     ExamQuestionProposal.objects.select_for_update()
                     .filter(exam=exam)
@@ -384,6 +389,16 @@ class ExamSegmentationApproveView(APIView):
                     raise ValidationError({"items": "한 문항 이상 포함해 주세요."})
                 if len(numbers) != len(set(numbers)):
                     raise ValidationError({"items": "문항 번호가 중복되었습니다."})
+
+                refresh = any((p.region_meta or {}).get("image_review_stamp") for p in proposals)
+                if refresh:
+                    if request.data.get("review_existing_images") is not True or staged_problem_keys:
+                        raise ValidationError({"items": "기존 문항의 이미지 변경을 확인해 주세요."})
+                    total = apply_image_review(exam, proposals, selected, versions, expected_prefix)
+                    return Response({"exam_id": exam.pk, "status": exam.segmentation_status,
+                                     "total_questions": total})
+                if request.data.get("review_existing_images") or ExamQuestion.objects.filter(sheet__exam=exam).exists():
+                    raise ValidationError({"items": "이미 확정된 문항이 있어 덮어쓰지 않았습니다."})
 
                 total = len(selected)
                 if "reviewed_grading_mode" in request.data and (
@@ -515,7 +530,8 @@ class ExamSegmentationApproveView(APIView):
                         score=(base_cents + int(index <= extra_cents)) / 100,
                     )
                     explanation_text = (
-                        proposal.explanation_text if include_explanation_text else ""
+                        proposal.explanation_text if include_explanation_text
+                        and not (proposal.region_meta or {}).get("manual_explanation") else ""
                     )
                     if explanation_text or proposal.explanation_image_key:
                         QuestionExplanation.objects.create(

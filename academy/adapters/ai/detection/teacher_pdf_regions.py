@@ -117,9 +117,8 @@ def _append(entry, page, rows, figures, bounds):
         entry["text"] = "\n".join([entry["text"], *(b.text for b in body)]).strip()[:2000]
 
 
-def _parts(page, lines, heads, entries, day, section, start, fitz):
+def _parts(page, lines, heads, entries, day, section, start, fitz, kind):
     width, height = page.rect.width, page.rect.height
-    kind = heads[0].kind
     # The exam frame encloses two columns. Workbooks use a running banner,
     # marginal day tabs and either two explanations or three vocabulary columns.
     edges = (.03, .5, .97) if kind == "exam" else (
@@ -174,6 +173,7 @@ def detect_teacher_pdf(local_path: str) -> list[dict]:
     start = day = None
     section = 1
     tables = {}
+    previous_kind = None
     with fitz.open(local_path) as doc:
         for page in doc:
             width, height = page.rect.width, page.rect.height
@@ -189,6 +189,12 @@ def detect_teacher_pdf(local_path: str) -> list[dict]:
                 day, section = label, 1
             heads = list(_headings(lines, width, height, day))
             if not heads:
+                # A continuation can occupy a whole page without another
+                # numbered solution. _parts requires consecutive, full prior
+                # columns and text at the top of this one. Skip answer forms.
+                if (entries and previous_kind and entries[-1]["day"] == day
+                        and not any("OMR" in b.text.upper() for b in lines if b.y0 < height * .15)):
+                    _parts(page, lines, [], entries, day, section, start, fitz, previous_kind)
                 continue
             kind = heads[0].kind
             if any(h.kind != kind for h in heads):
@@ -208,7 +214,8 @@ def detect_teacher_pdf(local_path: str) -> list[dict]:
                 if table is None or (kind == "exam" and len(table) < 2):
                     return []
                 tables[day] = table
-            section = _parts(page, lines, heads, entries, day, section, start, fitz)
+            section = _parts(page, lines, heads, entries, day, section, start, fitz, kind)
+            previous_kind = kind
 
     # Check sequence and any independent printed key before pairing. Never
     # synthesize missing entries, silently renumber, or guess ambiguous answers.

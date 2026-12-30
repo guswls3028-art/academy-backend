@@ -211,3 +211,17 @@ def test_independent_teacher_storage_failure_keeps_other_image_and_warns(
         assert e["image_key"] in saved and not e.get("source_attachment_image_key")
         assert e["source_render_mode"] == expected_mode
     assert len({e["image_key"] for e in review["explanations"]}) == (1 if fail == "/explanations/" else 5)
+
+
+def test_right_column_leading_choices_stay_with_previous_question(tmp_path, monkeypatch):
+    doc = fitz.open()
+    p = page(doc, 3)
+    text(p, 42, 110, "01  Question", (.2, .3, .6))
+    text(p, 42, 690, "First option")
+    text(p, 311, 104, "Second option", (1, 0, 0))
+    text(p, 311, 175, "02  Next question", (.3, .1, .6))
+    text(p, 311, 244, "First option")
+    result, saved = run(doc, tmp_path, monkeypatch)
+    one, two = [saved[key] for key in result["question_image_keys"].values()]
+    assert np.any(np.all(one == [0, 0, 255], axis=2))
+    assert not np.any(np.all(two == [0, 0, 255], axis=2))

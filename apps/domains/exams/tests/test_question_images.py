@@ -121,3 +121,19 @@ class QuestionImageTests(TestCase):
         self.tenant = Tenant.objects.create(code="other", name="Other", is_active=True)
         TenantMembership.ensure_active(tenant=self.tenant, user=self.user, role="admin")
         self.assertIn(self.save_image(number=2).status_code, (403, 404))
+
+    @patch("apps.domains.ai.contracts.dispatch_job")
+    def test_manual_image_never_confirms_unreviewed_text(self, _dispatch):
+        self.exam.segmentation_status = "review_required"
+        self.exam.save()
+        p = ExamQuestionProposal.objects.create(exam=self.exam, number=1, position=1, engine="text",
+                                               explanation_text="Unverified automatic explanation")
+        self.assertEqual(self.save_image("explanation", **self.target()).status_code, 200)
+        p.refresh_from_db()
+        self.assertFalse(p.explanation_text)
+        approved = self.request({"items": [{"number": 1, **self.target()}]}, approve=True)
+        self.assertEqual(approved.status_code, 200, approved.data)
+        solution = ExamQuestion.objects.get(sheet__exam=self.exam).explanation
+        self.assertEqual(solution.text, "")
+        self.assertEqual(solution.source, "manual")
+        self.assertTrue(solution.image_key)

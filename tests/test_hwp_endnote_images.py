@@ -771,3 +771,24 @@ def test_hwpx_styled_heading_is_not_part_of_problem(tmp_path):
     assert content.paragraphs == ("\ufff67which\ufff60 one?",)
     result = extract_hwpx_endnotes(str(path), include_problem_reconstruction=True, include_paired_reconstruction=True)
     assert len(result.problem_visuals) == len(result.paired_visuals) == 1
+
+
+def test_text_only_legacy_hwp_preserves_paired_notes_without_embedded_pictures(monkeypatch):
+    from academy.application.use_cases.ai.pipelines import hwp_question_pipeline as pipe
+
+    visual = HwpEndnoteVisual(1, b"teacher note", 1200, 600, 0, "source_content_reconstruction")
+    question = HwpEndnoteVisual(1, b"body", 1200, 200, 0, "source_body_reconstruction")
+    extracted = HwpEndnoteExtraction(control_numbers=(1,), visuals=(), paired_visuals=(visual,),
+                                     problem_visuals=(question,))
+    monkeypatch.setattr(pipe, "extract_document_endnotes", lambda *a, **k: extracted)
+    stored = {}
+    monkeypatch.setattr(pipe, "upload_fileobj_to_r2_storage",
+                        lambda **k: stored.update({k["key"]: k["fileobj"].read()}))
+    job = AIJob.new(type="question_segmentation", payload={"exam_id": "1", "filename": "text.hwp"})
+    result = run_hwp_question_pipeline(job=job, local_path="noop", payload=job.payload,
+                                       tenant_id="7", record_progress=lambda *a, **k: None).result
+    assert stored[result["explanations"][0]["image_key"]] == b"teacher note"
+    assert stored[result["question_image_keys"][1]] == b"body"
+    record = (71, 2, b"  ne" + struct.pack("<I", 1))
+    with pytest.raises(ValueError, match="Duplicate"):
+        _collect_endnote_numbers([record, record])

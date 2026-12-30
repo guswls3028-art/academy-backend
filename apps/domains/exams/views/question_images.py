@@ -17,6 +17,7 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import TenantResolvedAndStaff
 from apps.domains.exams.models import Exam, ExamAsset, ExamQuestion, ExamQuestionProposal, QuestionExplanation
+from apps.domains.exams.services.image_review import review_status
 from apps.domains.exams.services.segmentation_sources import source_keys
 from apps.domains.exams.services.template_resolver import assert_template_editable, resolve_structure_exam
 from apps.domains.exams.views.exam_image_upload_view import validate_exam_image
@@ -56,7 +57,7 @@ def _exam(request, exam_id, *, lock=False):
 
 
 def _items(exam, *, lock=False):
-    if exam.segmentation_status == Exam.SegmentationStatus.REVIEW_REQUIRED:
+    if review_status(exam) == Exam.SegmentationStatus.REVIEW_REQUIRED:
         qs = exam.question_proposals.all()
     else:
         qs = ExamQuestion.objects.filter(sheet__exam=exam).select_related("explanation")
@@ -135,6 +136,9 @@ def _save(exam, data, key, kind):
         if kind == "problem":
             item.problem_image_key = key
         else:
+            # A replacement is not confirmation of the previously extracted text.
+            item.explanation_text = ""
+            item.match_confidence = None
             item.explanation_image_key = key
             meta["manual_explanation"] = True
             meta["explanation_missing"] = False
@@ -150,7 +154,7 @@ def _save(exam, data, key, kind):
             question=item, defaults={"image_key": key, "source": QuestionExplanation.Source.MANUAL,
                                      "match_confidence": None},
         )
-    return {"id": item.id, "number": item.number, "status": exam.segmentation_status}
+    return {"id": item.id, "number": item.number, "status": review_status(exam)}
 
 
 class QuestionImagesView(APIView):
@@ -166,9 +170,12 @@ class QuestionImagesView(APIView):
         responses={
             (200, "application/json"): inline_serializer("QuestionImageList", fields={
                 "status": serializers.CharField(), "sources": serializers.ListField(child=serializers.CharField()),
+                "explanation_uses_problem_source": serializers.BooleanField(),
+                "can_add": serializers.BooleanField(),
                 "items": inline_serializer("QuestionImageRow", many=True, fields={
                     "id": serializers.IntegerField(), "number": serializers.IntegerField(),
                     "page_index": serializers.IntegerField(), "image_version": serializers.CharField(),
+                    "explanation_page_index": serializers.IntegerField(allow_null=True),
                     "problem_image_url": serializers.CharField(), "explanation_image_url": serializers.CharField(),
                 }),
             }),
@@ -196,10 +203,16 @@ class QuestionImagesView(APIView):
             return ""
 
         return Response({
-            "status": exam.segmentation_status, "sources": list(sources),
+            "status": review_status(exam), "sources": list(sources),
+            "explanation_uses_problem_source": bool(sources.get("problem") and
+                                                    sources.get("problem") == sources.get("explanation")),
+            "can_add": (exam.exam_type == Exam.ExamType.REGULAR
+                        and exam.segmentation_status != Exam.SegmentationStatus.READY
+                        and not pdf_extract_exam_validation_error(tenant=exam.tenant, exam_id=exam.id, adding_image=True)),
             "items": [
                 {"id": item.id, "number": item.number, "image_version": image_version(item),
                  "problem_image_url": url(_keys(item)[0]), "explanation_image_url": url(_keys(item)[1]),
+                 "explanation_page_index": (item.region_meta or {}).get("explanation_page_index"),
                  "page_index": getattr(item, "page_index", (item.region_meta or {}).get("page_index", 0))}
                 for item in _items(exam)
             ],
