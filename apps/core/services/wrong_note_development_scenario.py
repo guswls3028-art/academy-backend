@@ -1092,7 +1092,7 @@ def verify_jsw_photo_marks(staff, student, homework, target, root, day, first):
             "Photo mark positions or score changed after reload")
 
 
-def verify_jsw_retake_report(staff, student, tenant, enrollment):
+def verify_jsw_retake_report(staff, student, tenant, enrollment, peer):
     """Replay the historical attendance-only roster and first-sitting corrections."""
     from django.utils import timezone
     from apps.domains.attendance.models import Attendance
@@ -1131,6 +1131,15 @@ def verify_jsw_retake_report(staff, student, tenant, enrollment):
             and [row["correct"] for row in initial["questions"]] == [None, False]
             and not ExamEnrollment.objects.filter(exam=exam).exists(), "Legacy report invented a grade or assignment")
     api(student, "GET", own, 404)
+    ExamEnrollment.objects.create(exam=exam, enrollment=peer)
+    detail = api(staff, "GET", "results/admin/student-grades/",
+                 params={"student_id": enrollment.student_id, "include_exam_corrections": 1})
+    row, = [item for item in detail["exams"] if item["exam_id"] == exam.pk]
+    require(row["correction"] is None, "Retained score exposed a decision outside the updated assignment")
+    api(staff, "PATCH", f"results/admin/sessions/{lesson.pk}/score-correction/", 400, json={
+        "enrollment_id": enrollment.pk, "source_type": "exam", "source_id": exam.pk,
+        "completed": True, "note": "합성 배정 변경", "expected_updated_at": None,
+    })
     ExamEnrollment.objects.create(exam=exam, enrollment=enrollment)
     require(api(student, "GET", own)["questions"][0]["correct"] is None, "Pending first answer reported as graded")
     mark(0, "manual_grid", True)
@@ -1194,7 +1203,7 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
         require(exam_report["status"] == "ready" and exam_report["rounds"] == teacher_report["rounds"]
                 and exam_report["trends"][-1]["score"] == exam.max_score
                 and exam_report["questions"][0]["class"]["rate"] is None, "Student report differs")
-        verify_jsw_retake_report(staff, student, tenant, enrollment)
+        verify_jsw_retake_report(staff, student, tenant, enrollment, peer)
         inbox = api(student, "GET", messages)["messages"]
         require(len(inbox) == 1 and inbox[0]["body"] == message["body"], "Missing private teacher message")
         api(student, "POST", chat + f"rooms/{room}/read/", json={"message_id": sent["id"]})
