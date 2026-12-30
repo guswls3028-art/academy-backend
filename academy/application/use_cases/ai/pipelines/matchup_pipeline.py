@@ -938,7 +938,7 @@ def _filter_questions_by_min_area(
     before_filter = len(questions)
     kept: List[Dict[str, Any]] = []
     rejected = 0
-    image_cache: Dict[str, Any] = {}
+    page_areas: Dict[str, int] = {}
 
     for q in questions:
         try:
@@ -951,15 +951,12 @@ def _filter_questions_by_min_area(
             if not image_path or bbox is None:
                 kept.append(q)
                 continue
-            if image_path not in image_cache:
-                image_cache[image_path] = _cv2_for_area.imread(image_path)
-            img = image_cache[image_path]
-            if img is None:
-                kept.append(q)
-                continue
-            ih, iw = img.shape[:2]
+            if image_path not in page_areas:
+                img = _cv2_for_area.imread(image_path)
+                page_areas[image_path] = img.shape[0] * img.shape[1] if img is not None else 0
+                del img
             _, _, w, h = bbox
-            page_area = ih * iw
+            page_area = page_areas[image_path]
             box_area = w * h
             if page_area > 0 and (box_area / page_area) < min_ratio:
                 rejected += 1
@@ -2927,6 +2924,7 @@ def _upload_cropped_images(
     import os as _os
     import tempfile as _tempfile
     import uuid as _uuid
+    from academy.adapters.ai.detection.page_reader import page_reader
 
     try:
         from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
@@ -2944,12 +2942,14 @@ def _upload_cropped_images(
     if isinstance(paper_type_summary, dict):
         primary_paper_type = str(paper_type_summary.get("primary") or "")
     default_column_count = _column_count_for_paper_type(primary_paper_type)
-    next_crop_top_limits = _next_crop_top_limits(questions)
+    padding_enabled = os.environ.get("MATCHUP_OVER_CROP_PADDING", "0") == "1"
+    next_crop_top_limits = _next_crop_top_limits(questions) if padding_enabled else {}
+    read_page = page_reader()
 
     for q_idx, q in enumerate(questions):
         processed = q_idx + 1
         try:
-            img = cv2.imread(q["image_path"])
+            img = read_page(q["image_path"])
             if img is None:
                 continue
 
@@ -2964,7 +2964,7 @@ def _upload_cropped_images(
                 # 추가 directive: '2분할 / 4분할 자료에서 다른 문항 침범 X'.
                 # ENV flag default off → T1 점진 → T2.
                 meta = q.get("meta_extra") or {}
-                if (os.environ.get("MATCHUP_OVER_CROP_PADDING", "0") == "1"
+                if (padding_enabled
                         and not q.get("_related_crops")
                         and "printed_grid" not in (meta.get("segmentation_flags") or [])
                         and not (meta.get("photo_ocr_grounded") or meta.get("photo_divider_clipped"))):
@@ -3030,20 +3030,27 @@ def _upload_cropped_images(
 
             r2_key = f"{artifact_prefix}problems/{uuid_prefix}/{q['number']}.png"
 
+            png = buf.tobytes()
             upload_fileobj_to_r2_storage(
-                fileobj=io.BytesIO(buf.tobytes()),
+                fileobj=io.BytesIO(png),
                 key=r2_key,
                 content_type="image/png",
             )
             q["image_key"] = r2_key
 
             # 이미지 임베딩용 임시 파일 (cropped 영역 PNG)
+            tmp_path = None
             try:
-                fd, tmp_path = _tempfile.mkstemp(suffix=".png", prefix="matchup_crop_")
-                _os.close(fd)
-                cv2.imwrite(tmp_path, img)
+                with _tempfile.NamedTemporaryFile(suffix=".png", prefix="matchup_crop_", delete=False) as tmp:
+                    tmp_path = tmp.name
+                    tmp.write(png)
                 q["cropped_image_path"] = tmp_path
             except Exception:
+                if tmp_path:
+                    try:
+                        _os.unlink(tmp_path)
+                    except OSError:
+                        logger.warning("Crop temp cleanup failed for job %s", job_id)
                 q["cropped_image_path"] = q["image_path"]
 
         except Exception:
