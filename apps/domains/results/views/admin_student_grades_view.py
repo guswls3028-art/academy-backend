@@ -57,6 +57,13 @@ class AdminStudentGradesView(APIView):
     """
     permission_classes = [IsAuthenticated, IsTeacherOrAdmin]
 
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.query_params.get("include_exam_corrections") == "1":
+            from apps.core.permissions import TenantResolvedAndStaff
+            permissions.append(TenantResolvedAndStaff())
+        return permissions
+
     def get(self, request):
         student_id = request.query_params.get("student_id")
         if not student_id:
@@ -284,6 +291,11 @@ class AdminStudentGradesView(APIView):
             })
 
         exam_trend, exam_summary = _build_exam_progression(exam_list)
+        if request.query_params.get("include_exam_corrections") == "1":
+            from apps.support.results.student_exam_corrections import attach_student_exam_corrections
+            attach_student_exam_corrections(
+                tenant=tenant, exams=exam_list, history=exam_rows, results=results,
+            )
 
         # ── 과제 성적 ──
         hw_scores = list(homework_scores_for_grades(

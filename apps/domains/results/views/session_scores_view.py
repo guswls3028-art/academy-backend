@@ -67,6 +67,10 @@ from apps.support.omr.score_shape import get_exam_score_shape
 from apps.support.progress.session_calculator_dependencies import (
     get_exam_target_enrollment_pairs_for_session,
 )
+from apps.domains.results.utils.initial_exam_score import (
+    load_initial_exam_scores,
+    project_initial_exam_score,
+)
 from apps.domains.results.serializers.session_scores import (
     AssessmentCorrectionUpdateSerializer,
     SessionScoreRowSerializer,
@@ -1280,6 +1284,10 @@ class SessionScoreCorrectionView(APIView):
                 id=source_id,
                 tenant=tenant,
             )
+            if (enrollment_id, source_id) not in get_exam_target_enrollment_pairs_for_session(
+                session=session, enrollment_ids=[enrollment_id],
+            ):
+                raise ValidationError({"source_id": "현재 이 학생에게 배정된 시험이 아닙니다."})
             # Lock only the representative Result row. Joining the nullable
             # attempt FK here makes PostgreSQL reject FOR UPDATE because the
             # nullable side of an outer join cannot be locked.
@@ -1298,7 +1306,7 @@ class SessionScoreCorrectionView(APIView):
                 if result and result.attempt and isinstance(result.attempt.meta, dict)
                 else {}
             )
-            if result is None or attempt_meta.get("status") == "NOT_SUBMITTED":
+            if result is None:
                 raise ValidationError(
                     {"source_id": "점수가 입력된 시험만 오답 확인 상태를 바꿀 수 있습니다."}
                 )
@@ -1306,7 +1314,18 @@ class SessionScoreCorrectionView(APIView):
                 raise ValidationError(
                     {"source_id": "서술형 채점을 완료한 뒤 오답 확인 상태를 바꿀 수 있습니다."}
                 )
-            score = _float_or_none(result.total_score)
+            # The visible grade and correction belong to the first sitting.
+            # Keep the locked representative result for change detection only.
+            initial = load_initial_exam_scores(exam_ids=[source_id], enrollment_ids=[enrollment_id])
+            projected = project_initial_exam_score(
+                state=initial.get((source_id, enrollment_id)),
+                fallback_score=result.total_score,
+                fallback_max_score=result.max_score,
+                fallback_not_submitted=attempt_meta.get("status") == "NOT_SUBMITTED",
+            )
+            if projected.not_submitted:
+                raise ValidationError({"source_id": "점수가 입력된 시험만 오답 확인 상태를 바꿀 수 있습니다."})
+            score = projected.total_score
             max_score = _float_or_none(exam.max_score)
             source_updated_at = result.updated_at
             source_fingerprint = exam_correction_fingerprint(

@@ -568,7 +568,34 @@ def verify_manual_grades(http, tenant, enrollment, lesson):
     require(corrected["cells"][str(second.pk)]["score"] == 45, "Corrected grade reload differs")
     other_progress.refresh_from_db()
     require(other_progress.updated_at == unchanged, "Single-row correction rewrote another student's progress")
+    verify_grade_detail(http, lesson, enrollment, exam, 95)
     return exam.pk
+
+
+def verify_grade_detail(http, lesson, enrollment, exam, expected_score):
+    path = "results/admin/student-grades/"
+
+    def read_row(**params):
+        detail = api(http, "GET", path, params={"student_id": enrollment.student_id, **params})
+        row, = [item for item in detail["exams"] if item["exam_id"] == exam.pk]
+        require((row["enrollment_id"], row["session_id"], row["total_score"]) == (enrollment.pk, lesson.pk, expected_score),
+                "Student grade identity or initial score differs")
+        return row
+
+    require("correction" not in read_row(), "Default grade report unexpectedly includes staff notes")
+    require(read_row(include_exam_corrections=1)["correction"]["correction_status"] == "PENDING",
+            "Student detail missing pending correction")
+    edit = f"results/admin/sessions/{lesson.pk}/score-correction/"
+    payload = {"enrollment_id": enrollment.pk, "source_type": "exam", "source_id": exam.pk,
+               "completed": True, "note": "합성 재풀이 확인", "expected_updated_at": None}
+    api(http, "PATCH", edit, json=payload)
+    api(http, "PATCH", edit, 409, json={**payload, "completed": False})
+    saved = read_row(include_exam_corrections=1)["correction"]
+    require(saved["correction_status"] == "COMPLETED" and saved["correction_note"] == payload["note"]
+            and saved["correction_updated_at"], "Student detail correction readback differs")
+    api(http, "PATCH", edit, json={**payload, "completed": False, "expected_updated_at": saved["correction_updated_at"]})
+    require(read_row(include_exam_corrections=1)["correction"]["correction_status"] == "PENDING",
+            "Reopened correction differs")
 
 
 def verify_session_copy(http, tenant, enrollment):
@@ -806,6 +833,8 @@ def verify_student_exam(tenant, password, student, exam, first_session, graded_e
         login(http, tenant, user_display_username(student.user), password)
         me = api(http, "GET", "core/me/")
         require(me["id"] == student.user_id and me["tenantRole"] == "student", "Unexpected student identity")
+        api(http, "GET", "results/admin/student-grades/", 403,
+            params={"student_id": student.pk, "include_exam_corrections": 1})
         verify_student_lists(http, checks)
         items = api(http, "GET", "student/exams/")["items"]
         matching = [row for row in items if row["id"] == exam.pk]
@@ -1110,6 +1139,9 @@ def verify_jsw_retake_report(staff, student, tenant, enrollment):
         require(report["trends"][-1]["score"] == 50 and report["trends"][-1]["correct"] == 1
                 and [row["correct"] for row in report["questions"]] == [True, False],
                 "Reloaded report mixed a retake with the corrected first sitting")
+    verify_grade_detail(staff, lesson, enrollment, exam, 50)
+    result.refresh_from_db()
+    require(result.total_score == 100, "First-sitting correction changed a perfect retake")
 
 
 def verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer):

@@ -595,6 +595,47 @@ class SessionScoresRosterScopeTests(TestCase):
         self.assertFalse(candidate.ok)
         self.assertFalse(candidate.should_create)
 
+        # A detail opened before reassignment must not attach a decision to
+        # the retained historical score after this learner has been removed.
+        decision = self._confirm_exam(other_exam)
+        self.assertEqual(decision.status_code, 400, decision.data)
+
+    def _confirm_exam(self, exam):
+        request = self.factory.patch(
+            f"/api/v1/results/admin/sessions/{self.session.id}/score-correction/",
+            {"enrollment_id": self.active_enrollment.id, "source_type": "exam", "source_id": exam.id,
+             "expected_updated_at": None, "completed": True, "note": "1차 재풀이 확인"},
+            format="json",
+        )
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.admin)
+        return SessionScoreCorrectionView.as_view()(request, session_id=self.session.id)
+
+    def test_perfect_retake_can_confirm_first_sitting_but_not_the_reverse(self):
+        first = ExamAttempt.objects.create(
+            exam=self.exam, enrollment=self.active_enrollment, attempt_index=1, is_representative=False,
+            status="done", meta={"initial_snapshot": {"total_score": 50, "max_score": 100}},
+        )
+        retake = ExamAttempt.objects.create(
+            exam=self.exam, enrollment=self.active_enrollment, attempt_index=2, is_retake=True,
+            is_representative=True, status="done",
+        )
+        result = Result.objects.create(
+            target_type="exam", target_id=self.exam.id, enrollment=self.active_enrollment,
+            attempt=retake, total_score=100, max_score=100,
+        )
+        decision = self._confirm_exam(self.exam)
+        self.assertEqual(decision.status_code, 200, decision.data)
+        self.assertEqual(decision.data["correction_status"], "COMPLETED")
+        result.refresh_from_db()
+        self.assertEqual(result.total_score, 100)
+        result.total_score = 50
+        result.save()
+        for meta in ({"initial_snapshot": {"total_score": 100, "max_score": 100}}, {"status": "NOT_SUBMITTED"}):
+            first.meta = meta
+            first.save(update_fields=["meta"])
+            self.assertEqual(self._confirm_exam(self.exam).status_code, 400)
+
     def test_session_scores_uses_one_latest_result_lookup_for_many_exams(self):
         for idx in range(3):
             exam = Exam.objects.create(
