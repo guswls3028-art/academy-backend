@@ -96,7 +96,7 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
         ("photo__submission__tenant_id", True),
     ),
     "lectures.SectionAssignment": (("tenant_id", False),),
-    "progress.AssessmentCorrection": (("tenant_id", False),),
+    "progress.AssessmentCorrection": (("tenant_id", False), ("session__lecture__tenant_id", False)),
     "progress.ClinicLink": (("tenant_id", False),),
     "progress.HomeworkFileAcceptance": (
         ("tenant_id", False),
@@ -129,7 +129,7 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
         ("lecture__tenant_id", True),
         ("exam__tenant_id", True),
     ),
-    "submissions.OMRStudentMatch": (("tenant_id", False),),
+    "submissions.OMRStudentMatch": (("tenant_id", False), ("submission__tenant_id", False)),
     "submissions.Submission": (("tenant_id", False),),
     "video.InactiveVideoEntitlement": (("tenant_id", False),),
     "video.VideoAccess": (("video__tenant_id", False),),
@@ -1079,6 +1079,11 @@ def _permanently_delete_selected_students(
             [*student_id_params, tenant.id],
         )
         enrollment_ids = [row[0] for row in cursor.fetchall()]
+        from .learning_record_cleanup import purge_learning_record_children
+
+        purge_learning_record_children(
+            tenant=tenant, student_ids=student_ids, enrollment_ids=enrollment_ids,
+        )
         if enrollment_ids:
             enrollment_id_clause, enrollment_id_params = _in_clause(enrollment_ids)
             cursor.execute(
@@ -1112,6 +1117,13 @@ def _permanently_delete_selected_students(
             )
             if routes.exclude(post__created_by_id=F("enrollment__student_id")).exists():
                 raise StudentLifecycleError("cross_tenant_reference", "질문 작성자와 수강 학생이 일치하지 않습니다.")
+            # The raw enrollment purge below bypasses Django's on_delete=CASCADE.
+            # The same exam can have other learners' decisions in this session.
+            corrections = apps.get_model("progress", "AssessmentCorrection")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, tenant=tenant,
+            )
+            if corrections.exclude(session__lecture_id=F("enrollment__lecture_id")).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "학습 판정의 수강과 차시가 일치하지 않습니다.")
             decisions = apps.get_model("progress", "HomeworkFileAcceptance")._base_manager.filter(
                 enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, tenant=tenant,
             )
@@ -1120,6 +1132,7 @@ def _permanently_delete_selected_students(
             ).exists():
                 raise StudentLifecycleError("cross_tenant_reference", "과제 제출 확인의 수강과 차시가 일치하지 않습니다.")
             routes.delete()
+            corrections.filter(session__lecture_id=F("enrollment__lecture_id")).delete()
             decisions.delete()
             _purge_scan_publications(tenant, enrollment_ids)
             apps.get_model("video", "VideoWatchRequest")._base_manager.filter(
@@ -1175,6 +1188,18 @@ def _permanently_delete_selected_students(
             )
             submission_ids.extend(row[0] for row in cursor.fetchall())
         submission_ids = list(dict.fromkeys(submission_ids))
+
+        # A reassigned submission survives. Apply SET_NULL only to its history,
+        # never to a conflicting current match or another tenant's submission.
+        if enrollment_ids:
+            history = apps.get_model("submissions", "OMRStudentMatch")._base_manager.filter(
+                tenant=tenant, enrollment_id__in=enrollment_ids, submission__tenant=tenant,
+            ).exclude(submission_id__in=submission_ids)
+            if history.filter(is_current=True).exists() or history.filter(
+                submission__enrollment__isnull=False,
+            ).exclude(submission__enrollment__tenant=tenant).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "OMR 제출의 수강 소유권이 일치하지 않습니다.")
+            history.filter(is_current=False).update(enrollment=None)
 
         wrong_note_pdf_ids: list[int] = []
         if enrollment_ids and _table_exists(_safe_tbl("results_wrong_note_pdf")):
@@ -1300,13 +1325,23 @@ def _permanently_delete_selected_students(
 
         review_usage.filter(video__tenant=tenant, student__tenant=tenant).delete()
 
+        # Students opt into chat notifications via the same learning device.
+        devices = apps.get_model("teacher_app", "StudentPushDevice")._base_manager.filter(
+            tenant=tenant, student_id__in=student_ids,
+        )
+        chats = apps.get_model("teacher_app", "ChatPushDevice")._base_manager.filter(learning_device__in=devices)
+        if devices.exclude(user_id=F("student__user_id")).exists() or chats.exclude(
+            tenant=tenant, user_id=F("learning_device__user_id"), endpoint=F("learning_device__endpoint"),
+        ).exists():
+            raise StudentLifecycleError("cross_tenant_reference", "학생 알림 기기의 소유권이 일치하지 않습니다.")
+        devices.delete()
+
         for tbl in [
             "results_student_reported_score",
             "results_schoolreportphoto",
             "student_support_session",
             "video_inactivevideoentitlement",
             "video_directvideoentitlement",
-            "teacher_app_studentpushdevice",
         ]:
             if _table_exists(_safe_tbl(tbl)):
                 cursor.execute(

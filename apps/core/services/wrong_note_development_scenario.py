@@ -756,11 +756,48 @@ def verify_inventory_recovery(http):
             "Renamed folder lost a nested file or path")
 
 
-def verify_student_registration(http, tenant):
+def _student_deletion_fixtures(tenant, lesson, link, peer, exam):
+    """Only local rows in the isolated tenant. Never publish push or playback work."""
+    from datetime import timedelta
+
+    from django.apps import apps
+    from django.utils import timezone
+
+    def create(model_label, **fields):
+        return apps.get_model(model_label).objects.create(**fields)
+
+    member = create("enrollment.SessionEnrollment", tenant=tenant, session=lesson, enrollment=link)
+    slot = create("lectures.SessionSchedule", session=lesson, date=timezone.localdate(), label="QA")
+    membership = create("lectures.SessionScheduleMembership", schedule=slot, session_enrollment=member)
+    video = create("video.Video", tenant=tenant, session=lesson, order=1, title="QA", status="READY", duration=60)
+    playback = create("video.VideoPlaybackSession", video=video, enrollment=link, session_id=str(uuid.uuid4()),
+                      device_id="qa", event_protocol_version=2, expires_at=timezone.now() - timedelta(minutes=1))
+    batch = create("video.VideoPlaybackEventBatch", playback_session=playback, batch_id=uuid.uuid4(),
+                   payload_sha256="a" * 64, event_count=1, violated_count=0)
+    participant = create("clinic.SessionParticipant", tenant=tenant, student=link.student, enrollment=link,
+                         status="booked", source="student_request")
+    referral = create("progress.ClinicLink", tenant=tenant, enrollment=link, session=lesson,
+                      is_auto=True, reason="AUTO_FAILED")
+    plan = create("clinic.SessionParticipantPlanItem", participant=participant, clinic_link=referral)
+    owner = dict(tenant=tenant, user=link.student.user, endpoint=f"https://example.invalid/{uuid.uuid4()}")
+    device = create("teacher_app.StudentPushDevice", **owner, student=link.student)
+    chat = create("teacher_app.ChatPushDevice", **owner, learning_device=device)
+    kept = create("submissions.Submission", tenant=tenant, enrollment=peer, user=peer.student.user,
+                  target_type="exam", target_id=exam.pk, source="omr_manual", status="done")
+    prior = create("submissions.OMRStudentMatch", tenant=tenant, submission=kept, enrollment=link, is_current=False)
+    current = create("submissions.OMRStudentMatch", tenant=tenant, submission=kept, enrollment=peer, is_current=True)
+    return (membership, batch, plan, chat), (exam, slot, video, kept), prior, current
+
+
+def verify_student_registration(http, tenant, peer):
+    from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
+
+    from apps.domains.attendance.models import Attendance
+    from apps.domains.progress.models import AssessmentCorrection
     from apps.domains.students.models import Student
     from apps.domains.students.services.account_notice import _decrypt
 
-    # This disposable student has no enrollment. No notice is dispatched.
+    # Register without enrollment first. No notice is dispatched.
     payload = {
         "name": "신규등록 검증", "phone": "01000009761", "parent_phone": "01000009762",
         "initial_password_mode": "random", "parent_initial_password_mode": "random",
@@ -778,6 +815,41 @@ def verify_student_registration(http, tenant):
         with requests.Session() as client:
             login(client, tenant, user_display_username(user), _decrypt(encrypted))
             require(api(client, "GET", "core/me/")["id"] == user.pk, "Initial login identity mismatch")
+
+    # Only this freshly registered disposable student is archived and purged.
+    tokens = list(OutstandingToken.objects.filter(user=student.user).values_list("pk", flat=True))
+    require(bool(tokens), "New student login did not record a refresh token")
+    link = Enrollment.objects.create(tenant=tenant, lecture=peer.lecture, student=student)
+    lesson = Session.objects.create(lecture=peer.lecture, order=905, title="합성 오답 판정 정리")
+    Attendance.objects.create(tenant=tenant, session=lesson, enrollment=link, status="PRESENT")
+    exam = Exam.objects.create(tenant=tenant, title="합성 오답 확인", exam_type="regular", max_score=100)
+    exam.sessions.add(lesson)
+    ExamEnrollment.objects.create(exam=exam, enrollment=link)
+    Result.objects.create(target_type="exam", target_id=exam.pk, enrollment=link, total_score=85, max_score=100)
+    homework = Homework.objects.create(tenant=tenant, session=lesson, title="합성 과제 확인")
+    HomeworkAssignment.objects.create(tenant=tenant, homework=homework, session=lesson, enrollment=link)
+    HomeworkScore.objects.create(homework=homework, enrollment=link, session=lesson, score=90, max_score=100, passed=True)
+    for kind, source, done in (("exam", exam, True), ("homework", homework, False)):
+        api(http, "PATCH", f"results/admin/sessions/{lesson.pk}/score-correction/", json={
+            "enrollment_id": link.pk, "source_type": kind, "source_id": source.pk, "completed": done,
+            "note": "합성 풀이 확인", "expected_updated_at": None,
+        })
+    children, originals, prior, current = _student_deletion_fixtures(tenant, lesson, link, peer, exam)
+    decisions = AssessmentCorrection.objects.filter(tenant=tenant, enrollment_id=link.pk)
+    target = {"ids": [student.pk]}
+    require(api(http, "POST", "students/bulk_delete/", json=target)["deleted"] == 1
+            and set(decisions.values_list("source_type", "completed")) == {("exam", True), ("homework", False)},
+            "Archival lost an assessment decision")
+    require(api(http, "POST", "students/bulk_permanent_delete/", json=target)["deleted"] == 1
+            and not decisions.exists() and not Enrollment.objects.filter(pk=link.pk).exists()
+            and not OutstandingToken.objects.filter(pk__in=tokens).exists()
+            and not any(type(row)._base_manager.filter(pk=row.pk).exists() for row in children),
+            "Permanent deletion scope differs")
+    for row in (*originals, homework, prior, current):
+        row.refresh_from_db()
+    require(prior.enrollment_id is None and not prior.is_current and current.is_current
+            and current.enrollment_id == peer.pk, "Reassigned submission ownership changed")
+    api(http, "GET", f"students/{student.pk}/", 404)
 
 
 def verify_domain_lists(http, tenant, enrollment):
@@ -818,7 +890,7 @@ def verify_domain_lists(http, tenant, enrollment):
     require(all(summary[k] == baseline[k] + 1 for k in ("qna_pending", "counsel_pending", "clinic_pending")),
             "Teacher pending counts differ")
     correction = verify_session_copy(http, tenant, enrollment)
-    verify_student_registration(http, tenant)
+    verify_student_registration(http, tenant, enrollment)
 
     staff = Staff.objects.create(tenant=tenant, name="QA Staff", is_active=False)
     ExpenseRecord.objects.create(tenant=tenant, staff=staff, date=day, title="QA", amount=3000, status="PENDING")
