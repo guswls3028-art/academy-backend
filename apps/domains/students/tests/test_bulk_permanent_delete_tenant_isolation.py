@@ -1928,6 +1928,57 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
                     transaction.savepoint_rollback(savepoint)
                     delete_object_r2_ai.reset_mock()
 
+    def test_permanent_delete_only_selected_enrollments_assessment_corrections(self):
+        Correction = django_apps.get_model("progress", "AssessmentCorrection")
+        Session = django_apps.get_model("lectures", "Session")
+        lesson = Session.objects.create(lecture=self.lecture_a, order=1)
+        for kind, completed in (("exam", True), ("homework", False)):
+            Correction.objects.create(
+                tenant=self.tenant_a, session=lesson, enrollment=self.enrollment_a,
+                source_type=kind, source_id=1, completed=completed, note="선택한 학생", updated_by=self.admin_a,
+            )
+        keep = []
+        for tenant, session in (
+            (self.tenant_a, lesson),
+            (self.tenant_b, Session.objects.create(lecture=Lecture.objects.create(tenant=self.tenant_b, name="B"), order=1)),
+        ):
+            user = User.objects.create_user(username=f"retained-{tenant.pk}", tenant=tenant)
+            student = Student.objects.create(tenant=tenant, user=user, ps_number="OTHER", name=self.student_a.name)
+            other = Enrollment.objects.create(tenant=tenant, student=student, lecture=session.lecture)
+            keep.append(Correction.objects.create(
+                tenant=tenant, session=session, enrollment=other, source_type="exam", source_id=1, note="보존",
+            ).pk)
+        response = self._call(self.tenant_a, self.admin_a, [self.student_a.pk])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["deleted"], 1)
+        self.assertFalse(Correction.objects.filter(enrollment_id=self.enrollment_a.pk).exists())
+        self.assertEqual(Correction.objects.filter(pk__in=keep, note="보존").count(), 2)
+        self.assertTrue(Session.objects.filter(pk=lesson.pk).exists())
+        self.assertTrue(Submission.objects.filter(pk=self.sub_b.pk).exists())
+        connection.check_constraints()
+
+    def test_permanent_delete_rejects_inconsistent_assessment_corrections(self):
+        Correction = django_apps.get_model("progress", "AssessmentCorrection")
+        Session = django_apps.get_model("lectures", "Session")
+        lesson = Session.objects.create(lecture=self.lecture_a, order=1)
+        for owner, lecture in (
+            (self.tenant_b, self.lecture_a),
+            (self.tenant_a, Lecture.objects.create(tenant=self.tenant_b, name="Foreign")),
+            (self.tenant_a, Lecture.objects.create(tenant=self.tenant_a, name="Other", title="Other course")),
+        ):
+            with self.subTest(tenant=owner.pk, lecture=lecture.pk):
+                session = lesson if lecture == self.lecture_a else Session.objects.create(lecture=lecture, order=1)
+                record = Correction.objects.create(
+                    tenant=owner, session=session, enrollment=self.enrollment_a, source_type="exam", source_id=1, note="보존",
+                )
+                response = self._call(self.tenant_a, self.admin_a, [self.student_a.pk])
+                self.assertEqual(response.status_code, 409, response.data)
+                self.assertEqual(response.data["code"], "cross_tenant_reference")
+                self.assertTrue(Correction.objects.filter(pk=record.pk, note="보존").exists())
+                self.assertTrue(Student.objects.filter(pk=self.student_a.pk).exists())
+                self.assertTrue(Submission.objects.filter(pk=self.sub_a.pk).exists())
+                record.delete()
+
     def test_permanent_delete_preserves_namesakes_homework_inspections(self):
         Inspection = django_apps.get_model("results", "HomeworkInspection")
         Session = django_apps.get_model("lectures", "Session")
@@ -2599,16 +2650,67 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
         other = device.objects.create(
             tenant=self.tenant_b, user=other_user, student=other_student, endpoint="https://web.push.apple.com/qa-b",
         )
+        Chat = django_apps.get_model("teacher_app", "ChatPushDevice")
+        Delivery = django_apps.get_model("teacher_app", "ChatPushDelivery")
+        chats = [
+            Chat.objects.create(tenant=row.tenant, user=row.user, endpoint=row.endpoint, learning_device=row)
+            for row in (target, other)
+        ]
+        deliveries = [Delivery.objects.create(device=row, message_id=1) for row in chats]
         device.objects.filter(pk=other.pk).update(student=self.student_a)
         with self.assertRaises(StudentLifecycleError) as ctx:
             permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.id])
         self.assertEqual(ctx.exception.code, "cross_tenant_reference")
         self.assertTrue(device.objects.filter(pk=target.pk).exists())
         device.objects.filter(pk=other.pk).update(student=other_student)
+        for change in ({"tenant": self.tenant_b}, {"user": other_user}, {"endpoint": "https://example.invalid"}):
+            with self.subTest(field=next(iter(change))):
+                Chat.objects.filter(pk=chats[0].pk).update(**change)
+                self.assertEqual(self._call(self.tenant_a, self.admin_a, [self.student_a.pk]).status_code, 409)
+                self.assertTrue(Delivery.objects.filter(pk=deliveries[0].pk).exists())
+                self.assertTrue(Submission.objects.filter(pk=self.sub_a.pk).exists())
+                Chat.objects.filter(pk=chats[0].pk).update(tenant=self.tenant_a, user=self.user_x, endpoint=target.endpoint)
         response = self._call(self.tenant_a, self.admin_a, [self.student_a.id])
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(Chat.objects.filter(pk=chats[0].pk).exists())
+        self.assertFalse(Delivery.objects.filter(pk=deliveries[0].pk).exists())
+        self.assertTrue(Delivery.objects.filter(pk=deliveries[1].pk, device=chats[1]).exists())
         self.assertFalse(device.objects.filter(pk=target.pk).exists())
         self.assertTrue(device.objects.filter(pk=other.pk, student=other_student, tenant=self.tenant_b).exists())
+        connection.check_constraints()
+
+    def test_omr_reassignment_keeps_current_owner_and_detaches_only_previous_enrollment(self):
+        peer = self._booklet_peer(self.tenant_a, self.lecture_a, "reassigned")
+        kept = Submission.objects.create(
+            tenant=self.tenant_a, user=peer.student.user, enrollment=peer,
+            target_type="exam", target_id=1, source="omr_manual", status="done",
+        )
+        old = OMRStudentMatch.objects.create(
+            tenant=self.tenant_a, submission=kept, enrollment=self.enrollment_a, is_current=True,
+        )
+        self.assertEqual(self._call(self.tenant_a, self.admin_a, [self.student_a.pk]).status_code, 409)
+        old.refresh_from_db()
+        self.assertTrue(old.is_current)
+        old.is_current = False
+        old.submission = self.sub_b
+        old.save()
+        self.assertEqual(self._call(self.tenant_a, self.admin_a, [self.student_a.pk]).status_code, 409)
+        old.refresh_from_db()
+        self.assertEqual(old.enrollment_id, self.enrollment_a.pk)
+        old.submission = kept
+        old.save()
+        current = OMRStudentMatch.objects.create(
+            tenant=self.tenant_a, submission=kept, enrollment=peer, is_current=True,
+        )
+        response = self._call(self.tenant_a, self.admin_a, [self.student_a.id])
+        self.assertEqual(response.status_code, 200, response.data)
+        old.refresh_from_db()
+        self.assertIsNone(old.enrollment_id)
+        self.assertFalse(old.is_current)
+        self.assertTrue(OMRStudentMatch.objects.filter(
+            pk=current.pk, submission=kept, submission__enrollment=peer, enrollment=peer, is_current=True,
+        ).exists())
+        connection.check_constraints()
 
     def test_cross_tenant_student_reference_blocks_permanent_delete(self):
         """테넌트가 틀어진 child row는 조용히 삭제하지 않고 중단."""
