@@ -68,6 +68,7 @@ def classify_paper_type(
     *,
     text_blocks: Optional[List[Any]] = None,  # SplitterTextBlock 리스트
     image_path: Optional[str] = None,
+    image_bgr: Any = None,
     page_width: float = 0.0,
     page_height: float = 0.0,
     has_embedded_text: bool = False,
@@ -133,8 +134,10 @@ def classify_paper_type(
     # color-dominant detection으로 non_question 강제 → segment_dispatcher가 is_skip_page 처리.
     if image_path:
         try:
-            from academy.adapters.ai.detection.segment_opencv import detect_chapter_divider
-            if detect_chapter_divider(image_path):
+            from academy.adapters.ai.detection.segment_opencv import detect_chapter_divider, read_bgr
+            if image_bgr is None:
+                image_bgr = read_bgr(image_path)
+            if image_bgr is not None and detect_chapter_divider(image_path, image_bgr=image_bgr):
                 return PaperTypeResult(
                     paper_type=PaperType.NON_QUESTION,
                     confidence=0.85,
@@ -197,7 +200,7 @@ def classify_paper_type(
 
     is_dual_pixel = False
     if not is_dual_text and image_path:
-        is_dual_pixel = _detect_dual_column_from_pixels(image_path)
+        is_dual_pixel = _detect_dual_column_from_pixels(image_path, image_bgr)
     debug["is_dual_pixel"] = is_dual_pixel
 
     is_dual = is_dual_text or is_dual_pixel
@@ -232,7 +235,7 @@ def classify_paper_type(
     )
 
 
-def _detect_dual_column_from_pixels(image_path: str) -> bool:
+def _detect_dual_column_from_pixels(image_path: str, image_bgr: Any = None) -> bool:
     """이미지 픽셀 기반 dual-col 백업 감지.
 
     OCR 블록 분포 휴리스틱이 폰사진/저해상도 스캔본에서 dual-col을 못 잡는
@@ -243,6 +246,6 @@ def _detect_dual_column_from_pixels(image_path: str) -> bool:
             detect_dual_column_pixel,
         )
 
-        return detect_dual_column_pixel(image_path)
+        return detect_dual_column_pixel(image_path, image_bgr=image_bgr)
     except Exception:
         return False

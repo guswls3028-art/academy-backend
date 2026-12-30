@@ -235,7 +235,7 @@ def test_scan_dual_via_pixel_backup(monkeypatch):
         TextBlock(text="① 가 ② 나 ③ 다 ④ 라 ⑤ 마", x0=50, y0=340, x1=400, y1=360),
     ]
     monkeypatch.setattr(
-        pt_mod, "_detect_dual_column_from_pixels", lambda p: True
+        pt_mod, "_detect_dual_column_from_pixels", lambda p, image: True
     )
     result = classify_paper_type(
         text_blocks=blocks,
@@ -255,7 +255,7 @@ def test_pixel_backup_skipped_when_text_already_dual(monkeypatch):
     pw = 1000.0
     pixel_called = {"count": 0}
 
-    def fake_pixel(_path: str) -> bool:
+    def fake_pixel(_path: str, _image) -> bool:
         pixel_called["count"] += 1
         return False
 

@@ -43,10 +43,13 @@ class AdminStudentGradesScopeTest(TestCase, ClinicTestMixin):
             role="admin",
         )
 
-    def _get(self, student_id, *, user=None, tenant=_DEFAULT_TENANT):
+    def _get(self, student_id, *, user=None, tenant=_DEFAULT_TENANT, corrections=False):
+        params = {"student_id": student_id}
+        if corrections:
+            params["include_exam_corrections"] = "1"
         request = self.factory.get(
             "/results/admin/student-grades/",
-            {"student_id": student_id},
+            params,
         )
         request.tenant = self.tenant if tenant is _DEFAULT_TENANT else tenant
         force_authenticate(request, user=user or self.admin_user)
@@ -164,6 +167,9 @@ class AdminStudentGradesScopeTest(TestCase, ClinicTestMixin):
         self.assertEqual(self._get(self.student.id, user=inactive_teacher).status_code, 403)
         self.assertEqual(self._get(self.student.id, user=foreign_teacher).status_code, 403)
         self.assertEqual(self._get(self.student.id, tenant=None).status_code, 403)
+        for user, expected in ((teacher, 200), (student_user, 403), (inactive_teacher, 403), (foreign_teacher, 403)):
+            self.assertEqual(self._get(self.student.id, user=user, corrections=True).status_code, expected)
+        self.assertEqual(self._get(other["students"][0].id, corrections=True).status_code, 404)
 
     def test_cross_tenant_student_returns_404(self):
         other = self.setup_full_tenant("student-grades-other", student_count=1)
@@ -285,6 +291,7 @@ class AdminStudentGradesScopeTest(TestCase, ClinicTestMixin):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertIsNone(response.data["exams"][0]["session_type"])
         self.assertIsNone(response.data["exam_trend"][0]["session_type"])
+        self.assertIsNone(self._get(self.student.id, corrections=True).data["exams"][0]["correction"])
 
     def test_exam_history_keeps_type_but_not_session_when_multiple_same_type_sessions_link(self):
         exam, _result = self._score(
@@ -938,6 +945,76 @@ class AdminStudentGradesScopeTest(TestCase, ClinicTestMixin):
         self.assertEqual(response.data["exam_trend"], [])
         response.render()
         self.assertNotIn(b"Infinity", response.content)
+
+    def _rostered_exam(self, order, score, **kwargs):
+        exam, result = self._score(title=f"시험 {order}", order=order, score=score, max_score=100, **kwargs)
+        apps.get_model("enrollment", "SessionEnrollment").objects.get_or_create(
+            tenant=self.tenant, session=exam.sessions.get(), enrollment=result.enrollment,
+        )
+        return exam, result
+
+    def test_staff_exam_corrections_match_grid_and_invalidate_after_score_change(self):
+        from apps.domains.results.services.assessment_correction_status import exam_correction_fingerprint
+        from apps.domains.results.views.session_scores_view import SessionScoresView
+
+        exam, result = self._rostered_exam(1, 74)
+        session = exam.sessions.get()
+        decision = apps.get_model("progress", "AssessmentCorrection").objects.create(
+            tenant=self.tenant, session=session, enrollment=result.enrollment, source_type="exam",
+            source_id=exam.pk, completed=True, note="재풀이 확인",
+            source_fingerprint=exam_correction_fingerprint(result=result, items=[], current_max_score=100),
+        )
+        self.assertNotIn("correction", self._get(self.student.pk).data["exams"][0])
+        for score, status in ((74, "COMPLETED"), (0, "PENDING"), (100, "NOT_REQUIRED")):
+            Result.objects.filter(pk=result.pk).update(total_score=score)
+            response = self._get(self.student.pk, corrections=True)
+            correction = response.data["exams"][0]["correction"]
+            self.assertEqual(correction, {
+                "correction_status": status, "correction_note": decision.note,
+                "correction_updated_at": timezone.localtime(decision.updated_at).isoformat(),
+            })
+            request = self.factory.get("/results/admin/sessions/scores/")
+            request.tenant = self.tenant
+            force_authenticate(request, user=self.admin_user)
+            grid = SessionScoresView.as_view()(request, session_id=session.pk).data
+            block = grid["rows"][0]["exams"][0]["block"]
+            self.assertEqual(correction, {key: block[key] for key in correction})
+            self.assertNotIn("correction", response.data["exam_trend"][0])
+
+    def test_staff_projection_excludes_unassigned_archived_and_peers(self):
+        exam, result = self._rostered_exam(1, 70)
+        no_show, _ = self._rostered_exam(2, 0, not_submitted=True)
+        archived, _ = self._rostered_exam(3, 70, is_active=False)
+        unlisted, _ = self._score(title="수강하지 않은 차시", order=4, score=70, max_score=100)
+        peer = self.make_enrollment(self.tenant, self.make_student(self.tenant, "8888"), self.data["lecture"])
+        apps.get_model("exams", "ExamEnrollment").objects.create(exam=exam, enrollment=peer)
+        for enrollment in (peer, result.enrollment):
+            apps.get_model("progress", "AssessmentCorrection").objects.create(
+                tenant=self.tenant, session=exam.sessions.get(), enrollment=enrollment, source_type="exam",
+                source_id=exam.pk, note="다른 학생" if enrollment == peer else "대상 학생",
+            )
+        rows = {row["exam_id"]: row["correction"] for row in self._get(self.student.id, corrections=True).data["exams"]}
+        for unavailable in (exam, archived, unlisted):
+            self.assertIsNone(rows[unavailable.pk])
+        self.assertIsNone(rows[no_show.pk]["correction_status"])
+        apps.get_model("exams", "ExamEnrollment").objects.create(exam=exam, enrollment=result.enrollment)
+        response = self._get(self.student.id, corrections=True)
+        rows = {row["exam_id"]: row["correction"] for row in response.data["exams"]}
+        self.assertEqual(rows[exam.pk]["correction_note"], "대상 학생")
+        self.assertNotIn("다른 학생", str(response.data))
+
+    def test_staff_projection_queries_bounded_for_nineteen_sessions(self):
+        self._rostered_exam(1, 70)
+        with CaptureQueriesContext(connection) as initial:
+            self._get(self.student.pk, corrections=True)
+        for n in range(2, 20):
+            self._rostered_exam(n, 71)
+        with CaptureQueriesContext(connection) as expanded:
+            response = self._get(self.student.pk, corrections=True)
+            response.render()
+        self.assertEqual(len(response.data["exams"]), 19)
+        self.assertTrue(all(row["correction"]["correction_status"] == "PENDING" for row in response.data["exams"]))
+        self.assertLessEqual(len(expanded), len(initial) + 2)
 
     def test_student_grades_query_count_does_not_scale_per_exam(self):
         self._score(title="쿼리 테스트 1회", order=2, score=70, max_score=100)

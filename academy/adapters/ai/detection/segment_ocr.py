@@ -188,6 +188,7 @@ def segment_questions_ocr_regions(image_path: str) -> List[Tuple[float, float, f
     pt = classify_paper_type(
         text_blocks=splitter_blocks,
         image_path=image_path,
+        image_bgr=img,
         page_width=float(w_img),
         page_height=float(h_img),
         has_embedded_text=False,

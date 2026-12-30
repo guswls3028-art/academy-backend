@@ -80,8 +80,8 @@ def segment_questions_yolo(
         return []
 
     boxes: List[BBox] = []
-    for box in detections:
-        x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)
+    # Transfer the whole N×4 tensor once, preserving integer truncation and order.
+    for x1, y1, x2, y2 in detections.xyxy.cpu().numpy().astype(int):
         w = int(x2 - x1)
         h = int(y2 - y1)
         if w > 0 and h > 0:

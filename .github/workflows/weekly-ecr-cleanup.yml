@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: '0 18 * * 0'
   workflow_dispatch:
+    inputs:
+      preview_only:
+        description: "Show the cleanup plans without deleting images or deregistering Batch revisions"
+        type: boolean
+        default: false
 
 env:
   AWS_REGION: ap-northeast-2
@@ -19,6 +24,8 @@ env:
 permissions:
   id-token: write
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: academy-production-mutation
@@ -32,6 +39,7 @@ jobs:
       - name: Checkout cleanup scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             scripts/v1/ecr-cleanup.py
             scripts/v1/batch-jobdef-cleanup.py
@@ -54,18 +62,25 @@ jobs:
         run: python3 scripts/v1/deployment_lock.py acquire --owner "$ACADEMY_DEPLOY_LOCK_OWNER" --ttl-seconds 3600
 
       - name: ECR dry-run (log what would be deleted)
-        run: python3 scripts/v1/ecr-cleanup.py --dry-run --keep 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/v1/ecr-cleanup.py --dry-run --keep 10 --qa-plan "$RUNNER_TEMP/qa-plan.json"
 
-      - name: ECR execute (keep latest + 10 newest sha-)
-        run: python3 scripts/v1/ecr-cleanup.py --execute --keep 10
+      - name: ECR execute (recheck the expired QA tag plan)
+        if: ${{ !inputs.preview_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/v1/ecr-cleanup.py --execute --keep 10 --qa-plan "$RUNNER_TEMP/qa-plan.json"
 
       - name: ECR verify
+        if: ${{ !inputs.preview_only }}
         run: python3 scripts/v1/ecr-cleanup.py --verify
 
       - name: Batch job def dry-run (keep latest 5 active per name)
         run: python3 scripts/v1/batch-jobdef-cleanup.py --dry-run --keep 5
 
       - name: Batch job def execute
+        if: ${{ !inputs.preview_only }}
         run: python3 scripts/v1/batch-jobdef-cleanup.py --execute --keep 5
 
       - name: Summary
@@ -73,7 +88,7 @@ jobs:
         run: |
           echo "## Weekly Infra Cleanup" >> $GITHUB_STEP_SUMMARY
           echo "**Trigger:** ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Keep policy:** ECR latest + 10 newest sha- · Batch latest 5 active revs/name" >> $GITHUB_STEP_SUMMARY
+          echo "**Keep policy:** ECR latest + 10 newest sha- · expired QA by exact plan · Batch 5 active revs per production name" >> $GITHUB_STEP_SUMMARY
           echo "**Region:** ${{ env.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
 
       - name: Release shared production mutation lock

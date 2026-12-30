@@ -172,6 +172,20 @@ def detect_omr_answers_v7(
     return results
 
 
+def _laplacian_variance(gray: np.ndarray) -> float:
+    # The default four-neighbour kernel on uint8 is bounded by +/-1020.
+    # Avoid two full-page float64 arrays for the normal 300 DPI input.
+    if gray.dtype == np.uint8:
+        laplacian = cv2.Laplacian(gray, cv2.CV_16S)
+        _, stddev = cv2.meanStdDev(laplacian)
+        variance = float(stddev[0, 0]) ** 2
+        if abs(variance - 100.0) > 1e-6:
+            return variance
+        # Preserve the original reduction order at the strict blur threshold.
+        return float(laplacian.astype(np.float64).var())
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
 def prepare_omr_images(
     *,
     image_bgr: np.ndarray,
@@ -185,7 +199,6 @@ def prepare_omr_images(
     )
 
     gray_raw = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
-    gray = gray_raw.copy()
 
     # --- v10: CLAHE 전처리 (그림자/조명 불균일 보정) ---
     if config.use_clahe:
@@ -193,21 +206,20 @@ def prepare_omr_images(
             clipLimit=config.clahe_clip_limit,
             tileGridSize=(config.clahe_grid_size, config.clahe_grid_size),
         )
-        gray = clahe.apply(gray)
+        gray = clahe.apply(gray_raw)
+    else:
+        gray = gray_raw.copy()
 
     # --- v10: 이미지 품질 기반 파라미터 자동 조정 ---
     block_size = config.adaptive_block_size
     adaptive_c = config.adaptive_c
-    if config.use_quality_adaptive:
-        blur_metric = cv2.Laplacian(gray, cv2.CV_64F).var()
+    if config.use_quality_adaptive and config.use_adaptive_threshold:
+        blur_metric = _laplacian_variance(gray)
         if blur_metric < 100:
             # 흐릿한 이미지: 블록 크기 키우고 C 낮춤
             block_size = max(block_size, 21)
             adaptive_c = max(2, adaptive_c - 2)
             logger.info("OMR quality: blurry (laplacian_var=%.1f), block=%d C=%d", blur_metric, block_size, adaptive_c)
-        elif blur_metric > 2000:
-            # 매우 선명: 기본값 유지
-            pass
 
     # --- Binarization ---
     if config.use_adaptive_threshold:
