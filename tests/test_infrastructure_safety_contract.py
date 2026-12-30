@@ -1527,8 +1527,17 @@ def test_atomic_lock_uses_conditional_put_renew_and_owner_release(monkeypatch) -
 
 
 def test_release_freshness_allows_forward_only_and_rejects_stale_or_divergent(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
+    if sys.platform == "win32":
+        # After patch.dict(os.environ), the Windows CRT can omit empty Git
+        # config values from the native environment. Pass the intact Python
+        # mapping to real Git for both fixture setup and ancestry checks.
+        from functools import partial
+        import os
+
+        monkeypatch.setattr(subprocess, "run", partial(subprocess.run, env=os.environ.copy()))
+
     freshness = _load_release_freshness_module()
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1816,6 +1825,153 @@ def test_successful_release_manifest_protects_exactly_all_six_images(
     assert cleanup.collect_release_manifest_digests() == {
         repo: entry["digest"] for repo, entry in images.items()
     }
+
+
+def _load_batch_cleanup_module():
+    target = ECR_CLEANUP.with_name("batch-jobdef-cleanup.py")
+    spec = importlib.util.spec_from_file_location("batch_cleanup_contract", target)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("loader", [_load_batch_cleanup_module, _load_ecr_cleanup_module])
+@pytest.mark.parametrize("keep", ["-1", "0"])
+def test_cleanup_rejects_invalid_retention_before_lock(monkeypatch, loader, keep):
+    cleanup = loader()
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--execute", "--keep", keep])
+    monkeypatch.setattr(cleanup, "require_cleanup_lock", lambda: pytest.fail("acquired lock"))
+    with pytest.raises(SystemExit) as exc:
+        cleanup.main()
+    assert exc.value.code == 2
+
+
+def test_batch_cleanup_limits_planned_revisions_and_confirms_active_readback(monkeypatch):
+    cleanup = _load_batch_cleanup_module()
+    ecr = _load_ecr_cleanup_module()
+    assert cleanup.CLEANUP_NAMES == ecr.REQUIRED_VIDEO_JOB_DEFINITIONS
+    owned = "academy-v1-video-batch-jobdef"
+
+    def definition(name, rev):
+        return {
+            "jobDefinitionName": name, "revision": rev, "status": "ACTIVE",
+            "jobDefinitionArn": f"arn:aws:batch:{ecr.REGION}:{ecr.ACCOUNT_ID}:job-definition/{name}:{rev}",
+        }
+
+    rows = [definition(name, rev) for name in (owned, owned + "-dev", "other")
+            for rev in (2, 1, 3)]
+    removed = []
+
+    class Batch:
+        def get_paginator(self, name):
+            assert name == "describe_job_definitions"
+            return self
+
+        def paginate(self, *, status):
+            assert status == "ACTIVE"
+            yield {"jobDefinitions": rows[:2]}
+            yield {"jobDefinitions": rows[2:]}
+
+        def deregister_job_definition(self, *, jobDefinition):
+            removed.append(jobDefinition)
+            rows[:] = [row for row in rows if row["jobDefinitionArn"] != jobDefinition]
+
+    batch = Batch()
+    monkeypatch.setattr(cleanup.boto3, "client", lambda *a, **kw: batch)
+    monkeypatch.setattr(cleanup, "require_cleanup_lock", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--dry-run", "--keep", "2"])
+    cleanup.main()
+    assert not removed
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--execute", "--keep", "2"])
+    invalid = definition(owned, 4)
+    invalid["jobDefinitionArn"] = definition("other", 4)["jobDefinitionArn"]
+    rows.append(invalid)
+    with pytest.raises(ValueError):
+        cleanup.main()
+    assert not removed
+    rows.pop()
+    with monkeypatch.context() as patch:
+        patch.setattr(batch, "deregister_job_definition", lambda **kwargs: None)
+        patch.setattr(cleanup.time, "sleep", lambda seconds: None)
+        with pytest.raises(SystemExit):
+            cleanup.main()
+    cleanup.main()
+    assert removed == [definition(owned, 1)["jobDefinitionArn"]]
+    assert len(rows) == 8
+
+
+def test_ecr_preserves_mixed_tags_and_unrecognized_sha_prefixes():
+    cleanup = _load_ecr_cleanup_module()
+    images = [
+        {"imageDigest": f"sha256:{i:064x}", "imagePushedAt": i, "imageTags": tags}
+        for i, tags in enumerate((
+            ["sha-deadbeef", "qa-pr-48"], ["sha-unknown"], ["sha-abcdef12-dev"], ["sha-01234567"],
+            ["sha-" + "a" * 40 + "-run-12345-1"],
+        ))
+    ]
+    protected, old = cleanup.identify_protected_set(images, keep=1, repo="academy-api")
+    assert old == [images[3]]
+    assert protected == {img["imageDigest"] for img in images if img != images[3]}
+
+
+@pytest.mark.parametrize("pushed", [None, "", False, "invalid", "2026-01-01"])
+def test_ecr_cannot_rank_release_tags_with_uncertain_push_time(pushed):
+    cleanup = _load_ecr_cleanup_module()
+    images = [
+        {"imageDigest": "sha256:" + "a" * 64, "imagePushedAt": 100, "imageTags": ["sha-12345678"]},
+        {"imageDigest": "sha256:" + "b" * 64, "imagePushedAt": pushed, "imageTags": ["sha-abcdef01"]},
+    ]
+    with pytest.raises(ValueError, match="imagePushedAt"):
+        cleanup.identify_protected_set(images, keep=1, repo="academy-api")
+
+
+def test_ecr_does_not_expand_plan_and_stops_if_a_tag_changes(monkeypatch):
+    cleanup = _load_ecr_cleanup_module()
+    first = {"imageDigest": "sha256:" + "a" * 64, "imageManifestMediaType": cleanup.TYPE_MANIFEST}
+    new = {**first, "imageDigest": "sha256:" + "b" * 64}
+    deleted = []
+
+    def fake_delete(repo, digests, label):
+        deleted.extend(digests)
+        return len(digests), 0
+
+    monkeypatch.setattr(cleanup, "batch_delete", fake_delete)
+    inventory = iter([[first], [{**first, "imageTags": ["qa-pr-12"]}]])
+    monkeypatch.setattr(cleanup, "get_all_images", lambda repo: next(inventory))
+    with pytest.raises(RuntimeError):
+        cleanup.cleanup_repo("academy-api", 10, True)
+    assert not deleted
+    inventory = iter([[first], [new, first], [new]])
+    result = cleanup.cleanup_repo("academy-api", 10, True)
+    assert result["failed"] == 0
+    assert deleted == [first["imageDigest"]]
+
+
+def test_ecr_incomplete_aws_reply_fails_closed(monkeypatch):
+    cleanup = _load_ecr_cleanup_module()
+    digest = "sha256:" + "a" * 64
+    monkeypatch.setattr(cleanup, "aws_ecr", lambda *args: "{}")
+    with pytest.raises(RuntimeError):
+        cleanup.resolve_child_digests("academy-api", digest)
+    with pytest.raises(RuntimeError):
+        cleanup.get_all_images("academy-api")
+    assert cleanup.batch_delete("academy-api", [digest], "manifest") == (0, 1)
+
+
+def test_ecr_receipts_and_readback_match_original_digests(monkeypatch):
+    cleanup = _load_ecr_cleanup_module()
+    target, other = ("sha256:" + c * 64 for c in "ab")
+    monkeypatch.setattr(cleanup, "aws_ecr", lambda *args: json.dumps(
+        {"imageIds": [{"imageDigest": target}], "failures": []},
+    ))
+    assert cleanup.batch_delete("academy-api", [target], "manifest") == (1, 0)
+    with pytest.raises(RuntimeError):
+        cleanup.batch_delete("academy-api", [other], "manifest")
+    monkeypatch.setattr(cleanup.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(cleanup, "get_all_images", lambda repo: [{"imageDigest": target}])
+    with pytest.raises(RuntimeError, match="readback"):
+        cleanup.cleanup_repo("academy-api", 10, True)
 
 
 def test_ecr_partial_delete_failure_is_counted(monkeypatch) -> None:

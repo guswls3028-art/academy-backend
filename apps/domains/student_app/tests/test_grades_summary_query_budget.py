@@ -142,7 +142,11 @@ class GradesSummaryQueryBudgetTests(TestCase):
         self._add_exam(2, "omr_scan")
 
         with patch.object(timezone, "now", return_value=timezone.now()):
-            with CaptureQueriesContext(connection) as actual_queries:
+            with (
+                patch("apps.support.student_app.results_summary.student_exam_session_pairs",
+                      side_effect=AssertionError("board roster")),
+                CaptureQueriesContext(connection) as actual_queries,
+            ):
                 actual = self._call_analytics()
             with (
                 patch.object(
@@ -195,6 +199,7 @@ class GradesSummaryQueryBudgetTests(TestCase):
                     full = call(user, "")
                 self.assertEqual(full.status_code, 200)
                 with (
+                    patch.object(results_summary, "student_exam_session_pairs", side_effect=AssertionError("board roster")),
                     patch.object(results_summary, "student_session_totals", side_effect=AssertionError("board totals")),
                     patch.object(results_summary, "get_student_grade_report_layout", side_effect=AssertionError("board layout")),
                 ):
@@ -210,6 +215,30 @@ class GradesSummaryQueryBudgetTests(TestCase):
             tenant=self.tenant, student=self.student, include_grade_board_details=False,
         )
         self.assertNotIn("learning_todo_eligible", analytics_rows["exams"][0])
+
+    def test_file_acceptance_and_lock_share_one_read_and_refresh_after_revocation(self):
+        from apps.support.student_app.results_summary import build_student_grades_summary
+        from apps.support.submissions.dependencies import homework_submission_is_teacher_reviewed
+
+        homework = fixtures.Homework.objects.create(tenant=self.tenant, session=self.session, title="Files")
+        scope = dict(tenant=self.tenant, session=self.session, homework=homework, enrollment=self.enrollment)
+        fixtures.HomeworkAssignment.objects.create(**scope)
+        Acceptance = apps.get_model("progress", "HomeworkFileAcceptance")
+        decision = Acceptance.objects.create(**scope, fingerprint="a" * 64)
+        table = connection.ops.quote_name(Acceptance._meta.db_table)
+        for accepted in (True, False):
+            if not accepted:
+                decision.fingerprint = None
+                decision.save(update_fields=["fingerprint"])
+            with CaptureQueriesContext(connection) as queries:
+                result = build_student_grades_summary(tenant=self.tenant, student=self.student)
+            row, = result["homeworks"]
+            self.assertIs(row["teacher_accepted"], accepted)
+            self.assertIs(row["submission_media_locked"], accepted)
+            self.assertIs(homework_submission_is_teacher_reviewed(
+                tenant=self.tenant, enrollment_id=self.enrollment.pk, homework_id=homework.pk,
+            ), accepted)
+            self.assertEqual(sum(f"FROM {table}" in query["sql"] for query in queries), 1)
 
     def test_item_analysis_prefetch_preserves_response_and_avoids_deferred_queries(self):
         from apps.support.student_app import results_summary

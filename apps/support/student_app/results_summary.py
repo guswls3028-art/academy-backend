@@ -37,7 +37,7 @@ from apps.support.results.student_grade_history import (
 )
 from apps.support.results.score_total_dependencies import student_exam_session_pairs, student_session_totals
 from apps.support.submissions.dependencies import (
-    homework_submission_media_lock_keys,
+    homework_submission_review_keys,
     homework_submission_snapshot,
 )
 from apps.support.attendance.learning_todo_eligibility import ineligible_learning_todo_pairs
@@ -417,7 +417,11 @@ def build_student_grades_summary(
         .select_related("homework", "session", "session__lecture")
         .order_by("-homework__updated_at", "-homework_id")
     )
-    exam_session_pairs = student_exam_session_pairs(tenant=tenant, enrollment_ids=enrollment_ids)
+    # Only the full board needs sessions without a grade row for its totals.
+    exam_session_pairs = (
+        student_exam_session_pairs(tenant=tenant, enrollment_ids=enrollment_ids)
+        if include_grade_board_details else set()
+    )
     learning_pairs = exam_session_pairs | {
         (int(assignment.enrollment_id), int(assignment.session_id))
         for assignment in assigned_homeworks
@@ -438,9 +442,7 @@ def build_student_grades_summary(
     remediated_homework_keys, teacher_completed_homework_keys = homework_remediation_keys(
         tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
     )
-    from apps.support.submissions.homework_acceptance import homework_accepted_keys
-
-    accepted_homework_keys = homework_accepted_keys(
+    accepted_homework_keys, submission_media_lock_keys = homework_submission_review_keys(
         tenant=tenant, enrollment_ids=enrollment_ids, homework_ids=homework_ids,
     )
     submissions = homework_submission_snapshot(
@@ -449,11 +451,6 @@ def build_student_grades_summary(
         homework_ids=homework_ids,
     )
     submitted_revisions = submissions.revisions
-    submission_media_lock_keys = homework_submission_media_lock_keys(
-        tenant=tenant,
-        enrollment_ids=enrollment_ids,
-        homework_ids=homework_ids,
-    )
     homework_retake_counts = {}
     if homework_ids and enrollment_ids:
         for row in (

@@ -75,6 +75,9 @@ class TenantDatabaseUsageMiddleware:
             is_slow = duration_ms >= slow_ms
             is_failure = status_code >= 500
             if random_sampled or is_slow or is_failure:
+                # Failures and slow requests are always observed, even if
+                # the random draw also selected this request.
+                reason = "failure" if is_failure else "slow" if is_slow else "random"
                 route = getattr(
                     getattr(request, "resolver_match", None),
                     "route",
@@ -93,17 +96,7 @@ class TenantDatabaseUsageMiddleware:
                         "request_or_job_duration_ms": round(duration_ms, 3),
                         "status_class": f"{status_code // 100}xx",
                         "sample_rate": sample_rate,
-                        "sample_weight": (
-                            round(1 / sample_rate, 4)
-                            if random_sampled and sample_rate > 0
-                            else 1.0
-                        ),
-                        "sampling_reason": (
-                            "random"
-                            if random_sampled
-                            else "failure"
-                            if is_failure
-                            else "slow"
-                        ),
+                        "sample_weight": round(1 / sample_rate, 4) if reason == "random" else 1.0,
+                        "sampling_reason": reason,
                     },
                 )

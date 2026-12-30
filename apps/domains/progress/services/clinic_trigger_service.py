@@ -190,6 +190,10 @@ class ClinicTriggerService:
         V1.1.2: 개별 시험 단위로 ClinicLink 생성.
         세션 집계(completed)와 독립적으로, 각 시험의 pass/fail을 개별 판정.
         """
+        exam_rows = (session_progress.exam_meta or {}).get("exams", [])
+        if not exam_rows:
+            return
+
         tenant_id = _resolve_tenant_id(int(session_progress.enrollment_id))
         if tenant_id is None or int(session_progress.session.lecture.tenant_id) != tenant_id:
             return
@@ -200,9 +204,6 @@ class ClinicTriggerService:
         ).get(int(session_progress.enrollment_id))
         if not attendance_status_is_learning_todo_eligible(attendance_status):
             return
-
-        exam_meta = session_progress.exam_meta or {}
-        exam_rows = exam_meta.get("exams", [])
 
         for exam_row in exam_rows:
             exam_id = int(exam_row.get("exam_id", 0) or 0)

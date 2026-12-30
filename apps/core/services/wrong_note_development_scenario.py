@@ -567,6 +567,22 @@ def verify_session_copy(http, tenant, enrollment):
             "billing_year": year, "billing_month": month, "due_date": f"{year}-{month:02d}-20",
         })
         require(result["created"] == count and not result["errors"], "Unexpected post-roster invoice")
+    from apps.domains.progress.models import SessionProgress
+    batch_session = Session.objects.create(lecture=lecture, order=5, title="QA attendance batch")
+    progress = SessionProgress.objects.create(
+        enrollment=peer, session=batch_session, video_progress_rate=97, homework_submitted=True,
+    )
+    students = [peer.student_id, enrollment.student_id, peer.student_id]
+    batch = {"session": batch_session.pk, "students": students}
+    for _ in range(2):
+        rows = api(http, "POST", "lectures/attendance/bulk_create/", 201, json=batch)
+        require([row["student_id"] for row in rows] == students and rows[0]["id"] == rows[2]["id"],
+                "Attendance batch order or retry differs")
+    progress.refresh_from_db()
+    require((progress.video_progress_rate, progress.homework_submitted, progress.attendance_type) ==
+            (97, True, "offline"), "Attendance batch overwrote learning progress")
+    require(StudentFee.objects.filter(tenant=tenant, fee_template=template, is_active=True).count() == 2
+            and api(http, "GET", fee_path)["billing_end_month"] == "2030-12", "Batch fees differ")
     return verify_homework_correction(http, target, homework, enrollment)
 
 
@@ -620,6 +636,30 @@ def verify_inventory_recovery(http):
             "Renamed folder lost a nested file or path")
 
 
+def verify_student_registration(http, tenant):
+    from apps.domains.students.models import Student
+    from apps.domains.students.services.account_notice import _decrypt
+
+    # This disposable student has no enrollment. No notice is dispatched.
+    payload = {
+        "name": "신규등록 검증", "phone": "01000009761", "parent_phone": "01000009762",
+        "initial_password_mode": "random", "parent_initial_password_mode": "random",
+        "school_type": "HIGH", "grade": 1,
+    }
+    created = api(http, "POST", "students/", 201, json=payload)
+    student = Student.objects.select_related("user", "parent__user").get(tenant=tenant, pk=created["id"])
+    require(api(http, "GET", f"students/{student.pk}/")["name"] == payload["name"]
+            and not Enrollment.objects.filter(tenant=tenant, student=student).exists(),
+            "New student registration did not persist independently of enrollment")
+    for user, encrypted in (
+        (student.user, student.pending_account_notice_student_password_ciphertext),
+        (student.parent.user, student.pending_account_notice_parent_password_ciphertext),
+    ):
+        with requests.Session() as client:
+            login(client, tenant, user_display_username(user), _decrypt(encrypted))
+            require(api(client, "GET", "core/me/")["id"] == user.pk, "Initial login identity mismatch")
+
+
 def verify_domain_lists(http, tenant, enrollment):
     from datetime import date, time as clock_time
     from django.utils import timezone
@@ -658,6 +698,7 @@ def verify_domain_lists(http, tenant, enrollment):
     require(all(summary[k] == baseline[k] + 1 for k in ("qna_pending", "counsel_pending", "clinic_pending")),
             "Teacher pending counts differ")
     correction = verify_session_copy(http, tenant, enrollment)
+    verify_student_registration(http, tenant)
 
     staff = Staff.objects.create(tenant=tenant, name="QA Staff", is_active=False)
     ExpenseRecord.objects.create(tenant=tenant, staff=staff, date=day, title="QA", amount=3000, status="PENDING")
@@ -685,9 +726,21 @@ def verify_domain_lists(http, tenant, enrollment):
 
 def verify_student_lists(http, checks):
     participants, participant_id, invoice_path, expected, (session_id, corrected) = checks
-    totals = api(http, "GET", "student/grades/")["session_totals"]
+    board = api(http, "GET", "student/grades/")
+    totals = board["session_totals"]
     require([t["homework_total"] for t in totals if t["session_id"] == session_id] == [corrected],
             "Student did not receive the corrected homework total")
+    home = api(http, "GET", "student/grades/", params={"scope": "rows"})
+    require(set(home) == {"exams", "homeworks"}, "Home projection includes board-only data")
+    for key, fields in (
+        ("exams", ("exam_id", "enrollment_id", "session_id", "total_score", "learning_todo_eligible")),
+        ("homeworks", ("homework_id", "enrollment_id", "session_id", "score", "learning_todo_eligible",
+                       "teacher_accepted", "submission_media_locked")),
+    ):
+        require([[row[field] for field in fields] for row in board[key]] ==
+                [[row[field] for field in fields] for row in home[key]], "Home and full grade rows differ")
+    require(any(row["session_id"] == session_id and row["score"] == corrected["score"]
+                for row in home["homeworks"]), "Corrected homework missing from Home")
     rows = api(http, "GET", participants)["results"]
     require(len(rows) == 1 and rows[0]["id"] == participant_id and
             not {"staff_memo", "memo", "completion_history", "recipient_contacts"}.intersection(rows[0]),

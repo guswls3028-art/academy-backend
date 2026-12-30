@@ -13,6 +13,7 @@ from apps.domains.attendance.roster_membership import (
     RosterMembershipError,
     SessionRosterMembership,
     write_session_roster_membership,
+    write_session_roster_memberships,
 )
 from apps.support.attendance.roster_dependencies import require_attendance_tenant
 from apps.support.attendance.learning_todo_eligibility import reconcile_roster_learning_todo_targets
@@ -76,20 +77,31 @@ def create_attendance_roster(*, tenant, session_id, student_ids) -> list[Attenda
             {"detail": f"이 학원에 속하지 않는 학생 ID: {invalid_student_ids}"}
         )
 
-    by_student: dict[int, SessionRosterMembership] = {}
+    existing = enroll_repo.lock_lecture_enrollments_for_roster(
+        tenant=tenant, lecture=session.lecture, student_ids=locked_student_ids,
+    )
+    enrollments = []
     for student_id in dict.fromkeys(normalized_student_ids):
-        enrollment, _ = enroll_repo.enrollment_get_or_create(
-            tenant=tenant,
-            lecture=session.lecture,
-            student_id=student_id,
-            defaults={"status": "ACTIVE"},
-        )
-        by_student[student_id] = ensure_session_roster_membership(
+        enrollment = existing.get(student_id)
+        if enrollment is None:
+            enrollment, _ = enroll_repo.enrollment_get_or_create(
+                tenant=tenant,
+                lecture=session.lecture,
+                student_id=student_id,
+                defaults={"status": "ACTIVE"},
+            )
+        enrollments.append(enrollment)
+
+    try:
+        memberships = write_session_roster_memberships(
             tenant=tenant,
             session=session,
-            enrollment=enrollment,
+            enrollments=enrollments,
             allow_session_reregistration=True,
         )
+    except RosterMembershipError as exc:
+        raise ValidationError({"detail": str(exc)}) from exc
+    by_student = {entry.attendance.enrollment.student_id: entry for entry in memberships}
 
     reconcile_roster_learning_todo_targets(
         entry.attendance for entry in by_student.values() if entry.needs_learning_sync

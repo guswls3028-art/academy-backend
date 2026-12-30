@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Count
 
 from apps.domains.progress.models import SessionProgress, ProgressPolicy
@@ -337,25 +338,29 @@ class SessionProgressCalculator:
         return True, aggregate_score, exam_passed, meta
 
     @staticmethod
+    @transaction.atomic(savepoint=False)
     def calculate(
         *,
         enrollment_id: int,
         session,
-        attendance_type: str,
-        video_progress_rate: int = 0,
-        homework_submitted: bool = False,
+        attendance_type: str | None,
+        video_progress_rate: int | None = 0,
+        homework_submitted: bool | None = False,
     ) -> SessionProgress:
+        """None preserves a locked input. Explicit zero and False still reset it."""
         policy = SessionProgressCalculator._get_or_create_policy(session)
 
-        obj, _ = SessionProgress.objects.get_or_create(
+        obj, _ = SessionProgress.objects.select_for_update().get_or_create(
             enrollment_id=enrollment_id,
             session=session,
         )
 
-        obj.attendance_type = attendance_type
-        obj.video_progress_rate = int(video_progress_rate or 0)
+        if attendance_type is not None:
+            obj.attendance_type = attendance_type
+        if video_progress_rate is not None:
+            obj.video_progress_rate = int(video_progress_rate or 0)
 
-        if attendance_type == SessionProgress.AttendanceType.OFFLINE:
+        if obj.attendance_type == SessionProgress.AttendanceType.OFFLINE:
             obj.video_completed = True
         else:
             obj.video_completed = obj.video_progress_rate >= int(policy.video_required_rate)
@@ -368,10 +373,11 @@ class SessionProgressCalculator:
             and policy.homework_start_session_order <= regular_order <= policy.homework_end_session_order
         )
         if in_hw_range:
-            obj.homework_submitted = bool(homework_submitted)
+            if homework_submitted is not None:
+                obj.homework_submitted = bool(homework_submitted)
 
             if policy.homework_pass_type == ProgressPolicy.HomeworkPassType.SUBMIT:
-                obj.homework_passed = bool(homework_submitted)
+                obj.homework_passed = bool(obj.homework_submitted)
 
             elif policy.homework_pass_type == ProgressPolicy.HomeworkPassType.SCORE:
                 obj.homework_passed = homework_score_passed(

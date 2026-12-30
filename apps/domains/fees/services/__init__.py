@@ -560,23 +560,34 @@ def auto_assign_fees_on_enrollment(tenant, student, lecture, enrollment):
     강의에 연결된 활성 FeeTemplate이 있으면 StudentFee를 자동 생성.
     이전 수강 종료로 비활성화된 동일 비목이 있으면 새 enrollment에 다시 연결한다.
     """
-    with transaction.atomic():
-        lock_student_fee_assignment_scopes(
-            tenant=tenant,
-            student_ids=[student.id],
-        )
-        templates = FeeTemplate.objects.filter(
-            tenant=tenant,
-            lecture=lecture,
-            is_active=True,
-            auto_assign=True,
-        ).order_by("id")
+    if enrollment.student_id != student.id:
+        raise ValueError("수강 등록의 학생이 일치하지 않습니다.")
+    return auto_assign_fees_on_roster(tenant=tenant, lecture=lecture, enrollments=[enrollment])
 
-        created_count = 0
+
+@transaction.atomic
+def auto_assign_fees_on_roster(*, tenant, lecture, enrollments):
+    """Share the lecture's active templates across one locked roster operation."""
+    enrollments = list(enrollments)
+    if not enrollments:
+        return 0
+    if lecture.tenant_id != tenant.id or any(
+        row.tenant_id != tenant.id or row.lecture_id != lecture.id for row in enrollments
+    ):
+        raise ValueError("수강 등록의 학원 또는 강의가 일치하지 않습니다.")
+    lock_student_fee_assignment_scopes(
+        tenant=tenant,
+        student_ids=[row.student_id for row in enrollments],
+    )
+    templates = list(FeeTemplate.objects.filter(
+        tenant=tenant, lecture=lecture, is_active=True, auto_assign=True,
+    ).order_by("id"))
+    created_count = 0
+    for enrollment in enrollments:
         for tmpl in templates:
             student_fee, created = StudentFee.objects.get_or_create(
                 tenant=tenant,
-                student=student,
+                student_id=enrollment.student_id,
                 fee_template=tmpl,
                 defaults={
                     "enrollment": enrollment,

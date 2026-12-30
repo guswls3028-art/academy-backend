@@ -315,10 +315,6 @@ def _reconcile_progress(attendance: Any) -> None:
 
     enrollment = attendance.enrollment
     session = attendance.session
-    existing_progress = SessionProgress.objects.filter(
-        enrollment=enrollment,
-        session=session,
-    ).first()
     progress = SessionProgressCalculator.calculate(
         enrollment_id=int(enrollment.id),
         session=session,
@@ -327,15 +323,7 @@ def _reconcile_progress(attendance: Any) -> None:
             if str(attendance.status).upper() == "ONLINE"
             else SessionProgress.AttendanceType.OFFLINE
         ),
-        video_progress_rate=(
-            int(existing_progress.video_progress_rate or 0)
-            if existing_progress is not None
-            else 0
-        ),
-        homework_submitted=(
-            bool(existing_progress.homework_submitted)
-            if existing_progress is not None
-            else False
-        ),
+        video_progress_rate=None,
+        homework_submitted=None,
     )
     ClinicTriggerService.auto_create_if_failed(progress)

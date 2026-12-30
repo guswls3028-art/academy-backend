@@ -64,6 +64,7 @@ class StudentTotalsQueryBudgetTests(TestCase):
         with CaptureQueriesContext(connection) as queries:
             pairs = student_exam_session_pairs(tenant=self.tenant, enrollment_ids=[self.enrollment.id])
         self.assertEqual(pairs, {(self.enrollment.id, session.id)})
+        self.assertLessEqual(len(queries), 4)
         self.assertFalse(any(f"FROM {homework_table}" in query["sql"] for query in queries))
 
     def test_query_count_is_bounded_as_session_history_grows(self):
@@ -78,7 +79,7 @@ class StudentTotalsQueryBudgetTests(TestCase):
                 "score": None, "max_score": 100.0, "selected_count": 1,
                 "scored_count": 0, "complete": False,
             })
-        self.assertLessEqual(large_count, 20, f"one session={small_count}, twelve={large_count}")
+        self.assertLessEqual(large_count, 15, f"one session={small_count}, twelve={large_count}")
         self.assertLessEqual(large_count, small_count + 1)
 
     def test_attendance_precedence_and_explicit_targets_apply_across_whole_class(self):
@@ -95,6 +96,20 @@ class StudentTotalsQueryBudgetTests(TestCase):
         self.assertEqual(self._read()[1], set())
         assignment.delete()
         self.assertEqual(self._read()[1], {(self.enrollment.id, session.id)})
+
+    def test_peer_attendance_only_suppresses_the_same_session_while_active(self):
+        first, _ = self._session(1)
+        second, _ = self._session(2)
+        Attendance = apps.get_model("attendance", "Attendance")
+        Attendance.objects.create(tenant=self.tenant, session=first, enrollment=self.peer, status="PRESENT")
+        Attendance.objects.create(tenant=self.tenant, session=second, enrollment=self.enrollment, status="PRESENT")
+        self.assertEqual(self._read()[1], {(self.enrollment.id, second.id)})
+        self.peer.status = "INACTIVE"
+        self.peer.save(update_fields=["status"])
+        self.assertEqual(self._read()[1], {(self.enrollment.id, first.id), (self.enrollment.id, second.id)})
+        self.enrollment.status = "INACTIVE"
+        self.enrollment.save(update_fields=["status"])
+        self.assertEqual(self._read()[1], set())
 
     def test_foreign_inactive_and_unlinked_assessments_do_not_add_pending_totals(self):
         session, exam = self._session(1)

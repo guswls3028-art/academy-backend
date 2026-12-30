@@ -151,6 +151,18 @@ def lock_active_student_ids_for_tenant(student_ids, tenant) -> tuple[int, ...]:
     )
 
 
+def lock_lecture_enrollments_for_roster(*, tenant, lecture, student_ids):
+    """After locking students, match the progress pipeline's enrollment lock order."""
+    from apps.domains.enrollment.models import Enrollment
+
+    rows = (
+        Enrollment.objects.select_for_update()
+        .filter(tenant=tenant, lecture=lecture, student_id__in=student_ids)
+        .order_by("id")
+    )
+    return {row.student_id: row for row in rows}
+
+
 def enrollment_get_or_create(tenant, lecture, student_id, defaults):
     from apps.domains.enrollment.models import Enrollment
     return Enrollment.objects.select_for_update().get_or_create(

@@ -21,12 +21,7 @@ def active_student_ids_for_tenant(*, tenant: Any, student_ids: list[int]) -> set
     )
 
 
-def auto_assign_roster_fees(*, tenant: Any, student: Any, lecture: Any, enrollment: Any) -> None:
-    from apps.domains.fees.services import auto_assign_fees_on_enrollment
+def auto_assign_roster_fees(*, tenant: Any, lecture: Any, enrollments: list[Any]) -> None:
+    from apps.domains.fees.services import auto_assign_fees_on_roster
 
-    auto_assign_fees_on_enrollment(
-        tenant,
-        student,
-        lecture,
-        enrollment,
-    )
+    auto_assign_fees_on_roster(tenant=tenant, lecture=lecture, enrollments=enrollments)

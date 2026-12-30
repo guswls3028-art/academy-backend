@@ -265,8 +265,9 @@ ECR is not a cost problem. It is an **operational safety problem**. **[COMPLETED
 | Protected Category | Criterion | Reason |
 |-------------------|-----------|--------|
 | Current production | Images with `:latest` tag | Active deployment |
-| Recent rollback points | Last 10 images with `sha-*` tag | Rollback capability |
-| Release markers | Images with `v*`, `prod*`, `main*`, `deploy*` tags (last 5 each) | Release history |
+| Recent rollback points | Newest 10 images bearing only recognized release SHA tags | Rollback capability |
+| Runtime and rollback | Active instance, launch template, Batch definition and successful release manifest digests | Running and recoverable deployments |
+| Other tags | Any QA, manual, unknown or mixed non-release tag on the digest | Digest deletion removes all aliases |
 | Manifest children | Platform manifests referenced by any protected Index | Structural integrity |
 
 **Rule: NEVER delete a protected image. All cleanup operates on the complement of the protected set.**
@@ -277,17 +278,30 @@ Deletion order matters due to OCI Image Index → Platform Manifest references.
 
 ```
 Step 1: Enumerate all images (full pagination)
-Step 2: Identify protected set (tagged images + their children)
-Step 3: Classify deletable images:
-  - Phase A targets: untagged OCI Image Index manifests (parents)
-  - Phase B targets: untagged Platform Manifests (children, now orphaned after Phase A)
-Step 4: Execute deletion in order:
-  Phase A: Delete untagged Index manifests FIRST (releases child references)
-  Phase B: Delete orphaned Platform Manifests SECOND
-Step 5: Verify results
+Step 2: Resolve runtime digests, protected tags and index children.
+Step 3: Require valid release push times before ranking releases.
+        Plan only unprotected old release or untagged digests.
+Step 4: Recheck tags, push time and manifest type before each batch.
+  Phase A: Delete planned indexes first to release child references.
+  Phase B: Delete planned platform manifests.
+Step 5: Check receipts and read back retained and removed digests.
+  Phase C: Leave newly observed digests for the next inventory.
 ```
 
 **Implementation:** `scripts/v1/ecr-cleanup.py` (manifest-aware, 3 modes: `--dry-run`, `--execute`, `--verify`)
+
+The release workflow runs ECR cleanup under its deployment lock. The weekly
+workflow also runs `scripts/v1/batch-jobdef-cleanup.py` under the shared lock.
+The Batch job only deregisters older ACTIVE revisions for the eight production
+video names in `CLEANUP_NAMES`. It checks the account, region, name and revision
+in each ARN, keeps the newest five per name and verifies the retained and
+removed revisions. Development and unrelated definitions stay outside the plan.
+
+Both tools require positive retention. On a changed target, incomplete response
+or failed readback, inspect the affected inventory and run a fresh dry run
+before resuming through the owning workflow. A partial run may have removed
+some planned items. Regression tests in `tests/test_infrastructure_safety_contract.py`
+use synthetic AWS replies for these cases.
 
 ### 4.4 Lifecycle Policy (V1.1.0 — Corrected)
 
@@ -745,15 +759,10 @@ if exists:
 
 **Status: CONFIRMED WORKING** (lastEvaluatedAt: 2026-03-17T05:02:57). Lifecycle policies applied 2026-03-15 are actively evaluating.
 
-**Fallback (if lifecycle stops evaluating in the future):**
-
-1. Check `lastEvaluatedAt` — if stale (> 7 days), re-apply lifecycle policy
-2. If re-apply does not fix, switch to scheduled `ecr-cleanup.py` as primary cleanup mechanism:
-
-```bash
-# Weekly cron (e.g., Sunday 3 AM KST)
-0 18 * * 0 python /opt/scripts/ecr-cleanup.py --execute --all-repos 2>&1 | logger -t ecr-cleanup
-```
+For current scheduled cleanup, use `.github/workflows/weekly-ecr-cleanup.yml`
+and the protections in section 4.3. The workflow already covers all six
+repositories and checks the shared lock. Check current policy state and
+workflow results before investigating a stale lifecycle evaluation.
 
 ### 12.3 Base Image Conditional Build [PROPOSED]
 

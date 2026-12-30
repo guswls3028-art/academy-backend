@@ -4,8 +4,9 @@ from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -97,6 +98,54 @@ class HomeworkApprovalProgressTests(TestCase):
     def _recompute(self):
         ProgressPipelineService().apply(enrollment_id=self.enrollment.id, session_id=self.session.id)
         return SessionProgress.objects.get(enrollment=self.enrollment, session=self.session)
+
+    def test_attendance_and_recompute_preserve_current_progress_inputs(self):
+        from apps.domains.progress.services.session_calculator import SessionProgressCalculator
+        from apps.support.attendance.learning_todo_eligibility import reconcile_learning_todo_targets
+
+        attendance = django_apps.get_model("attendance", "Attendance")(
+            tenant=self.tenant, session=self.session, enrollment=self.enrollment, status="ONLINE",
+        )
+        progress = self._progress()
+        table = connection.ops.quote_name(SessionProgress._meta.db_table)
+
+        def update_before_calculation(session):
+            SessionProgress.objects.filter(pk=progress.pk).update(
+                video_progress_rate=97, homework_submitted=True, attendance_type="online",
+            )
+            return self.policy
+
+        for operation in ("attendance", "recompute"):
+            with self.subTest(operation=operation):
+                SessionProgress.objects.filter(pk=progress.pk).update(
+                    video_progress_rate=12, homework_submitted=False, attendance_type="offline",
+                )
+                with (
+                    patch.object(SessionProgressCalculator, "_get_or_create_policy",
+                                 side_effect=update_before_calculation),
+                    CaptureQueriesContext(connection) as queries,
+                ):
+                    if operation == "attendance":
+                        reconcile_learning_todo_targets(attendance)
+                    else:
+                        ProgressPipelineService().apply(enrollment_id=self.enrollment.id, session_id=self.session.id)
+                progress.refresh_from_db()
+                self.assertEqual(progress.video_progress_rate, 97)
+                self.assertTrue(progress.homework_submitted)
+                self.assertEqual(progress.attendance_type, "online")
+                if operation == "attendance":
+                    reads = [q["sql"] for q in queries if f"FROM {table}" in q["sql"]]
+                    self.assertEqual(len(reads), 1)
+                    if connection.features.has_select_for_update:
+                        self.assertIn("FOR UPDATE", reads[0])
+
+    def test_empty_exam_set_needs_no_clinic_reads(self):
+        from apps.domains.progress.services.clinic_trigger_service import ClinicTriggerService
+
+        progress = self._progress()
+        progress.exam_meta = {"exams": []}
+        with self.assertNumQueries(0):
+            ClinicTriggerService.auto_create_per_exam(progress)
 
     def _complete(self, completed, *, homework=None, expected=200):
         homework = homework or self.homework

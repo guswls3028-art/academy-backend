@@ -264,7 +264,8 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         out = StringIO()
         call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=out)
         cleanup = json.loads(out.getvalue().splitlines()[-1])
-        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 3)
+        # The new student's and parent's initial logins must be cleaned up too.
+        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 5)
         self.assertGreaterEqual(cleanup["deleted"]["activity_audits"], 1)
         self.assertEqual(cleanup["remaining"], {"tenants": 0, "users": 0})
         self.assertEqual(cleanup["residue"], {"outstanding_tokens": 0, "activity_audits": 0})

@@ -190,6 +190,13 @@ transaction과 운영 감사 로그로 자동 해제한다. 범위 위반도 확
   Logs Insights 집계도 `extra.event`, `extra.db_duration_ms`,
   `extra.write_query_count`, `extra.sample_weight`,
   `extra.route_or_job_family`을 읽는다.
+  테넌트가 확인된 요청 중 서버 오류(5xx·예외)와 지연 기준 이상 요청은
+  항상 한 번 기록하므로 무작위 표본에도 뽑혔더라도 가중치는 1이다.
+  두 조건을 모두 충족하면 `sampling_reason=failure`를 우선한다.
+  일반 요청이 무작위로 뽑혔을 때만 표본 비율의 역수를 적용한다.
+  표본 비율이 0이어도 오류와 지연 기록은 유지한다. 기존 로그의 가중치는
+  소급 변경하지 않으므로 배포 전후가 섞인 집계는 관측 구간을 구분한다.
+  `test_tenant_db_usage.py`가 지연 경계, 오류, 중복 선택과 가중 합계를 검증한다.
   이 집계는 `scripts/v1/read-product-analytics-db-share.ps1`이 실제
   `StartQuery`/`GetQueryResults` 호출과 결과 파싱을 소유한다. workflow는
   인라인 쿼리를 재구성하지 않는다. 권한 거부, query 실패·취소·timeout,
