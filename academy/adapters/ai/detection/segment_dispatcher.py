@@ -18,6 +18,7 @@ import numpy as np
 
 from academy.adapters.ai.config import AIConfig
 from academy.adapters.ai.detection.segment_opencv import (
+    scan_layout_variants,
     segment_exam_raster_gutters,
     segment_questions_opencv,
     segment_questions_scan_layout,
@@ -2034,24 +2035,21 @@ def _prime_scan_layout_boxes_for_pdf(
         )
         if not should_use_scan_layout:
             continue
-        info[_SCAN_LAYOUT_BOXES_DEFAULT] = segment_questions_scan_layout(
-            image_path,
-            apply_clahe=apply_clahe,
-            merge_fragmented_columns=False,
-        )
         if (
             info.get("sparse_problem_anchors")
             or (source_type != "school_exam_pdf" and paper_type == "scan_dual")
         ):
-            info[_SCAN_LAYOUT_BOXES_FRAGMENT_MERGED] = segment_questions_scan_layout(
-                image_path,
-                apply_clahe=apply_clahe,
-                merge_fragmented_columns=True,
+            info[_SCAN_LAYOUT_BOXES_DEFAULT], info[_SCAN_LAYOUT_BOXES_FRAGMENT_MERGED] = scan_layout_variants(
+                image_path, apply_clahe=apply_clahe,
             )
             if info.get("sparse_problem_anchors"):
                 info[_SCAN_LAYOUT_USE_FRAGMENT_MERGE] = True
             elif source_type != "school_exam_pdf" and paper_type == "scan_dual":
                 candidates.append(info)
+        else:
+            info[_SCAN_LAYOUT_BOXES_DEFAULT] = segment_questions_scan_layout(
+                image_path, apply_clahe=apply_clahe,
+            )
 
     if any(info.get("sparse_problem_anchors") for info in page_infos):
         for info in page_infos:

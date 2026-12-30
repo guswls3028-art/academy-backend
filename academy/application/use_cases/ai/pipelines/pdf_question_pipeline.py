@@ -1209,29 +1209,20 @@ def _crop_and_upload_question_images(
         return {}
 
     import cv2
-    import numpy as np
+    from academy.adapters.ai.detection.page_reader import page_reader
 
-    # 페이지별 이미지 로드 캐시
-    page_images: Dict[int, np.ndarray] = {}
-    for page in pages:
-        img_path = page.get("image_path")
-        if img_path:
-            img = cv2.imread(img_path)
-            if img is not None:
-                page_images[page["page_index"]] = img
-
-    if not page_images:
+    pages_by_id = {page["page_index"]: page.get("image_path") for page in pages}
+    allowed_paths = {path for path in pages_by_id.values() if path}
+    if not allowed_paths:
         logger.warning("CROP_NO_PAGE_IMAGES | job_id=%s", job_id)
         return {}
+
+    # Keep only the current sheet and a shared passage/continuation, local to this job.
+    read_page = page_reader(allowed_paths=allowed_paths, capacity=2)
 
     from academy.adapters.ai.detection.exam_pdf_regions import trim_exam_box
     from academy.adapters.ai.detection.question_fragments import compose_crop
 
-    images_by_path = {
-        p["image_path"]: page_images[p["page_index"]]
-        for p in pages if p["page_index"] in page_images
-    }
-    pages_by_id = {page["page_index"]: page.get("image_path") for page in pages}
     native_pages = {p["page_index"] for p in pages if p.get("_exam_layout")}
     trimmed_passages = {}
     related = {
@@ -1247,14 +1238,16 @@ def _crop_and_upload_question_images(
         logger.warning("CROP_R2_IMPORT_FAILED | job_id=%s | error=%s", job_id, e)
         return {}
 
+    loaded_page = False
     for q in questions:
         q_num = q["number"]
         page_idx = q["page_index"]
         bbox = q["bbox"]
 
-        img = page_images.get(page_idx)
+        img = read_page(pages_by_id.get(page_idx))
         if img is None:
             continue
+        loaded_page = True
 
         x, y, w, h = int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
         img_h, img_w = img.shape[:2]
@@ -1282,17 +1275,20 @@ def _crop_and_upload_question_images(
         if mark and not mark[-1]:
             source, start, end, left, top, right, bottom, _ = mark
             original = (left, top, right, bottom)
-            if source in page_images and source in native_pages:
-                if mark not in trimmed_passages:
-                    a, b, c, d = trim_exam_box(page_images[source], (left, top, right - left, bottom - top))
+            if source in native_pages and mark not in trimmed_passages:
+                source_img = read_page(pages_by_id.get(source))
+                if source_img is not None:
+                    a, b, c, d = trim_exam_box(source_img, (left, top, right - left, bottom - top))
                     trimmed_passages[mark] = (a, b, a + c, b + d)
+                del source_img
+            if source in native_pages and mark in trimmed_passages:
                 rect = trimmed_passages[mark]
                 parts = [
                     {**p, "bounds": rect} if p["before"] and p["source"] == pages_by_id[source]
                     and p["bounds"] == original else p for p in parts
                 ]
                 q["_passage"] = (source, start, end, *rect, False)
-        crop = compose_crop(img[y:y2, x:x2], parts, images_by_path.get)
+        crop = compose_crop(img[y:y2, x:x2], parts, read_page)
         if crop is None:
             continue
         success, buf = cv2.imencode(".png", crop)
@@ -1315,6 +1311,8 @@ def _crop_and_upload_question_images(
                 job_id, q_num, e,
             )
 
+    if questions and not loaded_page:
+        logger.warning("CROP_NO_PAGE_IMAGES | job_id=%s", job_id)
     logger.info(
         "CROP_DONE | job_id=%s | uploaded=%d/%d",
         job_id, len(result_keys), len(questions),

@@ -140,6 +140,9 @@ def filter_questions_by_hybrid_vlm(
             "cost_cap_hit": False, "by_class": {}, "skipped_reason": "no_cv2",
         }
 
+    from academy.adapters.ai.detection.page_reader import page_reader
+
+    read_page = page_reader()
     kept: List[Dict[str, Any]] = []
     rejected_meta: List[Dict[str, Any]] = []
     errors = 0
@@ -157,7 +160,7 @@ def filter_questions_by_hybrid_vlm(
             if not image_path or not bbox:
                 kept.append(q)
                 continue
-            img = cv2.imread(image_path)
+            img = read_page(image_path)
             if img is None:
                 kept.append(q)
                 continue

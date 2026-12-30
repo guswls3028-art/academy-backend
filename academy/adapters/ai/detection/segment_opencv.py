@@ -44,7 +44,11 @@ def _apply_lab_clahe_mild(img_bgr: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(cv2.merge((L_eq, A, B)), cv2.COLOR_LAB2BGR)
 
 
-def detect_chapter_divider(image_path: str) -> bool:
+def read_bgr(image_path: str) -> np.ndarray | None:
+    return cv2.imread(image_path)
+
+
+def detect_chapter_divider(image_path: str, *, image_bgr: np.ndarray | None = None) -> bool:
     """페이지가 chapter divider (단일 색 background) 인지 추정.
 
     Audit 결함 (2026-05-04 PHASE_FULL_AUDIT): commercial 6 doc + workbook part 학습자료
@@ -63,7 +67,7 @@ def detect_chapter_divider(image_path: str) -> bool:
     Returns: True (chapter divider 추정) / False (본문).
     이미지 못 읽으면 False (안전 폴백 — 본문 처리).
     """
-    img = cv2.imread(image_path)
+    img = image_bgr if image_bgr is not None else read_bgr(image_path)
     if img is None:
         return False
     h, w = img.shape[:2]
@@ -155,7 +159,9 @@ def estimate_handwriting_score(image_path: str) -> float:
     return float(min(1.0, max(0.0, score)))
 
 
-def detect_dual_column_pixel(image_path: str, *, apply_clahe: bool = False) -> bool:
+def detect_dual_column_pixel(
+    image_path: str, *, apply_clahe: bool = False, image_bgr: np.ndarray | None = None,
+) -> bool:
     """이미지 픽셀 기반 dual-col 감지 (paper_type 분류기 백업 신호).
 
     OCR 블록 분포 휴리스틱이 부족한 폰사진/저해상도 스캔본에서 dual-col을
@@ -163,7 +169,8 @@ def detect_dual_column_pixel(image_path: str, *, apply_clahe: bool = False) -> b
 
     apply_clahe: dispatcher 의 ENV gate 가 결정 (Stage 6.3Q). scan/photo 경로에서만 True.
     """
-    image_bgr = cv2.imread(image_path)
+    if image_bgr is None:
+        image_bgr = read_bgr(image_path)
     if image_bgr is None:
         return False
     if apply_clahe:
@@ -298,36 +305,48 @@ def segment_questions_scan_layout(
     It intentionally returns numberless boxes; OCR/VLM paths can still provide
     numbered regions when available.
     """
+    return _scan_layout_boxes(image_path, apply_clahe, (merge_fragmented_columns,))[0]
+
+
+def scan_layout_variants(
+    image_path: str, *, apply_clahe: bool = False,
+) -> tuple[List[BBox], List[BBox]]:
+    """Share one page decode, print mask and gutter pass across both merge policies."""
+    default, merged = _scan_layout_boxes(image_path, apply_clahe, (False, True))
+    return default, merged
+
+
+def _scan_layout_boxes(
+    image_path: str, apply_clahe: bool, merge_modes: tuple[bool, ...],
+) -> list[List[BBox]]:
+    variants: list[List[BBox]] = [[] for _ in merge_modes]
     image_bgr = cv2.imread(image_path)
     if image_bgr is None:
-        return []
+        return variants
     if apply_clahe:
         image_bgr = _apply_lab_clahe_mild(image_bgr)
     h_img, w_img = image_bgr.shape[:2]
     if w_img < 400 or h_img < 400:
-        return []
+        return variants
 
     mask = _black_print_mask(image_bgr)
     if mask is None:
-        return []
+        return variants
     clean = _remove_structural_lines(mask, w_img, h_img)
     columns = _detect_scan_exam_columns(mask, w_img, h_img)
 
-    boxes: List[BBox] = []
-    aggressive_merge = merge_fragmented_columns and len(columns) >= 2
     for x_start, x_end in columns:
         regions = _find_content_regions(clean, x_start, x_end, h_img)
         regions = _respect_scan_gutters(clean[:, x_start:x_end], regions)
-        for y_start, y_end in _merge_scan_content_regions(
-            regions,
-            h_img,
-            aggressive=aggressive_merge,
-        ):
-            boxes.append((x_start, y_start, x_end - x_start, y_end - y_start))
+        for boxes, merge in zip(variants, merge_modes):
+            aggressive = merge and len(columns) >= 2
+            for y_start, y_end in _merge_scan_content_regions(regions, h_img, aggressive=aggressive):
+                boxes.append((x_start, y_start, x_end - x_start, y_end - y_start))
 
-    boxes = _filter_scan_layout_boxes(boxes, w_img, h_img)
-    boxes.sort(key=lambda b: (b[0], b[1]))
-    return boxes
+    return [
+        sorted(_filter_scan_layout_boxes(boxes, w_img, h_img), key=lambda b: (b[0], b[1]))
+        for boxes in variants
+    ]
 
 
 def _black_print_mask(image_bgr: np.ndarray) -> np.ndarray | None:
