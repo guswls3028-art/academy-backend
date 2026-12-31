@@ -520,31 +520,55 @@ def rule_circuit_breaker_open():
     }
 
 
-def rule_messaging_delivery_health(window_minutes: int = 30):
+def _balance_rejection_start(since):
+    """Overlap the last successful mail scan, not a manual preview or failed run."""
+    from apps.core.models import OpsAuditLog
+    from django.utils.dateparse import parse_datetime
+
+    previous = (
+        OpsAuditLog.objects.filter(
+            action=CRON_AUDIT_ACTION, result="success", payload__dry_run=False,
+            payload__balance_scan_started_at__isnull=False,
+        )
+        .order_by("-created_at", "-pk")
+        .values_list("payload__balance_scan_started_at", flat=True)
+        .first()
+    )
+    # sent_at is the claim time. Include work still awaiting its provider response
+    # at the previous scan. Bootstrap across scheduler delays without replaying
+    # the entire history. Never split a minute at the left edge of the scan.
+    start = (parse_datetime(previous) - timedelta(minutes=30)
+             if previous else timezone.now() - timedelta(hours=12))
+    return min(since, start).replace(second=0, microsecond=0)
+
+
+def rule_messaging_delivery_health(window_minutes: int = 30, *, catch_up=False):
     """Report balance risk, worker dependency failures and failed queue acknowledgements."""
     from django.db.models import Q
+    from django.db.models.functions import TruncMinute
 
     from apps.core.models import OpsAuditLog
     from apps.domains.messaging.models import NotificationLog
     from apps.domains.messaging.services.solapi_client import get_alert_balance
 
     since = timezone.now() - timedelta(minutes=window_minutes)
+    rejection_start = _balance_rejection_start(since) if catch_up else since
     failure_groups = (
         NotificationLog.objects.filter(
             Q(failure_reason="provider_not_enough_balance") | Q(failure_reason__icontains="NotEnoughBalance"),
-            sent_at__gte=since,
+            sent_at__gte=rejection_start,
             status__in=["failed", "retryable_failed", "ambiguous"],
         )
-        .values("source_tenant__code", "tenant__code", "status")
+        .values("source_tenant__code", "tenant__code", "status", minute=TruncMinute("sent_at"))
         .annotate(count=Count("id"))
-        .order_by("source_tenant__code", "tenant__code", "status")
+        .order_by("minute", "source_tenant__code", "tenant__code", "status")
     )
     rows = [
         {
             "tenant": row["source_tenant__code"] or row["tenant__code"] or "unknown",
             "state": row["status"],
             "count": row["count"],
-            "window_minutes": window_minutes,
+            "rejected_at": row["minute"].isoformat(),
         }
         for row in failure_groups
     ]
@@ -881,9 +905,15 @@ class Command(BaseCommand):
 
         failures: list[str] = []
         triggered: list[tuple[Rule, dict]] = []
+        queue_mail = opts["queue_mail"] and not opts["dry_run"]
+        scan = {}
         for rule in rules:
             try:
-                result = rule.evaluate()
+                if queue_mail and rule.key == "messaging_delivery_health":
+                    scan["balance_scan_started_at"] = timezone.now().isoformat()
+                    result = rule.evaluate(catch_up=True)
+                else:
+                    result = rule.evaluate()
             except Exception as exc:
                 error = f"Rule {rule.key} evaluation failed ({type(exc).__name__})"
                 logger.warning(error)
@@ -892,7 +922,7 @@ class Command(BaseCommand):
             if result:
                 triggered.append((rule, result))
 
-        if opts["queue_mail"] and not opts["dry_run"]:
+        if queue_mail:
             from apps.core.services.developer_mail import queue_alerts
 
             queue_alerts(triggered)
@@ -912,6 +942,7 @@ class Command(BaseCommand):
                 )
             )
         details = {
+            **scan,
             "delivery_status": "not_attempted",
             "triggered_rule_count": len(triggered),
             "rule_counts": {

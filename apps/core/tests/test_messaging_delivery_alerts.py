@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import timedelta
+from io import StringIO
 from unittest.mock import patch
 
 from requests import Response
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from apps.core.management.commands.check_dev_alerts import (
+    CRON_AUDIT_ACTION,
     RULES,
     rule_messaging_delivery_health,
 )
-from apps.core.models import DeveloperMailEvent, Tenant
+from apps.core.models import DeveloperMailEvent, OpsAuditLog, Tenant
 from apps.core.services.developer_mail import queue_alerts
 from apps.core.services.developer_mail_content import mail_details
 from apps.domains.messaging.models import NotificationLog
@@ -103,8 +109,87 @@ class MessagingDeliveryAlertTests(TestCase):
         for _ in range(2):
             queue_alerts([(rule, rule_messaging_delivery_health())])
         event = DeveloperMailEvent.objects.get(kind=rule.key)
-        self.assertEqual(event.alert_context, {"state": "failed", "count": 1})
+        self.assertEqual(event.alert_context["state"], "failed")
+        self.assertEqual(event.alert_context["count"], 1)
         self.assertIn("접수가 거절", mail_details([event])[0][2])
+
+    def _scan(self, *options):
+        call_command("check_dev_alerts", "--silent", "--rule", "messaging_delivery_health",
+                     *options, stdout=StringIO())
+
+    def _reject(self, at, reason="provider_not_enough_balance"):
+        log = NotificationLog.objects.create(
+            tenant=self.owner, source_tenant=self.customer, message_mode="alimtalk",
+            status="failed", failure_reason=reason,
+        )
+        NotificationLog.objects.filter(pk=log.pk).update(sent_at=at)
+
+    def test_delayed_poll_catches_only_provider_rejections_and_keeps_original_time(self):
+        now = timezone.now().replace(second=0, microsecond=0)
+        start = now - timedelta(hours=4)
+        at = now - timedelta(minutes=70)
+        with patch("django.utils.timezone.now", return_value=start):
+            self._scan("--queue-mail")
+        for _ in range(4):
+            self._reject(at)
+        self._reject(at, "insufficient_balance")
+        self._reject(start - timedelta(hours=1))
+        for number in range(2):
+            log = NotificationLog.objects.create(
+                tenant=self.owner, message_mode="alimtalk", status="retryable_failed",
+                origin_type="messaging_observer", business_idempotency_key=f"old-{number}",
+            )
+            NotificationLog.objects.filter(pk=log.pk).update(sent_at=at)
+        self.assertIsNone(rule_messaging_delivery_health())
+        self._scan("--queue-mail", "--dry-run")
+        self._scan()
+        with patch("apps.core.services.developer_mail.queue_alerts", side_effect=RuntimeError):
+            with self.assertRaises(CommandError):
+                self._scan("--queue-mail")
+        self.assertFalse(DeveloperMailEvent.objects.exists())
+        self._scan("--queue-mail")
+        event = DeveloperMailEvent.objects.get()
+        stamp = timezone.localtime(at).strftime("%Y-%m-%d %H:%M")
+        self.assertEqual(event.alert_context, {"state": "failed", "count": 4, "rejected_at": stamp})
+        self.assertEqual(OpsAuditLog.objects.filter(action=CRON_AUDIT_ACTION).latest("pk")
+                         .payload["rule_counts"], {"messaging_delivery_health": 4})
+        self.assertIn(stamp, mail_details([event])[0][3])
+        self._scan("--queue-mail")
+        self.assertEqual(DeveloperMailEvent.objects.count(), 1)
+
+    def test_cross_midnight_overlap_deduplicates_but_new_burst_gets_its_own_event(self):
+        midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        self._reject(midnight - timedelta(minutes=3))
+        with patch("django.utils.timezone.now", return_value=midnight - timedelta(minutes=2)):
+            self._scan("--queue-mail")
+        with patch("django.utils.timezone.now", return_value=midnight + timedelta(minutes=5)):
+            self._scan("--queue-mail")
+            self.assertEqual(DeveloperMailEvent.objects.count(), 1)
+            self._reject(midnight + timedelta(minutes=2))
+            self._scan("--queue-mail")
+            self._scan("--queue-mail")
+            self.assertEqual(DeveloperMailEvent.objects.count(), 2)
+            self._reject(midnight + timedelta(minutes=4))
+            self._scan("--queue-mail")
+            self.assertEqual(DeveloperMailEvent.objects.count(), 3)
+
+    def test_bootstrap_and_late_completion_in_same_minute(self):
+        now = timezone.now().replace(second=0, microsecond=0)
+        self._reject(now - timedelta(hours=14))
+        self._reject(now - timedelta(hours=5))
+        self._reject(now)
+        with patch("apps.core.services.developer_mail.queue_alerts", side_effect=RuntimeError):
+            with self.assertRaises(CommandError):
+                self._scan("--queue-mail")
+        self._scan("--queue-mail")
+        self.assertEqual(DeveloperMailEvent.objects.count(), 2)
+        for _ in range(3):
+            self._reject(now)
+        self._scan("--queue-mail")
+        self._scan("--queue-mail")
+        self.assertEqual(DeveloperMailEvent.objects.count(), 3)
+        revised = DeveloperMailEvent.objects.latest("pk")
+        self.assertIn("해당 분 누적 4건", mail_details([revised])[0][3])
 
     def test_recent_balance_rejection_identifies_business_tenant(self):
         NotificationLog.objects.create(

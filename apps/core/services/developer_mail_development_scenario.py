@@ -1,4 +1,5 @@
 """Verify support intake and mail receipts inside one rollback-only development transaction."""
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -18,6 +19,42 @@ from apps.core.models import (
 from apps.core.services.developer_mail import acknowledge_mail, claim_mail
 from apps.domains.community.api.views.support_ticket_views import SupportTicketListCreateView
 from apps.domains.community.models import CommunityNotification, PostEntity, PostReply
+
+
+def _exercise_delayed_rejections(tenant):
+    from apps.core.management.commands.check_dev_alerts import CRON_AUDIT_ACTION, RULES
+    from apps.core.services.developer_mail import _health_key, queue_alerts
+    from apps.domains.messaging.models import NotificationLog
+    from scripts.v1.send_developer_mail import open_details, render, transport_key
+
+    now = timezone.now()
+    at = now - timedelta(minutes=70)
+    OpsAuditLog.objects.create(
+        action=CRON_AUDIT_ACTION,
+        payload={"balance_scan_started_at": (now - timedelta(hours=3)).isoformat(), "dry_run": False},
+    )
+    for _ in range(4):
+        log = NotificationLog.objects.create(
+            tenant=tenant, message_mode="alimtalk", status="failed", failure_reason="provider_not_enough_balance",
+        )
+        NotificationLog.objects.filter(pk=log.pk).update(sent_at=at)
+    rule = next(r for r in RULES if r.key == "messaging_delivery_health")
+    result = rule.evaluate(catch_up=True) or {}
+    rows = [row for row in result.get("rows", []) if row.get("tenant") == tenant.code]
+    if len(rows) != 1 or rows[0]["count"] != 4:
+        raise CommandError("Developer mail missed a delayed rejection batch")
+    key = _health_key(timezone.localdate().isoformat(), rows[0])
+    for _ in range(2):
+        queue_alerts([(rule, {"rows": rows})])
+    event = DeveloperMailEvent.objects.get(kind=rule.key, key=key)
+    private, public = transport_key()
+    batch = claim_mail(only_ids=[event.pk], public_key=public)
+    details = open_details(private, batch["claim"], batch["sealed"])
+    _, body = render(batch["counts"], details)
+    if (timezone.localtime(at).strftime("%Y-%m-%d %H:%M") not in body
+            or "누적 4건" not in body or tenant.code in body or acknowledge_mail(batch["claim"]) != 1):
+        raise CommandError("Developer mail rejection receipt mismatch")
+    return event.pk
 
 
 def _exercise_reminders(tenant, post_id):
@@ -43,6 +80,8 @@ def _exercise_reminders(tenant, post_id):
             thresholds = [row["alert_threshold"] for row in result.get("rows", []) if "provider_balance" in row]
             if thresholds != ([] if expected is None else [expected]):
                 raise CommandError("Unexpected provider balance warning")
+        read.return_value = (Decimal("800"), 200)
+        return _exercise_delayed_rejections(tenant)
 
 
 def _exercise_inbox(factory, tenant, teacher, post_ids, lead_id):
@@ -129,6 +168,7 @@ def run(*, release, production_database):
     code = f"qa-mail-{uuid4().hex}"
     post_ids = []
     lead_id = None
+    rejection_event_id = None
     try:
         with transaction.atomic():
             tenant = Tenant.objects.create(code=code, name="QA Mail")
@@ -174,12 +214,13 @@ def run(*, release, production_database):
                 if not events.filter(kind="contact", key=str(lead_id)).exists():
                     raise CommandError("Developer mail contact event missing")
                 _exercise_inbox(factory, tenant, user, post_ids, lead_id)
-                _exercise_reminders(tenant, post_ids[1])
                 _exercise_delivery(events)
+                rejection_event_id = _exercise_reminders(tenant, post_ids[1])
             transaction.set_rollback(True)
     finally:
         if (
             Tenant.objects.filter(code=code).exists()
+            or DeveloperMailEvent.objects.filter(pk=rejection_event_id).exists()
             or User.objects.filter(username__in=(code, f"{code}-owner")).exists()
             or OpsAuditLog.objects.filter(actor_username=f"{code}-owner").exists()
             or PostEntity.objects.filter(pk__in=post_ids).exists()
