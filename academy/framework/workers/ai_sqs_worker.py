@@ -733,9 +733,10 @@ def run_ai_sqs_worker(
                                 "(prepare_ai_job idempotency will skip)", job_id,
                             )
                             consecutive_errors += 1
-                            continue
+                        else:
+                            consecutive_errors = 0
+                        # Completion records the durable result, independently of SQS ACK.
                         logger.info("SQS_JOB_COMPLETED | request_id=%s | job_id=%s", request_id, job_id)
-                        consecutive_errors = 0
                     else:
                         ok = fail_ai_job(
                             uow_factory(), job_id, result.error or "failed", prepared.tier,
