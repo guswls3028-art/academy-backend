@@ -107,6 +107,7 @@ from apps.support.results.session_scores_dependencies import (
 from apps.support.results.progress_read_dependencies import (
     homework_refresh_for_roster,
     session_score_enrollment_ids,
+    stale_homework_completions,
 )
 from apps.support.attendance.learning_todo_eligibility import (
     attendance_status_is_learning_todo_eligible,
@@ -500,6 +501,12 @@ class SessionScoresView(APIView):
         progress_completed_ids: Set[int] = {
             eid for eid, state in progress_state_map.items() if state["completed"]
         }
+        # Never present an older completed projection as a pass over the saved failing score.
+        stale = stale_homework_completions(
+            tenant_id=tenant.pk,
+            pending_completed={(eid, session.pk) for eid in progress_completed_ids if refresh_by_enrollment.get(eid)},
+        )
+        progress_completed_ids.difference_update(eid for eid, _ in stale)
 
         clinic_links = list(
             ClinicLink.objects.filter(
@@ -523,8 +530,7 @@ class SessionScoresView(APIView):
             for link in live_clinic_links
         ]
         raw_clinic_ids: Set[int] = {int(link.enrollment_id) for link in live_clinic_links}
-        # 최종 완료 상태가 SSOT다. 과거/특례 등록으로 남은 미해소 ClinicLink가 있어도
-        # SessionProgress.completed=True면 현재 클리닉 대상에서 제외한다.
+        # 현재도 유효한 완료만 과거/특례 등록으로 남은 미해소 ClinicLink를 가린다.
         clinic_ids: Set[int] = {
             enrollment_id
             for enrollment_id in raw_clinic_ids - progress_completed_ids

@@ -94,7 +94,7 @@ class HomeworkScoreProgressTests(TestCase):
     def _recompute(self):
         ProgressPipelineService().apply(enrollment_id=self.enrollment.id, session_id=self.session.id)
 
-    def _assert_progress(self, expected, *, refresh=None):
+    def _assert_progress(self, expected, *, refresh=None, displayed=None):
         progress = SessionProgress.objects.get(enrollment=self.enrollment, session=self.session)
         self.assertEqual(progress.homework_passed, expected)
         self.assertEqual(progress.completed, expected)
@@ -110,7 +110,10 @@ class HomeworkScoreProgressTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         row = next(row for row in response.data["rows"] if row["enrollment_id"] == self.enrollment.id)
         self.assertEqual(row["homework_progress_refresh"], refresh)
-        self.assertEqual(row["progress_completed"], expected)
+        self.assertEqual(row["progress_completed"], expected if displayed is None else displayed)
+        if displayed is False:
+            self.assertFalse(row["assessment_progress_completed"])
+            self.assertTrue(row["clinic_required"])
         self.assertFalse(apps.get_model("submissions", "Submission").objects.filter(
             enrollment=self.enrollment,
         ).exists())
@@ -153,10 +156,10 @@ class HomeworkScoreProgressTests(TestCase):
         self.assertEqual(score.score, 0)
         pending = PendingHomeworkProgress.objects.get()
         self.assertEqual(pending.failures, 1)
-        self._assert_progress(True, refresh="pending")
+        self._assert_progress(True, refresh="pending", displayed=False)
         before = self.client.get("/api/v1/results/admin/clinic-targets/", **self.headers)
         self.assertEqual(before.status_code, 200, before.data)
-        self.assertEqual(before.data, [])
+        self.assertEqual([row["enrollment_id"] for row in before.data], [self.enrollment.pk])
         self._retry()
         self._assert_progress(False)
         after = self.client.get("/api/v1/results/admin/clinic-targets/", **self.headers)
@@ -170,6 +173,67 @@ class HomeworkScoreProgressTests(TestCase):
             tenant=self.tenant, enrollment=self.enrollment, session=self.session,
             source_type="homework", source_id=self.homework.id, resolved_at__isnull=True,
         ).count(), 1)
+
+    def test_student_and_selected_parent_reload_grade_and_same_passcard_after_retry(self):
+        student = self.enrollment.student
+        TenantMembership.ensure_active(tenant=self.tenant, user=student.user, role="student")
+        parent = get_user_model().objects.create_user(username="score-progress-parent", tenant=self.tenant)
+        TenantMembership.ensure_active(tenant=self.tenant, user=parent, role="parent")
+        student.parent = apps.get_model("parents", "Parent").objects.create(
+            tenant=self.tenant, user=parent, name="Parent", phone="01033334444",
+        )
+        student.save(update_fields=["parent"])
+        client = APIClient()
+
+        def read_both(score, target_id=None):
+            for user, selection in ((student.user, {}), (parent, {"HTTP_X_STUDENT_ID": str(student.pk)})):
+                with self.subTest(user=user.pk, score=score, target_id=target_id):
+                    client.force_authenticate(user)
+                    headers = {"HTTP_HOST": "localhost", "HTTP_X_TENANT_CODE": self.tenant.code, **selection}
+                    grades = client.get("/api/v1/student/grades/", {"scope": "rows"}, **headers)
+                    self.assertEqual(grades.status_code, 200, grades.data)
+                    mark, = grades.data["homeworks"]
+                    self.assertEqual((mark["homework_id"], mark["score"], mark["passed"]),
+                                     (self.homework.id, score, score == 90))
+                    card = client.get("/api/v1/clinic/idcard/", **headers)
+                    self.assertEqual(card.status_code, 200, card.data)
+                    self.assertEqual(card.data["passcard_state"], "PASSED" if score == 90 else "CLINIC_REQUIRED")
+                    self.assertEqual(card.data["can_leave"], score == 90)
+                    self.assertEqual([t["clinic_link_id"] for t in card.data["current_targets"]],
+                                     [] if target_id is None else [target_id])
+
+        self._patch(value=90)
+        read_both(90)
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
+            self._patch(value=0)
+        link = ClinicLink.objects.get(enrollment=self.enrollment, session=self.session,
+                                      source_type="homework", source_id=self.homework.id, resolved_at__isnull=True)
+        read_both(0, link.pk)
+        self._retry()
+        read_both(0, link.pk)
+        self._retry()
+        read_both(0, link.pk)
+
+    def test_pending_score_preserves_completion_outside_score_policy(self):
+        self._patch(value=90)
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
+            self._patch(value=0)
+        self.policy.homework_start_session_order = 2
+        self.policy.save(update_fields=["homework_start_session_order"])
+        self._assert_progress(True, refresh="pending")
+        self.policy.homework_start_session_order = 1
+        self.policy.homework_pass_type = ProgressPolicy.HomeworkPassType.TEACHER_APPROVAL
+        self.policy.save(update_fields=["homework_start_session_order", "homework_pass_type"])
+        apps.get_model("progress", "AssessmentCorrection").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=self.enrollment,
+            source_type="homework", source_id=self.homework.id, completed=True, note="teacher decision",
+        )
+        self._assert_progress(True, refresh="pending")
+        response = self.client.get("/api/v1/results/admin/clinic-targets/", **self.headers)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, [])
+        self._retry()
+        self._assert_progress(True)
 
     def _retry(self):
         PendingHomeworkProgress.objects.update(due_at=timezone.now() - timedelta(seconds=1))
@@ -194,12 +258,12 @@ class HomeworkScoreProgressTests(TestCase):
         with patch("apps.domains.progress.services.progress_pipeline.LectureProgressCalculator.calculate",
                    side_effect=RuntimeError("simulated aggregate failure")):
             self._patch(value=0)
-            self._assert_progress(True, refresh="pending")
+            self._assert_progress(True, refresh="pending", displayed=False)
             self._retry()
             with self.assertRaises(CommandError):
                 self._retry()
         self.assertEqual(PendingHomeworkProgress.objects.get().failures, 3)
-        self._assert_progress(True, refresh="attention")
+        self._assert_progress(True, refresh="attention", displayed=False)
         self._retry()
         self._assert_progress(False)
 

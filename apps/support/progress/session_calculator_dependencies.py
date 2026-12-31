@@ -130,29 +130,45 @@ def get_ids_for_session_as_ints(exam_ids) -> list[int]:
 
 def homework_score_passed(*, enrollment_id: int, session) -> bool:
     """Every current assignment needs a passing first attempt; keep legacy history usable."""
+    pair = (enrollment_id, session.pk)
+    return pair not in failed_homework_score_pairs(
+        tenant_id=session.lecture.tenant_id, pairs={pair},
+    )
+
+
+def failed_homework_score_pairs(*, tenant_id: int, pairs: set[tuple[int, int]]) -> set[tuple[int, int]]:
+    """Read the same first attempts for a single calculation and a pending roster."""
+    from collections import defaultdict
+
+    from django.db.models import F
+
     from apps.domains.homework.models import HomeworkAssignment
     from apps.domains.homework_results.models import HomeworkScore
 
-    tenant_id = session.lecture.tenant_id
+    if not pairs:
+        return set()
     scope = {
-        "enrollment_id": enrollment_id,
+        "enrollment_id__in": {eid for eid, _ in pairs},
         "enrollment__tenant_id": tenant_id,
-        "enrollment__lecture_id": session.lecture_id,
-        "session_id": session.id,
+        "enrollment__lecture_id": F("session__lecture_id"),
+        "session_id__in": {sid for _, sid in pairs},
+        "session__lecture__tenant_id": tenant_id,
         "homework__tenant_id": tenant_id,
-        "homework__session_id": session.id,
+        "homework__session_id": F("session_id"),
     }
-    assigned_ids = set(
-        HomeworkAssignment.objects.filter(tenant_id=tenant_id, **scope)
-        .exclude(homework__meta__removed_from_session_at__isnull=False)
-        .values_list("homework_id", flat=True)
-    )
-    passing_ids = set(
-        HomeworkScore.objects.filter(attempt_index=1, passed=True, **scope)
-        .exclude(homework__meta__removed_from_session_at__isnull=False)
-        .values_list("homework_id", flat=True)
-    )
-    return assigned_ids.issubset(passing_ids) if assigned_ids else bool(passing_ids)
+
+    def by_pair(rows):
+        grouped = defaultdict(set)
+        for eid, sid, hid in rows.filter(**scope).exclude(
+            homework__meta__removed_from_session_at__isnull=False,
+        ).values_list("enrollment_id", "session_id", "homework_id"):
+            if (eid, sid) in pairs:
+                grouped[eid, sid].add(hid)
+        return grouped
+
+    assigned = by_pair(HomeworkAssignment.objects.filter(tenant_id=tenant_id))
+    passing = by_pair(HomeworkScore.objects.filter(attempt_index=1, passed=True))
+    return {pair for pair in pairs if not passing[pair] or not assigned[pair].issubset(passing[pair])}
 
 
 def homework_teacher_approval_passed(*, enrollment_id: int, session) -> bool:

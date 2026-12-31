@@ -89,6 +89,11 @@ class SessionProgressCalculator:
             return None
         return session.regular_order or session.order
 
+    @staticmethod
+    def homework_in_range(session, policy) -> bool:
+        order = SessionProgressCalculator._regular_order_for_policy(session)
+        return order is not None and policy.homework_start_session_order <= order <= policy.homework_end_session_order
+
     @classmethod
     def _aggregate_exam_results(
         cls,
@@ -367,12 +372,7 @@ class SessionProgressCalculator:
 
         SessionProgressCalculator.set_exam_fields(obj=obj, session=session, policy=policy)
 
-        regular_order = SessionProgressCalculator._regular_order_for_policy(session)
-        in_hw_range = bool(
-            regular_order is not None
-            and policy.homework_start_session_order <= regular_order <= policy.homework_end_session_order
-        )
-        if in_hw_range:
+        if SessionProgressCalculator.homework_in_range(session, policy):
             if homework_submitted is not None:
                 obj.homework_submitted = bool(homework_submitted)
 
