@@ -24,6 +24,14 @@ tier는 basic일 수 있다. 실패 정책은 저장된 tier, visibility 연장�
 
 ## 대기·성공·실패·재시도
 
+AI와 Tools는 각 프로세스에서 한 번에 한 작업을 처리한다.
+`AI_WORKER_MIN_JOB_INTERVAL_SECONDS`(기본 1초)는 연속된 작업의 **시작 시각** 간
+최소 간격이다. 단조 시계로 앞 작업의 처리와 다음 수신까지 걸린 시간을 포함해
+남은 만큼만 대기한다. 대기 중 종료 신호가 오면 claim 전에 메시지를 돌려준다.
+연속 실패 10회에는 callback 재배달 등의 조기 반환 경로도 포함해 다음 수신 전
+오류 로그와 종료 코드 1로 알린다. 정상 처리나 성공한 재배달은 연속 실패 횟수를
+초기화한다. 빈 수신과 아직 처리 중인 작업의 중복 수신은 성공·실패에 넣지 않는다.
+
 CPU 워커는 basic/lite가 같은 물리 queue를 가리키면 기존 단일 long poll을
 유지해 중복 요청을 만들지 않는다. 서로 다른 queue일 때는 기존 basic/lite
 선택 가중치를 유지하면서 선택한 queue와 다른
@@ -31,6 +39,13 @@ CPU queue를 먼저 즉시 조회한다. 둘 다 비었을 때만 선택한 queu
 20초 long poll한다. 빈 queue 대기로 이미 준비된 다른 queue의 작업이 지연되는
 경로를 줄이며, 유휴 상태의 반복 호출 루프를 만들지 않는다. Premium 전용과
 Tools 전용 워커는 자기 queue만 조회한다. 이는 모델 추론 시간 보장이 아니다.
+
+외부 AI 요청은 `AI_PROVIDER_LATENCY`에 고정된 연산명, 허용 목록의 모델명
+(나머지는 `other`), 반환·예외 구분과 경과 밀리초만 기록한다. SDK 호출 시간은
+내부 재시도를 포함한다. 직접 HTTP로 호출하는 VLM은 각 시도별로 기록한다.
+응답의 반환은 판독 성공과 별개이며 거절·불완전 응답 검증은 각 어댑터가 담당한다.
+Google Vision 줄 인식은 파일 버전이 바뀌면 메모리 캐시를 다시 확인하고,
+인증·응답 오류를 빈 페이지로 캐시하지 않는다. 기존 인증 차단 시간은 유지한다.
 
 정상 흐름은 PENDING/RETRYING → RUNNING claim → 저장된 DONE 결과 → 도메인
 callback → ACK다. callback이나 ACK가 실패하면 저장된 결과를 유지하고 재배달에서
@@ -47,13 +62,20 @@ callback/ACK만 다시 처리한다. 살아 있는 RUNNING claim은 재배달로
 텍스트·원본 PDF·저장된 수동 영역을 다시 쓰지 않는다. 이 한계는 PDF 전체의
 처리 시간이나 결과 품질을 보장하지 않으며 문항 검수 경로는 유지한다.
 
+시험지 PDF와 매치업은 한 문서를 처리하는 동안 기본 제한 시간의 PNG 저장에만
+같은 R2 연결을 쓴다. 키와 업로드 순서, 저장 실패 처리와 재시도 정책은 유지하고
+완료·오류 시 연결을 닫는다. 다른 문서와 별도 제한 시간이 필요한 호출은 독립적이다.
+
 PPT 입력 scope, 압축 이미지 한계와 순차 처리는
 [PPT 생성기](ppt-question-generator.md#비동기-작업과-저장-경계)에 있다.
 인식·분리 정책은 [OMR](omr.md)과 [매치업](matchup.md)이 소유한다.
 
 ## 검증
 
-- `tests/test_ai_worker_hardening.py`: 저장된 실행 정보, tenant 불일치, queue 대기.
+- `tests/test_ai_worker_hardening.py`에서 저장된 실행 정보, tenant 불일치, 작업 간격,
+  종료 신호, 중복 수신, callback 및 ACK 연속 실패를 검증한다.
+- `tests/test_provider_latency.py`와 `tests/test_engine_storage_reuse.py`에서 계측 정보,
+  OCR 캐시 복구, PNG 데이터와 저장 순서, 문서별 연결 종료를 검증한다.
 - `tests/test_pdf_render_budget.py`, `tests/test_segment_dispatcher_pdf_render_budget.py`:
   네이티브 할당 전 상한, A4 해상도, 대형·긴 페이지 좌표/문항/임시 파일.
 - `tests/test_ai_job_claim_fence.py`, `apps/domains/ai/tests/test_ai_worker_tenant_guard.py`,

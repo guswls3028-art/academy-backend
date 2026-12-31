@@ -287,8 +287,8 @@ def _dispatch_domain_callback(
         return False
 
 
-def _dispatch_terminal_callback_from_message(job_id: str, message: dict, tier_from_msg: str) -> bool:
-    """Terminal AIJob 재배달 시 추론은 건너뛰고 저장된 결과로 도메인 callback만 재시도한다."""
+def _dispatch_terminal_callback_from_message(job_id: str, message: dict, tier_from_msg: str) -> bool | None:
+    """Retry stored results. None means a nonterminal delivery, neither ACK nor callback failure."""
     try:
         from apps.domains.ai.models import AIJobModel, AIResultModel
 
@@ -296,7 +296,7 @@ def _dispatch_terminal_callback_from_message(job_id: str, message: dict, tier_fr
         if not job:
             return True
         if job.status not in _TERMINAL_AI_JOB_STATUSES:
-            return False
+            return None
 
         # A preflight scope rejection has no trustworthy wrong-note target to
         # update. Acknowledge that poison envelope without touching any tenant's
@@ -463,12 +463,16 @@ def run_ai_sqs_worker(
 
     consecutive_errors = 0
     max_consecutive_errors = 10
-    last_job_finished_at = 0.0
+    last_job_started_at = None
     next_maintenance = 0.0
     empty_polls = 0
 
     try:
         while not _shutdown:
+            # Callback/claim failures may continue directly to the next poll.
+            if consecutive_errors >= max_consecutive_errors:
+                logger.error("Too many consecutive errors (%s), exit", consecutive_errors)
+                return 1
             try:
                 # 워커 루프 경계에서 stale DB 커넥션 정리 (누수/반납 지연 보호)
                 close_old_connections()
@@ -499,7 +503,6 @@ def run_ai_sqs_worker(
                 if not message:
                     if _shutdown:
                         break
-                    consecutive_errors = 0
                     if worker_kind != "tools" and IDLE_SCALE_IN_ENABLED:
                         empty_polls += 1
                         if empty_polls >= IDLE_EMPTY_POLLS_BEFORE_SCALE_IN:
@@ -513,9 +516,9 @@ def run_ai_sqs_worker(
                     continue
                 empty_polls = 0
 
-                # 워커 처리율 상한(초당 1/N)으로 DB 급격한 burst 완화
-                if MIN_JOB_INTERVAL_SECONDS > 0 and last_job_finished_at > 0:
-                    elapsed = time.time() - last_job_finished_at
+                # Bound the start rate. Time spent processing and polling already counts.
+                if MIN_JOB_INTERVAL_SECONDS > 0 and last_job_started_at is not None:
+                    elapsed = time.monotonic() - last_job_started_at
                     if elapsed < MIN_JOB_INTERVAL_SECONDS:
                         time.sleep(MIN_JOB_INTERVAL_SECONDS - elapsed)
 
@@ -540,6 +543,7 @@ def run_ai_sqs_worker(
                         queue.delete(receipt_handle, tier_from_msg)
                     continue
 
+                last_job_started_at = time.monotonic()
                 request_id = uuid.uuid4().hex[:8]
                 logger.info(
                     "SQS_MESSAGE_RECEIVED | worker=%s | request_id=%s | job_id=%s | tier=%s",
@@ -569,12 +573,15 @@ def run_ai_sqs_worker(
                     # callback 성공 또는 callback 대상 없음일 때만 SQS message를 삭제한다.
                     callback_ok = _dispatch_terminal_callback_from_message(job_id, message, tier_from_msg)
                     if callback_ok:
-                        if not _delete_with_ack(queue, message, tier_from_msg):
+                        if _delete_with_ack(queue, message, tier_from_msg):
+                            consecutive_errors = 0
+                        else:
+                            consecutive_errors += 1
                             logger.error(
                                 "AI_JOB_SQS_DELETE_FAILED | job_id=%s | terminal redelivery",
                                 job_id,
                             )
-                    else:
+                    elif callback_ok is False:
                         consecutive_errors += 1
                     logger.info("AI_JOB_IDEMPOTENT_SKIP | job_id=%s", job_id)
                     _current_receipt_handle = None
@@ -725,6 +732,8 @@ def run_ai_sqs_worker(
                                 "completed in DB but SQS delete failed — message will redeliver "
                                 "(prepare_ai_job idempotency will skip)", job_id,
                             )
+                            consecutive_errors += 1
+                            continue
                         logger.info("SQS_JOB_COMPLETED | request_id=%s | job_id=%s", request_id, job_id)
                         consecutive_errors = 0
                     else:
@@ -762,11 +771,7 @@ def run_ai_sqs_worker(
                 finally:
                     extender.stop()
                     _current_receipt_handle = None
-                    last_job_finished_at = time.time()
 
-                if consecutive_errors >= max_consecutive_errors:
-                    logger.error("Too many consecutive errors (%s), exit", consecutive_errors)
-                    return 1
                 if _shutdown:
                     break
 

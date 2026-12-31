@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from academy.adapters.ai.provider_timing import timed_call
 from academy.adapters.ai.openai_output import completed_response_text, reasoning_options
 
 import base64
@@ -48,7 +49,8 @@ def transcribe_problem_image(
 
     encoded = base64.b64encode(data).decode("ascii")
     client = OpenAI(api_key=api_key, timeout=90.0, max_retries=2)
-    response = client.responses.create(
+    response = timed_call(
+        "openai.transcribe", client.responses.create,
         model=model,
         instructions=TRANSCRIPTION_INSTRUCTIONS,
         input=[{
@@ -107,7 +109,8 @@ def _transcribe_with_bedrock(
             retries={"max_attempts": 2, "mode": "standard"},
         ),
     )
-    response = client.converse(
+    response = timed_call(
+        "bedrock.transcribe", client.converse,
         modelId=model,
         system=[{"text": TRANSCRIPTION_INSTRUCTIONS}],
         messages=[{

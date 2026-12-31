@@ -15,6 +15,8 @@ from urllib.parse import quote
 import boto3
 from django.conf import settings
 
+from apps.infrastructure.storage.image_uploads import storage_upload_client
+
 
 def _get_s3_client(*, timeout_seconds: int | None = None):
     kwargs = {}
@@ -201,7 +203,7 @@ def upload_fileobj_to_r2_storage(
     timeout_seconds: int | None = None,
 ) -> None:
     """Django UploadedFile -> R2 Storage 버킷 업로드."""
-    s3 = _get_s3_client(timeout_seconds=timeout_seconds)
+    s3 = storage_upload_client(_get_s3_client, content_type=content_type, timeout_seconds=timeout_seconds)
     resolved_type = content_type or _guess_content_type(key)
     s3.upload_fileobj(
         Fileobj=fileobj,

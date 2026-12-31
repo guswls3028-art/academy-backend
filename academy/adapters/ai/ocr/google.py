@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, List, Optional, Tuple
 
+from academy.adapters.ai.provider_timing import timed_call
+
 # google cloud vision
 from google.cloud import vision  # type: ignore
 
@@ -343,7 +345,7 @@ def google_ocr(image_path: str) -> OCRResult:
     client = _get_vision_client()
     image = vision.Image(content=content)
     try:
-        response = client.text_detection(image=image)
+        response = timed_call("google.text", client.text_detection, image=image)
     except Exception as e:
         _emit_vision_metric(_CW_METRIC_ERRORS)
         if _is_auth_failure(e):
@@ -399,6 +401,10 @@ def _is_auth_failure_message(msg: str) -> bool:
     )
 
 
+class _VisionBlocksUnavailable(Exception):
+    """Do not store transient provider errors as successful empty pages in the LRU."""
+
+
 def google_ocr_blocks(image_path: str) -> List[OCRTextBlock]:
     """
     Vision document_text_detection으로 줄 단위 텍스트 블록을 bbox와 함께 추출.
@@ -406,7 +412,7 @@ def google_ocr_blocks(image_path: str) -> List[OCRTextBlock]:
     문항 세그멘테이션용 — 스캔본 시험지에서 문항 번호 감지에 사용.
     좌표계는 입력 이미지의 픽셀 좌표계.
 
-    동일 경로·동일 파일 크기 조합에 대해 결과를 메모리 캐시 (LRU)하여
+    파일 식별자와 나노초 단위 변경 시각까지 일치할 때 결과를 메모리 캐시하여
     한 번의 작업 내에서 중복 OCR 호출(dispatcher + pipeline)을 방지.
     """
     if _is_auth_disabled_now():
@@ -414,18 +420,21 @@ def google_ocr_blocks(image_path: str) -> List[OCRTextBlock]:
 
     try:
         stat = os.stat(image_path)
-        key: Tuple[str, int, int] = (image_path, int(stat.st_size), int(stat.st_mtime))
+        key = (image_path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
     except OSError:
         return []
 
-    return list(_google_ocr_blocks_cached(key))
+    try:
+        return list(_google_ocr_blocks_cached(key))
+    except _VisionBlocksUnavailable:
+        return []
 
 
 @lru_cache(maxsize=64)
 def _google_ocr_blocks_cached(
-    key: Tuple[str, int, int],
+    key: Tuple[str, int, int, int, int],
 ) -> Tuple[OCRTextBlock, ...]:
-    """(image_path, size, mtime) 튜플 키로 OCR 결과 캐시.
+    """한 파일 버전에 대한 정상 OCR 결과만 캐시.
 
     주의: `lru_cache` 캐시 히트 시 이 함수 본문은 실행되지 않으므로
     CloudWatch 메트릭은 자동으로 캐시 미스(실제 Vision API 호출)에 대해서만 카운트됨.
@@ -454,13 +463,13 @@ def _google_ocr_blocks_cached(
     image = vision.Image(content=content)
 
     try:
-        response = client.document_text_detection(image=image)
+        response = timed_call("google.document", client.document_text_detection, image=image)
     except Exception as e:
         # 예외 경로: 네트워크/쿼터/인증 실패 등. 메트릭 put 후 재raise.
         _emit_vision_metric(_CW_METRIC_ERRORS)
         if _is_auth_failure(e):
             _trip_auth_breaker(str(e)[:200])
-            return tuple()  # 인증 실패는 raise하지 않고 빈 결과 — 워커 누적 timeout 방지
+            raise _VisionBlocksUnavailable from None
         raise
 
     # 성공 호출 (response.error가 있어도 API round-trip은 성공 → 호출 카운트는 증가)
@@ -471,7 +480,7 @@ def _google_ocr_blocks_cached(
         _emit_vision_metric(_CW_METRIC_ERRORS)
         if _is_auth_failure_message(response.error.message):
             _trip_auth_breaker(response.error.message[:200])
-        return tuple()
+        raise _VisionBlocksUnavailable
 
     full_annotation = getattr(response, "full_text_annotation", None)
     if not full_annotation:

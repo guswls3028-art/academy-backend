@@ -41,6 +41,15 @@ Extraction reuses the source renderer/structural analyzer. Successful image
 transcriptions are checkpointed by SHA-256. After question extraction, retry reuses
 saved questions and completed per-question analysis. Missing OCR coverage or
 structural truncation fails rather than presenting partial output as complete.
+
+Initial OpenAI answer and explanation review without redraw runs up to two
+independent requests at a time. Each keeps its original page resolution, prompt,
+model, reasoning settings, token limit and quota charge. Only the most recent
+verified page is reused within the same job. The worker owns quota checks and
+version-fenced saves. A successful sibling is checkpointed even if the other
+request fails. Further pairs wait for both outcomes and resume skips completed
+or manually corrected questions. Redraw and single-question actions remain serial.
+
 Unreadable/no-question sources retain the original and show safe guidance to start
 a new conversion with a clearer/smaller source. Provider/internal failures expose
 only the generic resume guidance, never raw provider diagnostics.

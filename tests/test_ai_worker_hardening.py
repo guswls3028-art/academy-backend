@@ -127,3 +127,110 @@ def test_tools_worker_acks_delivery_queue_and_uses_stored_execution_tier(monkeyp
         failed.assert_not_called()
     else:
         assert failed.call_args.args[3] == "premium"
+
+
+@pytest.fixture
+def paced_worker(monkeypatch):
+    worker = ai_sqs_worker
+    clock = Mock()
+    clock.now = 0.0
+    clock.monotonic.side_effect = lambda: clock.now
+    clock.sleep.side_effect = lambda seconds: setattr(clock, "now", clock.now + seconds)
+    monkeypatch.setattr(worker, "time", clock)
+    monkeypatch.setattr(worker, "MIN_JOB_INTERVAL_SECONDS", 1.0)
+    monkeypatch.setattr(worker, "_shutdown", False)
+    monkeypatch.setattr(worker, "_current_receipt_handle", None)
+    monkeypatch.setattr(worker.signal, "signal", Mock())
+    monkeypatch.setattr(worker, "close_old_connections", Mock())
+    monkeypatch.setattr(worker, "_release_db_connections", Mock())
+    monkeypatch.setattr("apps.shared.utils.heartbeat.beat", Mock())
+    monkeypatch.setattr(worker, "SQSVisibilityExtender", Mock())
+    monkeypatch.setattr(worker, "complete_ai_job", Mock(return_value=True))
+    monkeypatch.setattr(worker, "_dispatch_terminal_callback_from_message", Mock(return_value=True))
+    monkeypatch.setattr(worker, "prepare_ai_job", Mock(return_value=None))
+    monkeypatch.setattr(worker, "_run_inference", Mock())
+    messages = iter(range(12))
+
+    def poll(*args, **kwargs):
+        number = next(messages, None)
+        if number is None:
+            worker._shutdown = True
+            return None, "tools"
+        return {"job_id": str(number), "job_type": "ppt_generation", "receipt_handle": f"r{number}"}, "tools"
+
+    monkeypatch.setattr(worker, "_weighted_poll", poll)
+    return worker, Mock(), clock
+
+
+@pytest.mark.parametrize("kind", ["ai", "tools"])
+def test_worker_only_waits_for_remaining_start_interval(paced_worker, kind):
+    worker, queue, clock = paced_worker
+    starts = []
+    durations = iter([2.5, .25, 1.0, .01])
+
+    def prepare(*args, job_id, receipt_handle, **kwargs):
+        starts.append(clock.now)
+        return PreparedJob(job_id, "ppt_generation", "basic", {}, receipt_handle, tenant_id="1")
+
+    def run(prepared, **kwargs):
+        clock.now += next(durations)
+        if len(starts) == 4:
+            worker._shutdown = True
+        return AIResult.done(prepared.job_id, {})
+
+    worker.prepare_ai_job.side_effect = prepare
+    worker._run_inference.side_effect = run
+    assert worker.run_ai_sqs_worker(queue=queue, worker_kind=kind) == 0
+    assert starts == [0.0, 2.5, 3.5, 4.5]
+    clock.sleep.assert_called_once_with(.75)
+    clock.time.assert_not_called()
+    assert queue.delete.call_count == 4
+    assert worker.complete_ai_job.call_count == 4
+
+
+def test_shutdown_during_remaining_interval_returns_unclaimed_message(paced_worker):
+    worker, queue, clock = paced_worker
+    clock.sleep.side_effect = lambda _: setattr(worker, "_shutdown", True)
+    assert worker.run_ai_sqs_worker(queue=queue, worker_kind="tools") == 0
+    worker.prepare_ai_job.assert_called_once()
+    queue.delete.assert_called_once_with("r0", "tools")
+    queue.extend_visibility.assert_called_once_with("r1", "tools", 0)
+
+
+def test_failed_callbacks_signal_after_ten_deliveries_without_repeating_inference(paced_worker):
+    worker, queue, _ = paced_worker
+    worker._dispatch_terminal_callback_from_message.return_value = False
+    with patch.object(worker.logger, "error") as error:
+        assert worker.run_ai_sqs_worker(queue=queue) == 1
+    error.assert_called_once_with("Too many consecutive errors (%s), exit", 10)
+    assert worker.prepare_ai_job.call_count == 10
+    worker._run_inference.assert_not_called()
+    queue.delete.assert_not_called()
+
+
+def test_recovered_redelivery_breaks_the_failure_streak(paced_worker):
+    worker, queue, _ = paced_worker
+    worker._dispatch_terminal_callback_from_message.side_effect = [False] * 9 + [True, False, False]
+    assert worker.run_ai_sqs_worker(queue=queue) == 0
+    worker._run_inference.assert_not_called()
+    queue.delete.assert_called_once_with("r9", "tools")
+
+
+def test_active_claim_redeliveries_do_not_exit_or_ack(paced_worker):
+    worker, queue, _ = paced_worker
+    worker._dispatch_terminal_callback_from_message.return_value = None
+    assert worker.run_ai_sqs_worker(queue=queue) == 0
+    assert worker.prepare_ai_job.call_count == 12
+    worker._run_inference.assert_not_called()
+    queue.delete.assert_not_called()
+
+
+def test_first_delivery_ack_failures_reach_error_limit(paced_worker):
+    worker, queue, _ = paced_worker
+    worker.prepare_ai_job.side_effect = lambda *a, **kw: PreparedJob(
+        kw["job_id"], "ppt_generation", "basic", {}, kw["receipt_handle"], tenant_id="1",
+    )
+    worker._run_inference.side_effect = lambda job, **kw: AIResult.done(job.job_id, {})
+    queue.delete.return_value = False
+    assert worker.run_ai_sqs_worker(queue=queue) == 1
+    assert worker.complete_ai_job.call_count == queue.delete.call_count == 10

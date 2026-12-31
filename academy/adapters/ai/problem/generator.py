@@ -9,6 +9,7 @@ from typing import Optional
 
 from botocore.config import Config
 
+from academy.adapters.ai.provider_timing import timed_call
 from academy.adapters.ai.config import AIConfig
 from academy.adapters.ai.openai_output import completed_chat_text, completed_response_text, reasoning_options
 from academy.adapters.ai.problem.prompt import BASE_PROMPT, PACKAGE_PROMPT
@@ -103,7 +104,8 @@ def generate_problem_from_ocr(ocr_text: str) -> ParsedProblem:
     prompt = BASE_PROMPT.format(ocr_text=mask_inline_phones(ocr_text))
 
     client = _get_client()
-    response = client.chat.completions.create(
+    response = timed_call(
+        "openai.generate", client.chat.completions.create,
         model=cfg.PROBLEM_GEN_MODEL,
         messages=[
             {"role": "system", "content": "당신은 교육용 시험 문제를 자동 생성하는 엔진입니다."},
@@ -226,7 +228,8 @@ def _generate_package_content_with_bedrock(
             "type": "enabled",
             "maxReasoningEffort": normalized_effort,
         }
-    response = client.converse(
+    response = timed_call(
+        "bedrock.generate", client.converse,
         modelId=model,
         system=[{"text": system_prompt}],
         messages=[{
@@ -286,7 +289,8 @@ def generate_problem_package_from_text(
     )
     if getattr(cfg, "OPENAI_API_KEY", None):
         client = _get_client()
-        response = client.chat.completions.create(
+        response = timed_call(
+            "openai.package", client.chat.completions.create,
             model=cfg.PROBLEM_GEN_MODEL,
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -453,7 +457,8 @@ def generate_transcribed_explanations(
                         "detail": "high",
                     },
                 ])
-            response = client.responses.create(
+            response = timed_call(
+                "openai.explain", client.responses.create,
                 model=model,
                 instructions=system_prompt,
                 input=[{"role": "user", "content": response_content}],
@@ -463,7 +468,8 @@ def generate_transcribed_explanations(
             )
             content = completed_response_text(response)
         else:
-            response = client.chat.completions.create(
+            response = timed_call(
+                "openai.explain", client.chat.completions.create,
                 model=cfg.PROBLEM_GEN_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},

@@ -9,6 +9,7 @@ import os
 import re
 from datetime import date
 
+from academy.adapters.ai.provider_timing import timed_call
 from academy.adapters.ai.config import AIConfig
 from academy.adapters.ai.openai_output import completed_response_text, reasoning_options
 from academy.adapters.ai.teacher_clinic import clinic_day, clinic_fields, matches_room
@@ -94,7 +95,8 @@ def _request(task: str, data: str, image: bytes | None, mime: str) -> str:
         model = cfg.PROBLEM_TRANSCRIPTION_MODEL if image else cfg.PROBLEM_STUDIO_EXPLANATION_MODEL
         if task == "assistant":
             model = "gpt-6-luna"
-        response = client.responses.create(
+        response = timed_call(
+            "openai.teacher", client.responses.create,
             # JSON mode checks the input messages themselves, including for a photo with an empty {} context.
             model=model, input=[{"role": "system", "content": system}, {"role": "user", "content": content}],
             text={"format": {"type": "json_object"}}, store=False, max_output_tokens=2400 if task == "assistant" else 6000,
@@ -114,7 +116,8 @@ def _request(task: str, data: str, image: bytes | None, mime: str) -> str:
     blocks = [{"text": data}]
     if image:
         blocks.append({"image": {"format": _IMAGE_TYPES[mime], "source": {"bytes": image}}})
-    response = client.converse(
+    response = timed_call(
+        "bedrock.teacher", client.converse,
         modelId=cfg.PROBLEM_TRANSCRIPTION_BEDROCK_MODEL if image else cfg.PROBLEM_GEN_BEDROCK_MODEL,
         system=[{"text": system}],
         messages=[{"role": "user", "content": blocks}], inferenceConfig={"temperature": 0, "maxTokens": 6000},

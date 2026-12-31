@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from django.db import transaction
 from academy.adapters.ai.openai_credentials import resolve_openai_api_key
 
+from apps.infrastructure.storage.image_uploads import image_upload_batch
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
 from apps.domains.matchup.analysis_artifacts import analysis_artifact_prefix
@@ -230,6 +231,7 @@ def normalize_text_for_embedding(text: str) -> str:
     return cleaned.strip()
 
 
+@image_upload_batch()
 def run_matchup_pipeline(
     *,
     job: AIJob,
