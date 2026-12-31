@@ -235,6 +235,28 @@ def _decode_hwp_equation(payload: bytes) -> str:
     return re.sub(r"\n+To\n+\d+\s*$", "", value).strip()
 
 
+def _collapse_spacing(value: str, pattern: str) -> str:
+    """Keep answer blanks made of underlined spaces while normalizing ordinary gaps."""
+    if "\ufff6" not in value:
+        return re.sub(pattern, " ", value)
+    pieces = []
+    underline = ""
+    for piece in _INLINE_MARKERS.split(value):
+        if _STYLE_TOKEN.fullmatch(piece):
+            underline = piece if int(piece[-1]) & 4 else ""
+        elif not underline:
+            piece = re.sub(pattern, " ", piece)
+        elif piece:
+            # Keep trailing answer lines through subsequent strip()/line trims.
+            piece = re.sub(r"(?<=[ \t])\n", f"\ufff60\n{underline}", piece)
+            if piece.endswith(f"\n{underline}"):
+                piece = piece[:-len(underline)]
+        pieces.append(piece)
+    if underline and pieces[-1].endswith((" ", "\t")):
+        pieces.append("\ufff60")
+    return "".join(pieces)
+
+
 def _decode_hwp_paragraph_template(payload: bytes, runs=None) -> tuple[str, int]:
     """Decode ParaText and retain stable slots for native equation controls."""
     source = payload.decode("utf-16le", "ignore")
@@ -278,7 +300,7 @@ def _decode_hwp_paragraph_template(payload: bytes, runs=None) -> tuple[str, int]
         output.append(character)
         index += 1
     value = "".join(output)
-    value = re.sub(r"[ \t]+", " ", value)
+    value = _collapse_spacing(value, r"[ \t]+")
     value = re.sub(r" *\n *", "\n", value)
     value = re.sub(r"\n{3,}", "\n\n", value)
     return value.strip(), equation_slots
@@ -438,8 +460,60 @@ def _fill_equation_slots(template: str, equations: list[str], slot_count: int) -
     return value.strip()
 
 
-_ANSWER_SECTION_RE = re.compile(r"^\s*정답\s*(?:및|과)?\s*(?:해설|풀이)\s*$")
-_HWPX_ANSWER_SECTION_RE = re.compile(r"^\s*(?:유형\s*출제\s*)?정답\s*(?:및|과)?\s*(?:해설|풀이)\s*$")
+_ANSWER_SECTION_RE = re.compile(
+    r"^\s*(?:(?:유형\s*출제|DAY\s*\d+\s*[|｜:·-]|[^\n?!.]{1,35}(?:모의고사|시험|평가)\s*(?:제?\s*\d+\s*회차?)?)\s*)?"
+    r"정답\s*(?:및|과)?\s*(?:해설|풀이)(?:\s*[|｜:·-]\s*\d+\s*문항)?\s*$", re.I,
+)
+_EXAM_END = re.compile(r"^\s*(?:※|\*)\s*확인\s*사항\s*$")
+# HWP ParaText embeds an extended endnote control in the paragraph
+# that owns the mark, even when the author puts it after the stem.
+_INLINE_NOTE = re.compile(rb"\x11\x00  ne.{8}\x11\x00", re.S)
+
+
+def _hwp_body_records(records):
+    """Split at the host paragraph, then skip just the nested note subtree."""
+    marks = []
+    last_text = {}
+    for index, (tag, level, payload) in enumerate(records):
+        if tag == _PARA_TEXT_TAG:
+            last_text[level] = index
+        elif tag == 66:  # a new paragraph with no text must not inherit a mark
+            last_text.pop(level + 1, None)
+        elif tag == _CTRL_HEADER_TAG and len(payload) >= 8 and payload[:4] == _ENDNOTE_CHID:
+            host = last_text.pop(level, None)
+            if host is None or not _INLINE_NOTE.search(records[host][2]) or (marks and host <= marks[-1][1]):
+                host = index
+            marks.append((host, index, level, struct.unpack_from("<I", payload, 4)[0]))
+
+    for j, (host, index, level, number) in enumerate(marks):
+        if not 0 < number <= 999:
+            continue
+        end = marks[j + 1][0] if j + 1 < len(marks) else len(records)
+        start = index + 1
+        while start < end and records[start][1] > level:
+            start += 1
+        yield number, records[host:index] + records[start:end]
+
+
+def _before_answer_section(records):
+    # Discard the entire appendix, including its table and picture controls.
+    # A check-list by itself can be part of a question, so require a later key.
+    possible_end = None
+    answer_sheet = False
+    for index, (tag, _, payload) in enumerate(records):
+        if tag != _PARA_TEXT_TAG:
+            continue
+        text, _ = _decode_hwp_paragraph_template(payload)
+        if _ANSWER_SECTION_RE.fullmatch(text):
+            return records[:possible_end if possible_end is not None and answer_sheet else index]
+        if _EXAM_END.fullmatch(text):
+            possible_end, answer_sheet = index, False
+        elif possible_end is not None:
+            if re.search(r"[①-⑳]", text):
+                possible_end = None
+            elif re.search(r"답안지.*(?:기입|표기|확인|작성)", text):
+                answer_sheet = True
+    return records
 
 
 def _content_from_hwp_records(
@@ -452,7 +526,19 @@ def _content_from_hwp_records(
     holders: list[dict[str, object]] = []
     stack: list[dict[str, object]] = []
     picture_refs: list[int] = []
-    for tag, level, payload in records:
+    if stop_at_answer_section:
+        records = _before_answer_section(records)
+    # TABLE and its LIST_HEADER cells encode row/column before the cell
+    # paragraphs. Keep row labels beside their values, not on unrelated lines.
+    table_level = table_index = cell = None
+    for index, (tag, level, payload) in enumerate(records):
+        if table_level is not None and level < table_level:
+            table_level = cell = None
+        if tag == 77:
+            table_level, table_index, cell = level, index, None
+        elif tag == 72 and level == table_level and len(payload) >= 32:
+            col, row = struct.unpack_from("<HH", payload, 8)
+            cell = (table_index, row, col)
         if tag == _PARA_TEXT_TAG:
             while stack and int(stack[-1]["level"]) >= level:
                 stack.pop()
@@ -460,6 +546,7 @@ def _content_from_hwp_records(
             holder: dict[str, object] = {
                 "level": level,
                 "payload": payload,
+                "cell": cell,
                 "template": template,
                 "slot_count": slot_count,
                 "equations": [],
@@ -486,6 +573,7 @@ def _content_from_hwp_records(
 
     paragraphs: list[str] = []
     equation_count = 0
+    previous_cell = None
     for holder in holders:
         equations = holder["equations"]
         assert isinstance(equations, list)
@@ -494,11 +582,19 @@ def _content_from_hwp_records(
             equations,
             int(holder["slot_count"]),
         )
-        if stop_at_answer_section and _ANSWER_SECTION_RE.match(_STYLE_TOKEN.sub("", value)):
-            break
         equation_count += len(equations)
         if value:
-            paragraphs.append(value)
+            cell = holder["cell"]
+            if cell and previous_cell and cell[:2] == previous_cell[:2]:
+                joiner = " " if cell == previous_cell else " | "
+                # Styles are scoped to a paragraph in the source file.
+                last_styles = _STYLE_TOKEN.findall(paragraphs[-1])
+                if last_styles and last_styles[-1] != "￶0":
+                    paragraphs[-1] += "￶0"
+                paragraphs[-1] += joiner + value
+            else:
+                paragraphs.append(value)
+            previous_cell = cell
     return _HwpEndnoteContent(
         number=number,
         paragraphs=tuple(paragraphs),
@@ -540,44 +636,16 @@ def _collect_endnote_contents(records, styles=None) -> list[_HwpEndnoteContent]:
 
 
 def _collect_hwp_question_contents(records, styles=None) -> list[_HwpEndnoteContent]:
-    """Collect clean body content keyed by the numbered endnote anchor."""
-    questions: list[_HwpEndnoteContent] = []
-    current_number: int | None = None
-    current_level: int | None = None
-    body_started = False
-    body_records: list[tuple[int, int, bytes]] = []
-
-    def finish_question() -> None:
-        nonlocal current_number, current_level, body_started, body_records
-        if current_number is not None:
-            content = _content_from_hwp_records(
-                current_number,
-                body_records,
-                stop_at_answer_section=True, styles=styles,
-            )
-            if content.paragraphs or content.picture_refs:
-                questions.append(content)
-        current_number = None
-        current_level = None
-        body_started = False
-        body_records = []
-
-    for tag, level, payload in records:
-        if tag == _CTRL_HEADER_TAG and len(payload) >= 8 and payload[:4] == _ENDNOTE_CHID:
-            finish_question()
-            number = struct.unpack_from("<I", payload, 4)[0]
-            if 0 < number <= 999 and len(questions) < _MAX_NOTES:
-                current_number = int(number)
-                current_level = int(level)
-            continue
-        if current_number is None or current_level is None:
-            continue
-        if not body_started:
-            if level > current_level:
-                continue
-            body_started = True
-        body_records.append((tag, level, payload))
-    finish_question()
+    """Keep the marked paragraph with its own body, including styled runs."""
+    questions = []
+    for number, body in _hwp_body_records(list(records)):
+        content = _content_from_hwp_records(
+            number, body, stop_at_answer_section=True, styles=styles,
+        )
+        if content.paragraphs or content.picture_refs:
+            questions.append(content)
+            if len(questions) >= _MAX_NOTES:
+                break
     return questions
 
 
@@ -681,28 +749,75 @@ def _load_review_font(size: int, *, bold: bool = False):
 
 
 def _wrap_review_text(
-    draw: ImageDraw.ImageDraw,
+    draw: ImageDraw.ImageDraw | None,
     value: str,
     *,
     font,
     max_width: int,
+    span_width=None,
 ) -> list[str]:
+    """Find breaks in visible text, including across style changes and embedded objects."""
+    from bisect import bisect_right
+
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    if span_width is None:
+        def span_width(start, end):
+            left, _, right, _ = draw.textbbox((0, 0), text[start:end], font=font)
+            return right - left
+
+    # English words (including apostrophes and hyphens) stay intact. Korean
+    # syllables and inline objects permit breaks, except next to punctuation.
+    token = re.compile(r"[^ \t\u00a0가-힣①-⑳❶-❿\ufffc]+|[가-힣①-⑳❶-❿\ufffc]|\u00a0+")
+    label = re.compile(r"[①-⑳❶-❿]|\(?\d{1,3}[.)]|\([A-Za-z]\)")
+    opening = "([<{‘“〈《「『【（"
+    closing = ".,?!:;…%)]}>’”〉》」』】、。！？，：；）"
+    probe = max(1, 2 * max_width // font.size)
     lines: list[str] = []
-    for source_line in str(value or "").splitlines() or [""]:
-        if not source_line:
+    for source in re.finditer(r"(?m)^[^\n]*", text):
+        start, stop = source.span()
+        breaks = []
+        glue_next = False
+        for match in token.finditer(text, start, stop):
+            word = match[0]
+            quote = word in {'"', "'"}
+            opens_quote = quote and (match.start() == start or text[match.start() - 1].isspace())
+            if breaks and (glue_next or word[0] in closing or (quote and not opens_quote)):
+                breaks.pop()
+            breaks.append(match.end())
+            if not word.isspace():
+                glue_next = opens_quote or word[-1] in opening or label.fullmatch(word)
+        if not breaks:
             lines.append("")
             continue
-        current = ""
-        for character in source_line:
-            candidate = current + character
-            if current and draw.textlength(candidate, font=font) > max_width:
-                lines.append(current.rstrip())
-                current = character.lstrip()
+        stop = breaks[-1]
+        while start < stop:
+            # Bound each probe to roughly a line, even for long unbroken text.
+            # Measure complete runs so kerning, bearings and italics all count.
+            low, high = start, min(start + probe, stop)
+            while span_width(start, high) <= max_width:
+                low = high
+                if high == stop:
+                    break
+                high = min(stop, high + high - start)
+            while high - low > 1:
+                mid = (low + high) // 2
+                if span_width(start, mid) <= max_width:
+                    low = mid
+                else:
+                    high = mid
+            index = bisect_right(breaks, low)
+            if index and breaks[index - 1] > start:
+                cut = breaks[index - 1]
             else:
-                current = candidate
-        if current or not lines:
-            lines.append(current.rstrip())
-    return lines
+                # A word wider than the entire cell has to be split.
+                cut = max(start + 1, low)
+                while cut > start + 1 and cut < stop and (text[cut] in closing or text[cut - 1] in opening):
+                    cut -= 1
+            lines.append(text[start:cut])
+            start = cut
+            while start < stop and text[start] in " \t":
+                start += 1
+    return lines or [""]
 
 
 def _find_matching_brace(value: str, start: int, *, reverse: bool = False) -> int:
@@ -1039,124 +1154,133 @@ def _render_equation_image(script: str, *, font_size: int = 26) -> Image.Image:
         return _render_equation_text(script, font_size=font_size)
 
 
-def _render_text_fragment(value: str, *, font, flags=0) -> Image.Image | None:
-    text = str(value or "") if flags & 4 else str(value or "").strip()
+def _render_text_fragment(value: str, *, font, flags=0, size_only=False):
+    """Measure and draw with identical ink bounds and a shared baseline."""
+    from math import ceil
+
+    text = str(value or "").replace("\u00a0", " ").replace("⬇️", "↓").replace("⬇", "↓")
     if not text:
-        return None
-    scratch = Image.new("RGB", (10, 10), "white")
-    draw = ImageDraw.Draw(scratch)
-    box = draw.textbbox((0, 0), text, font=font)
-    scratch.close()
-    image = Image.new(
-        "RGB",
-        (max(box[2] - box[0] + 8, 16), max(box[3] - box[1] + 8, 16)),
-        "white",
-    )
-    draw = ImageDraw.Draw(image)
-    draw.text((4 - box[0], 4 - box[1]), text, font=font, fill="#111827")
+        return (0, 0) if size_only else None
+    left, ink_top, right, bottom = font.getbbox(text)
+    ascent, descent = font.getmetrics()
+    left, top = min(0, left), min(0, ink_top)
+    width = max(1, right - left)
+    height = max(ascent + descent, bottom) - top + 6
+    # Tilt only the ink bounds. Blank margins must not displace punctuation
+    # or change the length of a styled, empty answer line.
+    shear = 0.18 if flags & 1 and not text.isspace() else 0
+    extra = ceil((bottom - ink_top) * shear)
+    if size_only:
+        return width + extra, height
+    image = Image.new("RGB", (width, height), "white")
+    ImageDraw.Draw(image).text((-left, 3 - top), text, font=font, fill="#111827")
+    if shear:
+        with image as source:
+            image = source.transform(
+                (width + extra, height), Image.Transform.AFFINE,
+                (1, shear, -(3 - top + bottom) * shear, 0, 1, 0),
+                Image.Resampling.BICUBIC, fillcolor="white",
+            )
     if flags & 4:
-        draw.line((4, image.height - 3, image.width - 4, image.height - 3), fill="#111827", width=2)
-    if flags & 1:
-        shear = 0.18
-        image = image.transform(
-            (image.width + round(image.height * shear), image.height), Image.Transform.AFFINE,
-            (1, shear, -image.height * shear, 0, 1, 0), Image.Resampling.BICUBIC, fillcolor="white",
-        )
+        ImageDraw.Draw(image).line((0, height - 3, width - 1, height - 3), fill="#111827", width=2)
     return image
 
 
 def _render_paragraph_flow(paragraph: str, *, font, max_width: int, inline_pictures=None) -> Image.Image:
-    scratch = Image.new("RGB", (max_width, 100), "white")
-    measure = ImageDraw.Draw(scratch)
-    atoms: list[tuple[Image.Image, bool]] = []
+    from bisect import bisect_right
+    from functools import lru_cache
+
+    # Each embedded object occupies one position in the visible text. Styling
+    # is retained separately, so a run boundary adds no gap or line break.
+    inset = min(3, max_width // 10)
+    available = max_width - inset * 2
+    texts = []
+    starts = [0]
+    runs = []
     flags = 0
-    bold_font = None
-    parts = _INLINE_MARKERS.split(paragraph)
-    for part in parts:
+    fonts = {0: font}
+    for part in _INLINE_MARKERS.split(paragraph):
         if not part:
             continue
         if _STYLE_TOKEN.fullmatch(part):
             flags = int(part[-1])
-            if flags & 2 and bold_font is None:
-                bold_font = _load_review_font(font.size, bold=True)
+            if flags & 2 and 2 not in fonts:
+                fonts[2] = _load_review_font(font.size, bold=True)
             continue
+        image = None
+        # Leave room for a choice label and punctuation beside a wide object.
+        limit = available if part == paragraph else max(1, available // 2, available - 3 * font.size)
         if part.startswith(_EQUATION_MARKER_START) and part.endswith(_EQUATION_MARKER_END):
-            equation = _render_equation_image(part[1:-1])
-            if equation.width > max_width:
-                scale = max_width / equation.width
-                resized = equation.resize(
-                    (max_width, max(1, round(equation.height * scale))),
-                    Image.Resampling.LANCZOS,
-                )
-                equation.close()
-                equation = resized
-            atoms.append((equation, False))
-            continue
-        if part.startswith(_PICTURE_MARKER_START) and part.endswith(_PICTURE_MARKER_END):
-            picture = inline_pictures[part[1:-1]]
-            target = picture.copy()
-            max_picture_width = max_width // 3 if " | " in paragraph else max_width
-            target.thumbnail((max_picture_width, target.height), Image.Resampling.LANCZOS)
-            atoms.append((target, False))
-            continue
-        # The bundled font lacks typographic space glyphs. Use supported
-        # spaces at render time while keeping source text and equation scripts.
-        part = part.replace("\u2003", "    ").replace("\u2002", "  ")
-        text_font = bold_font if flags & 2 else font
-        logical_lines = part.splitlines() or [part]
-        for line_index, logical_line in enumerate(logical_lines):
-            wrapped = _wrap_review_text(
-                measure,
-                logical_line,
-                font=text_font,
-                max_width=max_width,
-            )
-            for wrap_index, line in enumerate(wrapped):
-                fragment = _render_text_fragment(line, font=text_font, flags=flags)
-                if fragment is None:
-                    continue
-                forced_break = wrap_index < len(wrapped) - 1 or line_index < len(logical_lines) - 1
-                atoms.append((fragment, forced_break))
-    scratch.close()
+            image = _render_equation_image(part[1:-1])
+        elif part.startswith(_PICTURE_MARKER_START) and part.endswith(_PICTURE_MARKER_END):
+            image = inline_pictures[part[1:-1]].copy()
+            if " | " in paragraph:
+                separator, _ = _render_text_fragment(" | ", font=font, size_only=True)
+                limit = max(1, (available - 2 * separator) // 3)
+        if image is not None:
+            image.thumbnail((limit, image.height), Image.Resampling.LANCZOS)
+            part = "\ufffc"
+        else:
+            # Underlined spaces are answer blanks, including at line ends.
+            part = part.replace("\u2003", "    ").replace("\u2002", "  ").replace("\t", "    ")
+            part = part.replace("\r\n", "\n").replace("\r", "\n")
+            if flags & 4:
+                part = part.replace(" ", "\u00a0")
+        texts.append(part)
+        runs.append((flags, image))
+        starts.append(starts[-1] + len(part))
 
-    rows: list[list[Image.Image]] = []
-    current: list[Image.Image] = []
-    current_width = 0
-    gap = 10
-    for atom, forced_break in atoms:
-        required = atom.width + (gap if current else 0)
-        if current and current_width + required > max_width:
-            rows.append(current)
-            current = []
-            current_width = 0
-            required = atom.width
-        current.append(atom)
-        current_width += required
-        if forced_break:
-            rows.append(current)
-            current = []
-            current_width = 0
-    if current:
-        rows.append(current)
-    if not rows:
-        return Image.new("RGB", (max_width, 1), "white")
+    text = "".join(texts)
 
-    row_gap = 12
-    row_heights = [max(image.height for image in row) for row in rows]
-    canvas = Image.new(
-        "RGB",
-        (max_width, sum(row_heights) + row_gap * max(len(rows) - 1, 0)),
-        "white",
-    )
-    y = 0
-    for row, row_height in zip(rows, row_heights):
-        x = 0
-        for image in row:
-            canvas.paste(image, (x, y + row_height - image.height))
-            x += image.width + gap
-            image.close()
-        y += row_height + row_gap
-    return canvas
+    def fragments(start, end):
+        index = bisect_right(starts, start) - 1
+        while start < end:
+            stop = min(end, starts[index + 1])
+            style, image = runs[index]
+            yield text[start:stop], style, image
+            start = stop
+            index += 1
+
+    @lru_cache(maxsize=256)
+    def size(value, style):
+        return _render_text_fragment(value, font=fonts[style & 2], flags=style, size_only=True)
+
+    def span_width(start, end):
+        return sum(image.width if image else size(value, style)[0]
+                   for value, style, image in fragments(start, end))
+
+    try:
+        lines = _wrap_review_text(None, text, font=font, max_width=available, span_width=span_width)
+        rows = []
+        offset = 0
+        for line in lines:
+            start = text.index(line, offset)
+            offset = start + len(line)
+            height = max((image.height if image else size(value, style)[1]
+                          for value, style, image in fragments(start, offset)), default=font.size)
+            rows.append((start, offset, height))
+        row_gap = 12
+        total = sum(height for _, _, height in rows) + row_gap * (len(rows) - 1)
+        if total * max_width > _MAX_IMAGE_PIXELS:
+            raise ValueError("HWP 원문 재현 이미지가 안전 처리 한도를 초과했습니다.")
+        canvas = Image.new("RGB", (max_width, total), "white")
+        y = 0
+        for start, end, height in rows:
+            x = inset
+            for value, style, image in fragments(start, end):
+                tile = image or _render_text_fragment(value, font=fonts[style & 2], flags=style)
+                if tile.width > available:  # A single glyph in a very narrow table cell.
+                    tile.thumbnail((available, height), Image.Resampling.LANCZOS)
+                canvas.paste(tile, (x, y + height - tile.height))
+                x += tile.width
+                if image is None:
+                    tile.close()
+            y += height + row_gap
+        return canvas
+    finally:
+        for _, image in runs:
+            if image is not None:
+                image.close()
 
 
 def _render_source_content(
@@ -1480,11 +1604,27 @@ def _hwpx_body_content(element: ElementTree.Element, *, inline_images=False, sty
 
     walk(element)
     value = "".join(parts)
-    value = re.sub(r"[ \u00a0]+", " ", value)
+    value = _collapse_spacing(value, r"[ \u00a0]+")
     value = re.sub(r"(?m)^([①-⑳])[ \t]*\n(?=[^①-⑳\n])", r"\1 ", value)
     value = re.sub(r" *\n *", "\n", value)
     paragraphs = tuple(line.strip() for line in value.splitlines() if line.strip())
     return paragraphs, tuple(image_refs)
+
+
+def _is_full_page_picture(paragraph, page_size):
+    # Only a complete paper-relative page, never a flow diagram in a choice.
+    if not page_size or not all(page_size):
+        return False
+    for picture in paragraph.iter():
+        if picture.tag.rsplit("}", 1)[-1] != "pic":
+            continue
+        parts = {node.tag.rsplit("}", 1)[-1]: node.attrib for node in picture}
+        pos, size = parts.get("pos", {}), parts.get("sz", {})
+        if (pos.get("vertRelTo") == pos.get("horzRelTo") == "PAPER"
+                and pos.get("treatAsChar") == "0"
+                and (size.get("width"), size.get("height")) == page_size):
+            return True
+    return False
 
 
 def _collect_hwpx_question_contents(
@@ -1512,7 +1652,10 @@ def _collect_hwpx_question_contents(
         current_number = None
         current_blocks = []
 
+    page_picture = False
     for root in roots:
+        page_size = next(((node.get("width"), node.get("height")) for node in root.iter()
+                          if node.tag.rsplit("}", 1)[-1] == "pagePr"), None)
         paragraphs = [
             child for child in root if child.tag.rsplit("}", 1)[-1] == "p"
         ]
@@ -1524,6 +1667,7 @@ def _collect_hwpx_question_contents(
             ]
             body, image_refs = _hwpx_body_content(paragraph, inline_images=True, styles=styles)
             if endnotes:
+                page_picture = False
                 leading = []
                 # Some authoring templates attach the numbered note to the
                 # follow-up prompt after the question's graph/table rather
@@ -1547,8 +1691,16 @@ def _collect_hwpx_question_contents(
                     current_blocks = leading
             if current_number is None:
                 continue
-            answer_heading = next((i for i, value in enumerate(body) if _HWPX_ANSWER_SECTION_RE.fullmatch(_STYLE_TOKEN.sub("", value))), None)
+            answer_heading = next((i for i, value in enumerate(body)
+                                   if _ANSWER_SECTION_RE.fullmatch(_STYLE_TOKEN.sub("", value))), None)
             if answer_heading is not None:
+                # A stand-alone response sheet may be a single bitmap on the
+                # page between the completed choices and the printed key.
+                if (not answer_heading and page_picture and current_blocks
+                        and paragraph.get("pageBreak") == "1"):
+                    choices = "".join(line for lines, _ in current_blocks[:-1] for line in lines)
+                    if "".join(re.findall(r"[①-⑤]", choices)).endswith("①②③④⑤"):
+                        current_blocks.pop()
                 if answer_heading:
                     body = body[:answer_heading]
                     image_refs = tuple(ref for ref in image_refs if any(
@@ -1558,6 +1710,12 @@ def _collect_hwpx_question_contents(
                 finish_question()
                 return questions
             if body or image_refs:
+                page_picture = (
+                    paragraph.get("pageBreak") == "1" and len(image_refs) == 1
+                    and tuple(_STYLE_TOKEN.sub("", line) for line in body)
+                    == (f"{_PICTURE_MARKER_START}{image_refs[0]}{_PICTURE_MARKER_END}",)
+                    and _is_full_page_picture(paragraph, page_size)
+                )
                 current_blocks.append((body, image_refs))
     finish_question()
     return questions
