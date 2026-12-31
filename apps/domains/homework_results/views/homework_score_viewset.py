@@ -607,6 +607,11 @@ class HomeworkScoreViewSet(ModelViewSet):
                         obj.meta = existing_meta or None
                         obj.save(update_fields=["meta", "updated_at"])
 
+                # Lock the progress scope before any clinic link. Both writes
+                # commit together; only the projection runs after commit.
+                schedule_homework_score_progress(
+                    tenant_id=request.tenant.pk, session_id=session.id, enrollment_ids=[enrollment_id],
+                )
                 sync_homework_clinic_link(
                     enrollment_id=enrollment_id,
                     session=session,
@@ -614,10 +619,6 @@ class HomeworkScoreViewSet(ModelViewSet):
                     passed=bool(obj.passed),
                     score=obj.score,
                     max_score=obj.max_score,
-                )
-
-                schedule_homework_score_progress(
-                    session_id=session.id, enrollment_ids=[enrollment_id],
                 )
 
             return Response(

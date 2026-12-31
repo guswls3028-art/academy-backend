@@ -893,6 +893,35 @@ class HomeworkQuickPatchCreateRaceTests(TransactionTestCase):
         finally:
             close_old_connections()
 
+    @skipUnless(connection.vendor == "postgresql", "recovery workers use PostgreSQL row locks")
+    def test_recovery_skips_busy_enrollment_then_consumes_committed_grade(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        pending = apps.get_model("progress", "PendingHomeworkProgress")
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending") as stopped:
+            status, data = self._request(90)
+        self.assertEqual(status, 200, data)
+        stopped.assert_called_once()
+        revision = pending.objects.get().revision
+
+        def recover():
+            try:
+                call_command("recover_homework_progress", stdout=StringIO())
+                return pending.objects.filter(revision=revision).exists()
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                Enrollment.objects.select_for_update().get(pk=self.enrollment.pk)
+                self.assertTrue(pool.submit(recover).result(timeout=10))
+            self.assertFalse(pool.submit(recover).result(timeout=10))
+        self.assertTrue(apps.get_model("progress", "SessionProgress").objects.filter(
+            enrollment=self.enrollment, session=self.session,
+        ).exists())
+
     @skipUnless(connection.vendor == "postgresql", "unique create race requires PostgreSQL")
     def test_concurrent_clinic_insert_keeps_both_transactions_usable(self):
         inserts = Barrier(2, timeout=10)

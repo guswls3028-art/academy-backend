@@ -105,6 +105,7 @@ from apps.support.results.session_scores_dependencies import (
     superseded_homework_missing_keys,
 )
 from apps.support.results.progress_read_dependencies import (
+    homework_refresh_for_roster,
     session_score_enrollment_ids,
 )
 from apps.support.attendance.learning_todo_eligibility import (
@@ -311,7 +312,10 @@ class SessionScoresView(APIView):
             .order_by("student__name", "id")
         )
 
-        enrollment_ids = list(enrollment_qs.values_list("id", flat=True))
+        refresh_by_enrollment = dict(enrollment_qs.annotate(
+            homework_refresh=homework_refresh_for_roster(tenant=tenant, session=session),
+        ).values_list("id", "homework_refresh"))
+        enrollment_ids = list(refresh_by_enrollment)
         attendance_status_by_enrollment = attendance_status_map(
             tenant=tenant,
             session=session,
@@ -1197,6 +1201,7 @@ class SessionScoresView(APIView):
                     "video_progress_rate": progress_state_map.get(eid, {}).get("video_progress_rate"),
                     "video_completed": progress_state_map.get(eid, {}).get("video_completed"),
                     "progress_completed": progress_completed,
+                    "homework_progress_refresh": refresh_by_enrollment.get(eid),
                     "progress_status": progress_status,
                     "assessment_progress_completed": (
                         progress_completed and eid not in due_homework_enrollments

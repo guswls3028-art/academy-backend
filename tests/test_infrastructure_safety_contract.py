@@ -1716,24 +1716,28 @@ def test_runtime_worker_sqs_iam_converger_is_locked_and_readback_only_beyond_pol
     assert "register-job-definition" not in source
 
 
-@pytest.mark.parametrize(("dry", "full", "cached", "failure", "has_cleanup"), [
-    (False, False, True, "", True),
-    (False, True, False, "", False),
-    (True, False, True, "", True),
-    (True, True, False, "check_dev_alerts", True),
-    (False, False, True, "cleanup_failed_wrong_note_pdfs", True),
-    (False, True, True, "dispatch_platform_push", True),
-    (False, False, True, "help", True),
-    (False, False, False, "pull", True),
+@pytest.mark.parametrize(("dry", "full", "cached", "failure", "has_cleanup", "has_recovery"), [
+    (False, False, True, "", True, False),
+    (False, True, False, "", False, False),
+    (False, False, True, "", True, True),
+    (True, False, True, "", True, True),
+    (True, True, False, "check_dev_alerts", True, True),
+    (False, False, True, "cleanup_failed_wrong_note_pdfs", True, True),
+    (False, True, True, "dispatch_platform_push", True, True),
+    (False, True, True, "check_dev_alerts", True, True),
+    (False, False, True, "recover_homework_progress", True, True),
+    (False, False, True, "help", True, True),
+    (False, False, False, "pull", True, True),
 ])
 def test_dev_alerts_cron_runs_independent_tasks_and_reuses_verified_image(
-    tmp_path, monkeypatch, dry, full, cached, failure, has_cleanup,
+    tmp_path, monkeypatch, dry, full, cached, failure, has_cleanup, has_recovery,
 ) -> None:
     image = "example.invalid/academy-api@sha256:" + "a" * 64
     monkeypatch.setenv("EXPECTED_IMAGE", image)
     monkeypatch.setenv("CACHED", str(int(cached)))
     monkeypatch.setenv("FAIL", failure or "none")
     monkeypatch.setenv("HAS_CLEANUP", str(int(has_cleanup)))
+    monkeypatch.setenv("HAS_RECOVERY", str(int(has_recovery)))
     monkeypatch.setenv("PYTHON_BIN", Path(sys.executable).as_posix())
     # Keep the SSM host and Docker boundaries local. Execute the actual container
     # script with its original argv and substitute only the management commands.
@@ -1757,6 +1761,9 @@ python() {
     if [ "$1" = help ] && [ "$HAS_CLEANUP" = 1 ]; then
         echo cleanup_failed_wrong_note_pdfs
         echo developer_mail
+    fi
+    if [ "$1" = help ] && [ "$HAS_RECOVERY" = 1 ]; then
+        echo recover_homework_progress
     fi
 }
 docker() {
@@ -1784,6 +1791,8 @@ docker() {
         cwd=tmp_path, text=True, capture_output=True,
     )
     assert result.returncode == int(bool(failure)), result.stderr
+    if failure == "recover_homework_progress":
+        assert "Failed management command: recover_homework_progress" in result.stderr
     expected = ["aws ssm get-parameter", "docker image"]
     if not cached:
         expected += ["aws ecr get-login-password", "docker login", "docker pull"]
@@ -1802,6 +1811,8 @@ docker() {
         rules = "" if full else " --rule user_incidents --rule messaging_delivery_health"
         mail = " --queue-mail" if has_cleanup and failure != "help" else ""
         expected.append("check_dev_alerts --silent" + rules + (" --dry-run" if dry else mail))
+        if not dry and has_recovery and failure != "help":
+            expected.append("recover_homework_progress")
     assert calls == expected
     assert (tmp_path / "env").read_text().strip() == "SYNTHETIC=yes"
 

@@ -37,14 +37,18 @@ run_management() {
     }
 }
 
+recover_progress=false
 if [ "$dry_run" = false ]; then
-    # A previously promoted image may predate the optional PDF cleanup command.
+    # The last promoted image may predate either maintenance command.
     if commands=$(python manage.py help --commands); then
         if printf '%s\n' "$commands" | grep -Fxq cleanup_failed_wrong_note_pdfs; then
             run_management cleanup_failed_wrong_note_pdfs --silent --limit 50
         fi
+        if printf '%s\n' "$commands" | grep -Fxq recover_homework_progress; then
+            recover_progress=true
+        fi
     else
-        echo "Could not list management commands for PDF cleanup" >&2
+        echo "Could not list management commands for scheduled maintenance" >&2
         failed=1
     fi
     run_management dispatch_platform_push --silent
@@ -60,5 +64,8 @@ elif printf '%s\n' "${commands:-}" | grep -Fxq developer_mail; then
     set -- "$@" --queue-mail
 fi
 run_management "$@"
+if [ "$recover_progress" = true ]; then
+    run_management recover_homework_progress
+fi
 exit "$failed"
 TASKS

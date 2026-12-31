@@ -8,6 +8,21 @@ from typing import Any, Iterable
 EXAM_SESSION_ORDERING = ("display_order", "created_at", "id")
 
 
+def homework_refresh_for_roster(*, tenant, session):
+    """Correlate against the existing scoped enrollment query, including rows without progress."""
+    from django.db.models import Case, OuterRef, Subquery, Value, When
+
+    from apps.domains.progress.models import PendingHomeworkProgress
+    from apps.domains.progress.services.homework_recovery import needs_attention
+
+    pending = PendingHomeworkProgress.objects.filter(
+        tenant=tenant, session=session, enrollment_id=OuterRef("pk"),
+    ).annotate(state=Case(
+        When(needs_attention(), then=Value("attention")), default=Value("pending"),
+    ))
+    return Subquery(pending.values("state")[:1])
+
+
 def live_regular_exam_filter() -> dict[str, Any]:
     from apps.domains.exams.models import Exam
 
