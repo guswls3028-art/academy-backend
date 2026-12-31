@@ -1,4 +1,4 @@
-"""Retry interrupted quick grades on the existing operational schedule."""
+"""Retry interrupted homework projections on the existing operational schedule."""
 import logging
 from time import monotonic
 

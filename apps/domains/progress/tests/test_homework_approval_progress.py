@@ -15,10 +15,12 @@ from apps.domains.progress.models import (
     AssessmentCorrection,
     ClinicLink,
     LectureProgress,
+    PendingHomeworkProgress,
     ProgressPolicy,
     SessionProgress,
 )
 from apps.domains.progress.services.progress_pipeline import ProgressPipelineService
+from apps.domains.progress.services.homework_recovery import refresh_pending
 from apps.domains.progress import dispatcher as progress_dispatcher
 
 
@@ -450,17 +452,46 @@ class HomeworkApprovalProgressTests(TestCase):
             },
         )
         original = ClinicLink.objects.values().get(pk=link.pk)
-        with patch(
-            "apps.domains.progress.services.clinic_resolution_service._dispatch_progress_for_link"
-        ) as dispatch:
-            self._complete(True)
-            dispatch.assert_called_once()
-            self.assertEqual(dispatch.call_args.args[0].pk, link.pk)
-            dispatch.reset_mock()
-            self._complete(False)
-            dispatch.assert_called_once()
-            self.assertEqual(dispatch.call_args.args[0].pk, link.pk)
+        for decision in (True, False):
+            with (
+                patch("apps.domains.progress.services.clinic_resolution_service._dispatch_progress_for_link") as old,
+                patch("apps.domains.progress.services.homework_recovery.refresh_pending", wraps=refresh_pending) as run,
+            ):
+                self._complete(decision)
+                old.assert_not_called()
+                run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs["enrollment_id"], self.enrollment.pk)
+                self.assertEqual(self._progress().homework_passed, decision)
+                self.assertFalse(PendingHomeworkProgress.objects.exists())
         self.assertEqual(ClinicLink.objects.values().get(pk=link.pk), original)
+
+    def test_teacher_homework_revocation_recovers_without_rewriting_decision_or_notifying_twice(self):
+        self.score.score = 40
+        self.score.passed = False
+        self.score.save(update_fields=["score", "passed"])
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending") as stopped:
+            self._complete(True)
+        first = stopped.call_args.kwargs
+        self.assertTrue(refresh_pending(**first))
+        self.assertTrue(self._progress().homework_passed)
+        with patch.object(ProgressPipelineService, "apply", side_effect=RuntimeError("interruption")):
+            self._complete(False)
+        pending = PendingHomeworkProgress.objects.get()
+        self.assertEqual(pending.failures, 1)
+        self.assertTrue(self._progress().homework_passed)
+        original = AssessmentCorrection.objects.values().get()
+        self.assertFalse(original["completed"])
+        links = list(ClinicLink.objects.values())
+        with patch("apps.domains.progress.services.clinic_resolution_service._send_resolution_notification") as notice:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertFalse(refresh_pending(**first))
+                self.assertTrue(refresh_pending(**{**first, "revision": pending.revision}))
+                self.assertFalse(refresh_pending(**{**first, "revision": pending.revision}))
+            notice.assert_not_called()
+        self.assertFalse(self._progress().homework_passed)
+        self.assertEqual(AssessmentCorrection.objects.values().get(), original)
+        self.assertEqual(list(ClinicLink.objects.values()), links)
+        self.assertEqual(HomeworkScore.objects.get().score, 40)
 
     def test_factual_resolution_does_not_leave_progress_stale_after_completion_or_cancellation(self):
         ClinicLink.objects.update_or_create(

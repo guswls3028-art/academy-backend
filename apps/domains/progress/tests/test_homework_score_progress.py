@@ -306,6 +306,20 @@ class HomeworkScoreProgressTests(TestCase):
             format="json", **self.headers,
         )
         self.assertEqual(response.status_code, 404)
+        # Neither detail edits nor a batch policy edit may cross that scope.
+        score = HomeworkScore.objects.get(homework=self.homework)
+        for url, body in (
+            (f"/api/v1/homework/scores/{score.pk}/", {"score": 0}),
+            (f"/api/v1/homeworks/{self.homework.pk}/", {"cutline_value": 95}),
+        ):
+            with self.captureOnCommitCallbacks(execute=True) as callbacks:
+                rejected = self.client.patch(url, body, format="json", **self.headers)
+            self.assertEqual(rejected.status_code, 404)
+            self.assertEqual(callbacks, [])
+            self.homework.refresh_from_db()
+            self.assertEqual(self.homework.cutline_value, 80)
+            score.refresh_from_db()
+            self.assertTrue(score.passed)
         self.assertEqual(HomeworkScore.objects.get(homework=self.homework).score, 90)
         self.assertFalse(PendingHomeworkProgress.objects.exists())
         link.refresh_from_db()
@@ -435,6 +449,101 @@ class HomeworkScoreProgressTests(TestCase):
         ):
             self._retry()
         self.assertEqual(refresh.call_count, 2)
+
+    def test_detail_and_policy_interruption_recover_only_the_latest_original(self):
+        self._patch(value=90)
+        score = HomeworkScore.objects.get()
+        for action in ("detail", "cutline", "maximum"):
+            with self.subTest(action=action):
+                with patch.object(ProgressPipelineService, "apply", side_effect=RuntimeError("interruption")):
+                    if action == "detail":
+                        self._patch(score=score, value=0)
+                    else:
+                        with self.captureOnCommitCallbacks(execute=True):
+                            response = self.client.patch(
+                                f"/api/v1/homeworks/{self.homework.pk}/",
+                                {"cutline_value": 95 if action == "cutline" else 80,
+                                 "max_score": 100 if action == "cutline" else 200},
+                                format="json", **self.headers,
+                            )
+                        self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(PendingHomeworkProgress.objects.get().failures, 1)
+                self._assert_progress(True, refresh="pending", displayed=False)
+                before = HomeworkScore.objects.values().get()
+                self._retry()
+                self._assert_progress(False)
+                self.assertEqual(HomeworkScore.objects.values().get(), before)
+                if action == "detail":
+                    self._patch(value=90)
+                if action == "cutline":
+                    with self.captureOnCommitCallbacks(execute=True):
+                        response = self.client.patch(
+                            f"/api/v1/homeworks/{self.homework.pk}/", {"cutline_value": 80},
+                            format="json", **self.headers,
+                        )
+                    self.assertEqual(response.status_code, 200)
+                if action != "maximum":
+                    self._assert_progress(True)
+
+    def test_cutline_batch_one_failure_does_not_block_next_student_or_reset_age(self):
+        self._patch(value=90)
+        student = apps.get_model("students", "Student").objects.create(
+            tenant=self.tenant, name="Second", ps_number="SCORE-2", omr_code="12345679",
+            user=get_user_model().objects.create_user(tenant=self.tenant, username="score-progress-second"),
+        )
+        second = type(self.enrollment).objects.create(
+            tenant=self.tenant, lecture=self.lecture, student=student, status="ACTIVE",
+        )
+        apps.get_model("enrollment", "SessionEnrollment").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=second,
+        )
+        apps.get_model("homework", "HomeworkAssignment").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=second, homework=self.homework,
+        )
+        HomeworkScore.objects.create(
+            enrollment=second, session=self.session, homework=self.homework,
+            score=90, max_score=100, passed=True, attempt_index=1,
+        )
+        other = SessionProgress.objects.create(enrollment=second, session=self.session, homework_passed=True)
+        original_apply = ProgressPipelineService.apply
+
+        def interrupt_one(service, **scope):
+            if scope["enrollment_id"] == self.enrollment.pk:
+                raise RuntimeError("one failed projection")
+            return original_apply(service, **scope)
+
+        with patch.object(ProgressPipelineService, "apply", interrupt_one):
+            self._patch(value=90)
+            first = PendingHomeworkProgress.objects.get()
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.patch(
+                    f"/api/v1/homeworks/{self.homework.pk}/", {"cutline_value": 95},
+                    format="json", **self.headers,
+                )
+            self.assertEqual(response.status_code, 200, response.data)
+        remaining = PendingHomeworkProgress.objects.get()
+        self.assertEqual(remaining.enrollment_id, self.enrollment.pk)
+        self.assertEqual(remaining.pending_since, first.pending_since)
+        self.assertEqual(remaining.failures, 2)
+        self.assertNotEqual(remaining.revision, first.revision)
+        other.refresh_from_db()
+        self.assertFalse(other.homework_passed)
+        self._retry()
+        self._assert_progress(False)
+        self.assertFalse(PendingHomeworkProgress.objects.exists())
+        self.assertEqual(HomeworkScore.objects.filter(score=90, passed=False).count(), 2)
+
+    def test_detail_does_not_convert_a_paper_grade_into_submission_evidence(self):
+        self.policy.homework_pass_type = ProgressPolicy.HomeworkPassType.SUBMIT
+        self.policy.save(update_fields=["homework_pass_type"])
+        score = self._score(passed=False)
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
+            self._patch(score=score, value=100)
+        self.assertTrue(PendingHomeworkProgress.objects.exists())
+        self._retry()
+        self._assert_progress(False)
+        score.refresh_from_db()
+        self.assertTrue(score.passed)
 
     def test_paper_detail_score_refreshes_without_online_submission(self):
         score = self._score(passed=False)

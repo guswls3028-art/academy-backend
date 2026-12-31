@@ -315,7 +315,7 @@ class HomeworkScoreViewSet(ModelViewSet):
                 serializer.save(meta=meta or None, updated_by_user_id=_safe_user_id(request))
                 if teacher_approved is not None:
                     schedule_homework_score_progress(
-                        session_id=obj.session_id, enrollment_ids=[obj.enrollment_id],
+                        tenant_id=request.tenant.pk, session_id=obj.session_id, enrollment_ids=[obj.enrollment_id],
                     )
                 return Response(self.get_serializer(obj).data)
             if meta_status is status_marker:
@@ -378,6 +378,7 @@ class HomeworkScoreViewSet(ModelViewSet):
                 progress_info = {"dispatched": True, "reason": None}
             else:
                 schedule_homework_score_progress(
+                    tenant_id=request.tenant.pk,
                     session_id=score_obj.session_id,
                     enrollment_ids=[score_obj.enrollment_id],
                 )

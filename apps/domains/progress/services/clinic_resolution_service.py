@@ -180,6 +180,12 @@ class ClinicResolutionService:
         correction_id = int(correction_id)
         normalized_memo = str(memo or "").strip()
 
+        if source_type == "homework":
+            # Even a stronger, already closed link must not suppress this decision's projection.
+            from apps.domains.progress.services.homework_recovery import record_pending
+
+            record_pending(tenant_id=tenant_id, enrollment_ids=[enrollment_id], session_id=session_id)
+
         links = list(
             ClinicLink.objects.select_for_update()
             .filter(
@@ -224,8 +230,6 @@ class ClinicResolutionService:
                 if latest.resolved_at:
                     # A factual retake/pass or unrelated waiver is stronger than
                     # this review control and must not be reopened here.
-                    if source_type == "homework":
-                        _dispatch_progress_for_link(latest)
                     return latest
                 link = latest
             else:
@@ -245,7 +249,8 @@ class ClinicResolutionService:
                         "assessment_correction_id": correction_id,
                     },
                 )
-            _dispatch_progress_for_link(link)
+            if source_type == "exam":
+                _dispatch_progress_for_link(link)
             return link
 
         if len(normalized_memo) < 2:
@@ -255,8 +260,6 @@ class ClinicResolutionService:
         # closure. The correction row records this review, but the teacher
         # toggle must not replace or later reopen an already-resolved source.
         if latest and latest.resolved_at and not latest_is_teacher_resolution:
-            if source_type == "homework":
-                _dispatch_progress_for_link(latest)
             return latest
 
         link = latest
@@ -315,7 +318,8 @@ class ClinicResolutionService:
             ]
         )
         _deactivate_today_plan(link)
-        _dispatch_progress_for_link(link)
+        if source_type == "exam":
+            _dispatch_progress_for_link(link)
         if not was_teacher_resolved:
             _notify_after_commit(link)
         return link
