@@ -99,6 +99,7 @@ backend/docs/
 | Codex 추론·위임·출력 복구·검증 재사용 / 세션 격리·정리 | [operations/concurrent-codex-sessions.md](operations/concurrent-codex-sessions.md) |
 | 변경 위험 라우팅·교차 저장소 릴리스 증거 | [operations/change-risk-and-release-bundle.md](operations/change-risk-and-release-bundle.md) |
 | Academy 전체 실행 순서와 다음 작업 | [PLAN.md](PLAN.md) |
+| 기능·데이터 보존형 개선 실행계획 SSOT | [12주 순서·보존 조건·복구 및 검증 사례](refactor/academy-preservation-plan.md) |
 | 백엔드 전면 Rust 전환 확정 계획·현재 작업 완료 후 단계 이관 | [refactor/rust-backend-migration-plan.md](refactor/rust-backend-migration-plan.md) |
 | 안정화·사용 편의성 상세 인수인계 | [refactor/hardening-plan.md](refactor/hardening-plan.md) |
 | Candidate prepare IAM·비운영 설정 분리 설계 (미활성) | [refactor/candidate-prepare-gate-plan.md](refactor/candidate-prepare-gate-plan.md) |
