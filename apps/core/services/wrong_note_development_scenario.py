@@ -280,9 +280,16 @@ def verify_segmentation_retry(exam, seal):
     check_empty()
 
 
-def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_paper=False):
+def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_paper=False, separate_teacher=False):
     paper = synthetic_paper(count, numbered_paper=numbered_paper)
     files = {"file": ("synthetic-science.pdf", paper, "application/pdf")}
+    if separate_teacher:
+        with fitz.open(stream=paper, filetype="pdf") as combined:
+            require(len(combined) == 2, "Expected one question page and one teacher page")
+            for field, index in (("file", 0), ("explanation_file", 1)):
+                with fitz.open() as part:
+                    part.insert_pdf(combined, from_page=index, to_page=index)
+                    files[field] = (f"{field}.pdf", part.tobytes(), "application/pdf")
     if attach_answers:
         with fitz.open() as answers:
             page = answers.new_page()
@@ -315,6 +322,10 @@ def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_pap
         stem_y = 110 + ((n - 1) % 3) * 220
         require(x <= stem_x and x + w >= stem_x + 185 and y < stem_y and y + h > stem_y + 101
                 and (x + w < 303 if n <= 3 else x > 233), "Question crop crosses columns or clips content")
+    if separate_teacher:
+        require(review["explanation_source_requested"] and not AnswerKey.objects.filter(exam=exam).exists()
+                and all(row["explanation_image_url"] and row["answer_source_image_url"] for row in items),
+                "Teacher PDF did not yield review-only choices with original images")
     if attach_answers:
         require(all(row["answer_source_image_url"] for row in items), "Attached answer page missing")
     progress = api(http, "GET", f"jobs/{uploaded['job_id']}/").get("progress") or {}
@@ -450,7 +461,17 @@ def verify_numbered_paper(http, tenant, seal):
             require(page.width > 1200 and page.height > 1800, "Numbered source page unavailable")
         crops.add(png)
     require(len(crops) == 5, "Numbered explanation crops are missing or duplicated")
+    separate = Exam.objects.create(tenant=tenant, title="합성 별첨 해설", exam_type="regular",
+                                   grading_mode="choice", choice_question_count=5, max_score=100)
+    separate_id, _ = segment_and_approve(http, separate, 5, numbered_paper=True, separate_teacher=True)
+    separate_job = AIJobModel.objects.get(tenant_id=str(tenant.pk), job_id=separate_id,
+                                          job_type="question_segmentation", source_domain="exams",
+                                          source_id=str(separate.pk))
+    require(separate_job.status == "DONE" and separate_job.completed_at is not None,
+            "Teacher PDF job did not complete")
+    require_acks(seal, [separate_job])
     return {"acknowledged_job": job_id, "explanation_crops": len(crops),
+            "acknowledged_teacher_key_job": separate_id,
             "acknowledged_source_review": verify_reanalysis(http, exam, seal)}
 
 

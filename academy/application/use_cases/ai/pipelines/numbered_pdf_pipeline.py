@@ -1,6 +1,7 @@
 """Crop verified, numbered native question papers and their teacher material."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from functools import lru_cache
 from hashlib import sha256
 import logging
@@ -95,18 +96,17 @@ def _rasterizer(doc):
     return raster, region
 
 
-def _store(tile, tenant_id, exam_id, category, filename):
+def _store(tile, tenant_id, exam_id, category, filename, upload):
     if not tenant_id or not exam_id:
         return "", ""
     import cv2
-    from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
 
     ok, buf = cv2.imencode(".png", tile)
     if not ok:
         raise ValueError("PNG encoding failed")
     png = buf.tobytes()
     key = upload_exam_png(
-        upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+        upload, tenant_id=tenant_id, exam_id=exam_id,
         category=category, filename=filename, png=png,
     )
     return key, sha256(png).hexdigest()
@@ -184,6 +184,25 @@ def _support(solutions, raster, region, store, role):
     return explanations, answers
 
 
+def _remove_failed_images(failed, questions, keys, explanations, answers):
+    for row in questions:
+        if keys.get(row["number"]) in failed:
+            del keys[row["number"]]
+            row.pop("shared_passage_v1", None)
+            row["quality_flags"] = ["image_missing"]
+    for entry in explanations:
+        if entry.get("source_attachment_image_key") in failed:
+            entry["source_attachment_image_key"] = ""
+            entry["source_attachment_requires_review"] = False
+        if entry["image_key"] in failed:
+            original = entry.pop("source_attachment_image_key", "")
+            entry.update(image_key=original, source_attachment_requires_review=bool(original),
+                         source_render_mode="source_page_preserved" if original else "")
+    for answer in answers:
+        if answer["source_image_key"] in failed:
+            answer["source_image_key"] = ""
+
+
 def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
     """Return None for unrecognised papers before producing any stored objects."""
     try:
@@ -198,10 +217,17 @@ def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
 
     items, solutions = plan
 
-    def store(tile, category, filename):
-        return _store(tile, tenant_id, exam_id, category, filename)
+    uploads = nullcontext((None, set()))
+    if tenant_id and exam_id:
+        from apps.infrastructure.storage.exam_images import exam_png_uploads
 
-    with PdfDocument(path) as doc:
+        uploads = exam_png_uploads()
+
+    questions, keys = [], {}
+    with PdfDocument(path) as doc, uploads as (upload, failed):
+        def store(tile, category, filename):
+            return _store(tile, tenant_id, exam_id, category, filename, upload)
+
         raster, region = _rasterizer(doc)
         result = {"exam_id": exam_id, "page_count": doc.page_count()}
         if items:
@@ -212,6 +238,8 @@ def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
             progress("extracting_text", 75, 3, "해설 추출")
         explanations, answers = _support(solutions, raster, region, store, role)
         raster.cache_clear()
+    if failed:
+        _remove_failed_images(failed, questions, keys, explanations, answers)
     issues = []
     if tenant_id and exam_id:
         if any(not e["image_key"] or (
@@ -230,6 +258,7 @@ def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
             **result, "source_role": role, "source_entry_count": len(entries),
             "recognition_status": "recognized" if entries else "unrecognized", "ocr_augmented": False,
             "source_issues": issues if entries else [f"{role}_entries_not_recognized"],
+            **({"teacher_key_candidates": answers} if role == "explanation" and answers else {}),
             "answers" if role == "answer" else "explanations": entries,
         }
     progress("matching", 85, 4, "문항·해설 매칭")

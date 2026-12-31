@@ -23,7 +23,7 @@ from apps.domains.exams.models import (
     QuestionExplanation,
     Sheet,
 )
-from apps.infrastructure.storage.r2 import generate_presigned_get_url_storage
+from apps.infrastructure.storage.r2 import generate_presigned_get_url_storage, storage_request
 from apps.infrastructure.storage.r2 import (
     delete_object_r2_storage,
     get_object_bytes_r2_storage,
@@ -71,6 +71,7 @@ def _retire_replaced_crops(tenant_id, exam_id, keys):
 class ExamSegmentationReviewView(APIView):
     permission_classes = [TenantResolvedAndStaff]
 
+    @storage_request()
     def get(self, request, exam_id: int):
         exam = Exam.objects.filter(
             id=int(exam_id),

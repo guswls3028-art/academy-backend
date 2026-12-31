@@ -457,6 +457,50 @@ def test_explicit_teacher_key_overrides_embedded_ambiguity(monkeypatch):
     assert {a["question_number"]: a["answer"] for a in result["answers"]} == {1: "4", 2: "3"}
 
 
+@pytest.mark.parametrize("mode", [
+    "inferred", "embedded", "explicit", "unavailable", "duplicate", "unreadable", "surplus", "ambiguous",
+])
+def test_teacher_sheet_never_fills_gaps_in_other_keys(monkeypatch, mode):
+    from academy.application.use_cases.ai.pipelines import paired_source_pipeline as paired
+
+    job = _job()
+    keys = [{"question_number": 1, "answer": "3", "source_image_key": "original"}]
+    if mode == "unreadable":
+        keys[0]["source_image_key"] = ""
+    if mode == "surplus":
+        keys.extend({**keys[0], "question_number": n} for n in (2, 3))
+    primary = {"questions": [{"number": 1}, {"number": 2}]}
+    payload = dict(explanation_filename="teacher.pdf", explanation_download_url="offline",
+                   explanation_source_requested=True)
+    if mode == "embedded":
+        primary.update(answer_source_mode="embedded_numbered_key", answers=[{"question_number": 2, "answer": "4"}])
+    if mode in ("explicit", "unavailable"):
+        payload.update(answer_source_requested=True)
+    if mode == "explicit":
+        payload.update(answer_filename="answers.pdf", answer_download_url="explicit")
+    explanations = [{"question_number": 1}, {"question_number": 2}]
+    if mode == "ambiguous":
+        explanations.append({"question_number": 1})
+    responses = [
+        AIResult.done(job.id, {"explanations": explanations,
+                              "teacher_key_candidates": keys * (2 if mode == "duplicate" else 1)}),
+        AIResult.done(job.id, {"answers": [{"question_number": 2, "answer": "4"}]}),
+    ]
+    monkeypatch.setattr(paired, "download_to_tmp", Mock(return_value="test.pdf"))
+    monkeypatch.setattr(paired, "cleanup_tmp_for_path", Mock())
+    monkeypatch.setattr(paired, "run_pdf_question_pipeline", Mock(side_effect=responses))
+    result = attach_paired_source_results(job=job, primary_result=AIResult.done(job.id, primary),
+                                          payload=payload, tenant_id="7", record_progress=Mock()).result
+    assert result["paired_source_status"] == "partial" and result["answer_source_requested"]
+    if mode == "inferred":
+        assert result["answers"] == keys and result["missing_answer_numbers"] == [2]
+    elif mode in ("explicit", "embedded"):
+        assert result["answers"] == [{"question_number": 2, "answer": "4"}]
+        assert result["missing_answer_numbers"] == [1]
+    else:
+        assert not result["answers"] and result["missing_answer_numbers"] == [1, 2]
+
+
 @pytest.mark.parametrize("heading", ["빠른 정답", "정답 및 해설"])
 def test_key_is_not_a_problem_and_later_real_paper_survives(monkeypatch, heading):
     result = _pair_documents(monkeypatch, [

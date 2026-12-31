@@ -127,8 +127,14 @@ def create_student_account(
                         locked_user_ids=attempt_user_ids,
                     )
                     parent = parent_result.parent
-                    parent_password_for_notice = parent_result.password_for_notice
                     parent_credentials_initialized = parent_result.credentials_initialized
+                    # This path initializes parents with a password verified at
+                    # storage. Staging checks it again under the account lock.
+                    parent_password_for_notice = (
+                        parent_result.password_notice
+                        if parent_credentials_initialized and parent_result.password_notice
+                        else parent_result.password_for_notice
+                    )
 
                 user = student_repo.user_create_user(
                     username=ps_number,
