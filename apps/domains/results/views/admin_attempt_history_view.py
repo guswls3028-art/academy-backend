@@ -56,6 +56,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
 
 from apps.domains.results.permissions import IsTeacherOrAdmin
+from apps.domains.results.services.exam_sitting import history_sittings
 from apps.api.common.query_params import parse_query_int
 from apps.support.results.exam_policy_dependencies import (
     effective_exam_pass_score,
@@ -142,6 +143,7 @@ class AdminAttemptHistoryView(APIView):
             .order_by("attempt_index")
         )
 
+        sittings = history_sittings(tenant=request.tenant, attempts=attempts)
         attempt_list = []
         for a in attempts:
             score = None
@@ -192,6 +194,9 @@ class AdminAttemptHistoryView(APIView):
             }
             if meta_status:
                 entry["meta_status"] = meta_status
+            if a.pk in sittings:
+                entry["attempt_id"] = a.pk
+                entry["sitting"] = sittings[a.pk]
             attempt_list.append(entry)
 
         # 1차 결과가 있지만 ExamAttempt이 없는 경우 (레거시)
