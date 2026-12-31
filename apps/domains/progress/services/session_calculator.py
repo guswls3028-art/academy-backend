@@ -47,20 +47,8 @@ class SessionProgressCalculator:
 
     @staticmethod
     def _get_or_create_policy(session) -> ProgressPolicy:
-        policy, _ = ProgressPolicy.objects.get_or_create(
-            lecture=session.lecture,
-            defaults={
-                "video_required_rate": 90,
-                "exam_start_session_order": 1,
-                "exam_end_session_order": 9999,
-                "exam_pass_score": 60.0,
-                "exam_aggregate_strategy": ProgressPolicy.ExamAggregateStrategy.MAX,
-                "exam_pass_source": ProgressPolicy.ExamPassSource.EXAM,
-                "homework_start_session_order": 1,
-                "homework_end_session_order": 9999,
-                "homework_pass_type": ProgressPolicy.HomeworkPassType.TEACHER_APPROVAL,
-            },
-        )
+        # The admin add form and first calculation share new-policy defaults.
+        policy, _ = ProgressPolicy.objects.get_or_create(lecture=session.lecture)
         return policy
 
     @staticmethod
