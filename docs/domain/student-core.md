@@ -1338,6 +1338,12 @@ the independent analytics projection does not acquire this board publication dat
 
 ## 학생별 시험·과제 판정 보존과 영구삭제
 
+[과제 빠른 입력의 진도 반영 대기 기록](homework-grading.md)은 해당 수강의
+임시 작업이다. 학생 영구삭제가 확정되면 선택한 학생의 해당 수강 기록만 함께
+정리한다. 다른 학생의 같은 차시 대기는 유지한다. 학원 또는 수강 강의와 차시의
+소속이 어긋나면 전체 삭제를 취소한다. 소속 정정 후 기존 절차로 재시도한다.
+검증은 `test_bulk_permanent_delete_tenant_isolation.py`의 진도 대기 사례를 따른다.
+
 교직원이 학생을 퇴원 보관하면 시험 오답·과제 검사 판정과 사유는 유지된다.
 보관 학생 영구삭제 또는 인원 확인을 거친 재원생 영구삭제에서만 선택한 학생의
 수강에 연결된 판정을 수강 행보다 먼저 정리한다. 기존에는 수강을 먼저 제거해

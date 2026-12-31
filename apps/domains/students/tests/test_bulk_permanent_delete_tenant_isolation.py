@@ -2073,6 +2073,38 @@ class TestBulkPermanentDeleteTenantIsolation(TestCase):
             Revision.objects.create(comment=comment, version=version, text=f"{suffix}-{version}", author=self.admin_a)
         return comment
 
+    def test_permanent_delete_clears_only_the_owned_pending_homework_progress(self):
+        Pending = django_apps.get_model("progress", "PendingHomeworkProgress")
+        Session = django_apps.get_model("lectures", "Session")
+        session = Session.objects.create(lecture=self.lecture_a, order=1, title="Pending")
+        owned = Pending.objects.create(tenant=self.tenant_a, session=session, enrollment=self.enrollment_a)
+        user = User.objects.create_user(username="preserve-pending", tenant=self.tenant_a)
+        other = Student.objects.create(tenant=self.tenant_a, user=user, name="Other", ps_number="A-pending")
+        enrollment = Enrollment.objects.create(tenant=self.tenant_a, student=other, lecture=self.lecture_a)
+        kept = Pending.objects.create(tenant=self.tenant_a, session=session, enrollment=enrollment)
+        response = self._call(self.tenant_a, self.admin_a, [self.student_a.id])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["deleted"], 1)
+        self.assertFalse(Pending.objects.filter(pk=owned.pk).exists())
+        self.assertTrue(Pending.objects.filter(pk=kept.pk, revision=kept.revision).exists())
+
+    def test_permanent_delete_rejects_mismatched_pending_homework_progress(self):
+        Pending = django_apps.get_model("progress", "PendingHomeworkProgress")
+        Session = django_apps.get_model("lectures", "Session")
+        foreign = Lecture.objects.create(tenant=self.tenant_b, name="Foreign", title="Foreign")
+        other = Lecture.objects.create(tenant=self.tenant_a, name="Other", title="Other")
+        for tenant, lecture in ((self.tenant_b, self.lecture_a), (self.tenant_a, foreign), (self.tenant_a, other)):
+            with self.subTest(tenant=tenant.pk, lecture=lecture.pk):
+                session = Session.objects.create(lecture=lecture, order=1, title="Mismatched")
+                pending = Pending.objects.create(tenant=tenant, session=session, enrollment=self.enrollment_a)
+                with self.assertRaises(StudentLifecycleError) as error:
+                    permanently_delete_students(tenant=self.tenant_a, student_ids=[self.student_a.pk])
+                self.assertEqual(error.exception.code, "cross_tenant_reference")
+                self.assertTrue(Pending.objects.filter(pk=pending.pk, revision=pending.revision).exists())
+                self.assertTrue(Enrollment.objects.filter(pk=self.enrollment_a.pk).exists())
+                self.assertTrue(Submission.objects.filter(pk=self.sub_a.pk).exists())
+                pending.delete()
+
     def test_permanent_delete_cascades_parent_comments_and_revisions_only_for_owned_student(self):
         Comment = django_apps.get_model("results", "ParentAssessmentComment")
         Revision = django_apps.get_model("results", "ParentAssessmentCommentRevision")
