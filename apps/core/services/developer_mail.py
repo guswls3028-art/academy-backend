@@ -35,6 +35,13 @@ def _health_key(day, row):
     # Preserve the daily key for an untouched ticket across an upgrade.
     if row.get("source") == "support" and row.get("latest_reply_id"):
         fields += ("inbox_tenant_id", "inbox_id", "latest_reply_id")
+    if row.get("rejected_at"):
+        # A late poll may cross midnight. A new rejection later the same day
+        # must still be distinguishable from the previous burst.
+        day = "balance"
+        # A worker may finish more claims in the same minute after a poll.
+        # Emit the revised minute total once, rather than losing those failures.
+        fields += ("rejected_at", "count")
     identity = json.dumps([row.get(field) for field in fields], default=str)
     return day + ":" + hashlib.sha256(identity.encode()).hexdigest()
 
@@ -57,7 +64,13 @@ def _alert_context(kind, row):
             "messaging_queue_ack_failed", "class_attendance_admission_failed",
             "observer_delivery_retry_failed",
         }:
-            return {"state": row["state"], "count": int(row.get("count", 1))}
+            context = {"state": row["state"], "count": int(row.get("count", 1))}
+            if row.get("rejected_at"):
+                from django.utils.dateparse import parse_datetime
+
+                at = timezone.localtime(parse_datetime(row["rejected_at"]))
+                context["rejected_at"] = at.strftime("%Y-%m-%d %H:%M")
+            return context
     return None
 
 

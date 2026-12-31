@@ -113,7 +113,10 @@ def _alert(event):
                     f"잔액 {context['balance']}원\n알림 기준 {context['threshold']}원", False)
         reason = MESSAGING_STATES.get(context.get("state"))
         if reason:
-            return event.created_at, reason, f"점검 대상 {context.get('count', 1)}건", False
+            body = f"점검 대상 {context.get('count', 1)}건"
+            if context.get("rejected_at"):
+                body = f"발송 시각 {context['rejected_at']} (한국 시간)\n해당 분 누적 {context['count']}건"
+            return event.created_at, reason, body, False
     if event.kind == "user_incidents" and context:
         source = "화면 오류" if context["source"] == "frontend" else "서버 오류"
         return event.created_at, source, f"같은 오류가 15분 구간에 {context['count']}회 기록됐습니다.", False
