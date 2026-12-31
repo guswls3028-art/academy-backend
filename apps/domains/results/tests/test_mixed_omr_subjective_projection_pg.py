@@ -524,6 +524,47 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
         self.assertEqual(float(canonical.max_score), 100.0)
         dispatch.assert_called_once_with(submission_id=self.submission.id)
 
+    def test_sitting_waits_for_final_essay_and_keeps_prior_attempt_during_retake(self):
+        from apps.domains.results.services.exam_sitting import SittingConflict, confirm_sitting, history_sittings
+
+        legacy, canonical = self._grade_objective_only()
+        first_id = canonical.attempt_id
+        attempts = ExamAttempt.objects.filter(exam=self.exam, enrollment=self.enrollment)
+
+        def history():
+            return history_sittings(tenant=self.tenant, attempts=attempts.all())
+
+        def save(revision):
+            return confirm_sitting(
+                tenant=self.tenant, actor_id=self.staff.pk, exam_id=self.exam.pk,
+                enrollment_id=self.enrollment.pk, attempt_id=first_id,
+                session_ids=[self.session.pk], revision=revision,
+            )
+
+        self.assertEqual(legacy.status, ExamResult.Status.DRAFT)
+        self.assertEqual(history(), {})
+        self._patch_aggregate_score(0)
+        ScoreEditDraft.objects.filter(session=self.session, editor_user=self.staff).delete()
+        revision = history()[first_id]["revision"]
+        # The attempt itself is unchanged when a final submission goes back to review.
+        Submission.objects.filter(pk=self.submission.pk).update(meta={"manual_review": {"required": True}})
+        self.assertEqual(history(), {})
+        with self.assertRaises(SittingConflict):
+            save(revision)
+        Submission.objects.filter(pk=self.submission.pk).update(meta={})
+        ExamResult.objects.filter(pk=legacy.pk).update(status=ExamResult.Status.DRAFT)
+        with self.assertRaises(SittingConflict):
+            save(revision)
+        self.assertEqual(attempts.get().sitting_record, {})
+        ExamResult.objects.filter(pk=legacy.pk).update(status=ExamResult.Status.FINAL)
+        saved = save(revision)
+        self.exam.allow_retake = True
+        self.exam.max_attempts = 2
+        self.exam.save(update_fields=["allow_retake", "max_attempts", "updated_at"])
+        self.assertEqual(grade_submission(self._new_omr_submission().id).status, ExamResult.Status.DRAFT)
+        self.assertEqual(attempts.count(), 2)
+        self.assertEqual(history(), {first_id: saved})
+
     def test_new_pending_scan_retracts_prior_final_progress_and_recovers_after_subjective_save(self):
         self._grade_objective_only()
         draft = ScoreEditDraft.objects.create(

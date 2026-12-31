@@ -1821,7 +1821,10 @@ null 점수·정오를 반환한다. DB의 임시 0은 확정 점수가 아니�
 
 - `GET /api/v1/results/admin/attempt-history/?exam_id=…&enrollment_id=…`는 개별 응시의
   `attempt_id`와 `sitting`을 선택적으로 반환한다. 채점 완료된 신규 응시만 대상이다.
-  0점도 가능하나 미응시, 채점 중, OMR 객관식 대기, 과거 기록과 응시 없는 결과는 제외한다.
+  0점도 가능하나 미응시, 채점 중, 수동 검토·객관식·서술형 대기, 과거 기록과 응시 없는 결과는 제외한다.
+  제출이 있으면 해당 학원·시험·수강의 그 제출에서 채점 완료를 다시 확인한다. 온라인 자동
+  채점은 기존의 전체 자동 채점 근거가 있는 경우만 호환 판정한다. 재시험이 채점 중이어도
+  앞선 응시의 확정 기록은 유지한다.
   미확정(`unconfirmed`)은 후보가 하나여도 미확정이다. 조회는 배정이나 확정을 생성하지 않는다.
 - 실제 실시를 확인한 교직원은
   `POST /api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/attempts/{attempt_id}/sitting/`에

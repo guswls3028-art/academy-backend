@@ -11,8 +11,9 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound
 
 from apps.domains.results.guards.score_edit_lease_guard import require_score_edit_scope_available_for_exam
-from apps.domains.results.models import ExamAttempt
+from apps.domains.results.models import ExamAttempt, ExamResult, Result
 from apps.domains.results.services.attempt_placeholders import is_awaiting_omr_objective
+from apps.domains.results.services.online_grading_completion import completed_online_result_pairs
 from apps.support.results.admin_attempt_history_dependencies import sitting_roster
 from apps.support.results.admin_exam_dependencies import (
     lock_enrollment_for_exam_state_transition,
@@ -33,7 +34,7 @@ def _identity(attempt, tenant_id):
     }
 
 
-def _completed(attempt):
+def _has_score_evidence(attempt):
     meta = attempt.meta if isinstance(attempt.meta, dict) else {}
     snapshot = meta.get("initial_snapshot")
     return (
@@ -44,6 +45,54 @@ def _completed(attempt):
             or (isinstance(snapshot, dict) and snapshot.get("total_score") is not None)
         )
     )
+
+
+def _completed_ids(tenant, attempts):
+    """A mixed paper can already have a done attempt and an objective-only total."""
+    complete = set()
+    submitted = {}
+    for attempt in attempts:
+        if attempt.sitting_record is None or not _has_score_evidence(attempt):
+            continue
+        if attempt.submission_id:
+            submitted[attempt.submission_id, attempt.enrollment_id, attempt.exam_id] = attempt.pk
+        else:
+            complete.add(attempt.pk)
+    if not submitted:
+        return complete
+
+    # Scope to each submission, not the representative result of a later retake.
+    rows = ExamResult.objects.filter(
+        submission_id__in=[key[0] for key in submitted], exam__tenant=tenant,
+        submission__tenant=tenant, submission__enrollment__tenant=tenant,
+        submission__target_type="exam", submission__status__in=("done", "superseded"),
+    ).values(
+        "id", "submission_id", "submission__enrollment_id", "submission__target_id",
+        "submission__source", "submission__status", "exam_id", "status",
+        "submission__meta__manual_review__required",
+    )
+    online = []
+    for row in rows:
+        key = row["submission_id"], row["submission__enrollment_id"], row["exam_id"]
+        if key not in submitted or row["submission__target_id"] != row["exam_id"]:
+            continue
+        if row["submission__meta__manual_review__required"]:
+            continue
+        if row["status"] == ExamResult.Status.FINAL:
+            complete.add(submitted[key])
+        elif row["submission__source"] == "online":
+            online.append(row)
+    if online:
+        canonical = Result.objects.filter(
+            target_type="exam", target_id__in=[row["exam_id"] for row in online],
+            enrollment_id__in=[row["submission__enrollment_id"] for row in online],
+            enrollment__tenant=tenant,
+        ).values_list("enrollment_id", "target_id")
+        complete.update(submitted[key] for key in completed_online_result_pairs(
+            legacy_rows=online, completed_attempt_pairs=set(submitted),
+            canonical_pairs=set(canonical), tenant_id=tenant.pk,
+        ))
+    return complete
 
 
 def _confirmed(attempt, tenant_id):
@@ -83,8 +132,9 @@ def history_sittings(*, tenant, attempts):
     """Called on a single verified (exam, enrollment) history. No query per attempt."""
     rows = {}
     roster = None
+    completed = _completed_ids(tenant, attempts)
     for attempt in attempts:
-        if not _completed(attempt):
+        if attempt.pk not in completed:
             continue
         confirmed = _confirmed(attempt, tenant.pk)
         if confirmed:
@@ -111,7 +161,7 @@ def confirm_sitting(*, tenant, actor_id, exam_id, enrollment_id, attempt_id, ses
         pk=attempt_id, exam_id=exam.pk, enrollment_id=enrollment_id, enrollment__tenant=tenant,
         enrollment__student__tenant=tenant, enrollment__lecture__tenant=tenant,
     )
-    if not _completed(attempt):
+    if attempt.pk not in _completed_ids(tenant, [attempt]):
         raise SittingConflict()
     saved = _confirmed(attempt, tenant.pk)
     if saved:
