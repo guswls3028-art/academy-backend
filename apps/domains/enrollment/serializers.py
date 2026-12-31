@@ -72,6 +72,7 @@ class StudentShortSerializer(serializers.Serializer):
 
 class EnrollmentExcelUploadRequestSerializer(serializers.Serializer):
     file = serializers.FileField()
+    worksheet_name = serializers.CharField(required=False, trim_whitespace=False, max_length=31)
     lecture_id = serializers.IntegerField(min_value=1)
     session_id = serializers.IntegerField(min_value=1, required=False)
 

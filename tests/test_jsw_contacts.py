@@ -138,9 +138,14 @@ class StudentFirstContactTests(TestCase):
             errors = []
             rows, _ = parse_student_excel_file(str(path), student_first=True, validation_errors_out=errors)
         self.assertEqual(len(errors), 2, errors)
-        result = import_students_from_rows(tenant_id=self.tenant.pk, students_data=rows, initial_password="test1234")
+        result = import_students_from_rows(
+            tenant_id=self.tenant.pk, students_data=rows, initial_password="test1234",
+            parent_initial_password_mode="phone_last4",
+        )
         self.assertEqual(result["created"], 3, result)
-        self.assertEqual(Student.objects.filter(tenant=self.tenant, parent_phone="").count(), 2)
+        self.assertEqual(Student.objects.filter(tenant=self.tenant, parent_phone="", parent=None).count(), 2)
+        with_guardian = Student.objects.get(tenant=self.tenant, parent_phone="01055556666")
+        self.assertTrue(with_guardian.parent.user.check_password("6666"))
         request = self.factory.post("/students/bulk_create/", {
             "students": [{"name": "신규", "phone": "01077778888"},
                          {"name": "미소지", "no_phone": True, "parent_phone": "01099991111"}],

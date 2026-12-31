@@ -66,6 +66,7 @@ def verify_workbooks():
         payload = {"tenant_id": tenant.pk, "lecture_id": lecture.pk, "file_key": key}
         if session is not None:
             payload["session_id"] = session.pk
+            payload["worksheet_name"] = workbook.worksheets[0].title
         job = job_create(job_id=label, job_type="excel_parsing", tenant_id=str(tenant.pk), payload=payload)
         now = timezone.now()
         assert DjangoAIJobRepository().mark_running(job.job_id, "qa-tools", now + timedelta(minutes=5), now)
@@ -92,6 +93,11 @@ def verify_workbooks():
     assert job.status == result.status == "DONE" and result.result["withdrawn_session_preserved_count"] == 1
     assert not roster.exists()
     check_state(["SECESSION"] * 3, False)
+
+    old = workbook.create_sheet("이전 명단")
+    old.append(["학생번호", "이름", "학부모전화번호"])
+    old.append(["QA-02", "이전 학생", "01077778888"])
+    workbook.active = 1
 
     foreign = Tenant.objects.create(code="qa-tools-other", name="QA other")
     with unittest.TestCase().assertRaisesRegex(EnrollmentImportError, "다른 학원"):

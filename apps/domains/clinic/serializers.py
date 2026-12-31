@@ -476,15 +476,17 @@ class ClinicSessionParticipantSerializer(serializers.ModelSerializer):
     def get_recipient_contacts(self, obj: SessionParticipant) -> list[dict[str, str]]:
         if not self._is_staff_request():
             return []
+        from apps.shared.utils.student_contact import contact_phone, student_contact_phone
+
         student = obj.student
         contacts = []
-        if student.phone:
+        if student_contact_phone(student, "student"):
             contacts.append({
                 "role": "student",
                 "name": student.name,
                 "phone": student.phone,
             })
-        if student.parent_phone:
+        if contact_phone(student.parent_phone):
             parent_name = f"{student.name} 학부모"
             parent = getattr(student, "parent", None)
             parent_user = getattr(parent, "user", None) if parent else None

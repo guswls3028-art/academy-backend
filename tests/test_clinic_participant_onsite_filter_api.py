@@ -50,6 +50,23 @@ class ClinicParticipantOnsiteFilterAPITest(APITestCase, ClinicAPITestMixin):
         )
         return participant
 
+    def test_contact_preview_omits_identifier_and_placeholder_phones(self):
+        session = self.data["clinic_session"]
+        self._attended(session, checked_in_at=self._checked_in_at(10))
+        for identifier, phone, parent, roles in [
+            (True, "01012345678", "01022221111", ["parent"]),
+            (False, "01012345678", "01000000000", ["student"]),
+            (False, "01012345678", "01022221111", ["student", "parent"]),
+        ]:
+            with self.subTest(roles=roles):
+                type(self.student).objects.filter(pk=self.student.pk).update(
+                    uses_identifier=identifier, phone=phone, parent_phone=parent,
+                )
+                response = self._get(f"session={session.pk}")
+                self.assertEqual(response.status_code, 200)
+                contacts = response.data["results"][0]["recipient_contacts"]
+                self.assertEqual([contact["role"] for contact in contacts], roles)
+
     def test_participant_role_is_checked_once_per_page_without_leaking_staff_fields(self):
         session = self.data["clinic_session"]
         for _ in range(20):
