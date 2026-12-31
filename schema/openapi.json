@@ -25281,6 +25281,99 @@
         ],
         "type": "string"
       },
+      "SessionWorkGrade": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "exam_id": {
+            "type": "integer"
+          },
+          "exam_title": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SessionWorkGradeReasonEnum"
+          },
+          "student_name": {
+            "type": "string"
+          },
+          "submission_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "exam_id",
+          "exam_title",
+          "reason",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "SessionWorkGradeReasonEnum": {
+        "description": "* `subjective_pending` - subjective_pending\n* `objective_pending` - objective_pending\n* `manual_review_required` - manual_review_required\n* `unknown` - unknown",
+        "enum": [
+          "subjective_pending",
+          "objective_pending",
+          "manual_review_required",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "SessionWorkMark": {
+        "properties": {
+          "attendance_id": {
+            "type": "integer"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attendance_id",
+          "enrollment_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "SessionWorkRoster": {
+        "properties": {
+          "grading": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorkGrade"
+            },
+            "type": "array"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "schedule_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "integer"
+          },
+          "unset": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorkMark"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "grading",
+          "lecture_id",
+          "schedule_id",
+          "session_id",
+          "unset"
+        ],
+        "type": "object"
+      },
       "Sheet": {
         "properties": {
           "created_at": {
@@ -54025,6 +54118,38 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "description": "Selected enrollment. Required with work_unset.",
+            "in": "query",
+            "name": "work_enrollment",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Omit for all, 0 for unassigned, or the selected schedule.",
+            "in": "query",
+            "name": "work_schedule",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Selected session. Required with work_unset.",
+            "in": "query",
+            "name": "work_session",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 requires the selected work roster row still to be unset.",
+            "in": "query",
+            "name": "work_unset",
+            "schema": {
+              "type": "integer"
+            }
           }
         ],
         "requestBody": {
@@ -65670,6 +65795,52 @@
                 "schema": {
                   "additionalProperties": {},
                   "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/sessions/{session_id}/work-roster/": {
+      "get": {
+        "operationId": "results_admin_sessions_work_roster_retrieve",
+        "parameters": [
+          {
+            "description": "Omit for all, use 0 for unassigned, or supply a schedule ID from this session.",
+            "in": "query",
+            "name": "schedule",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionWorkRoster"
                 }
               }
             },

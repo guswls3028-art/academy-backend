@@ -54,6 +54,20 @@ def _staff_rosters(*, tenant, lecture_id, section_id, session_id, day):
     return active, section, assigned
 
 
+def session_work_students(*, tenant, session, schedule_ids):
+    """Bound one lesson's real marks and grading candidates to the staff roster."""
+    active, section, _ = _staff_rosters(
+        tenant=tenant, lecture_id=session.lecture_id, section_id=session.section_id,
+        session_id=session.pk, day=None,
+    )
+    roster = section if session.section_id else active
+    if schedule_ids is not None:
+        roster = roster.filter(pk__in=schedule_ids)
+    return roster.annotate(mark=FilteredRelation(
+        "attendances", condition=Q(attendances__tenant=tenant, attendances__session_id=session.pk),
+    )).order_by("student__name", "pk").values_list("pk", "student__name", "mark__pk", "mark__status")
+
+
 def staff_schedule_progress_annotations(*, tenant, day=None):
     """Count recorded, unset and absent marks on the staff-visible roster."""
     active, section, assigned = _staff_rosters(
@@ -123,4 +137,4 @@ def staff_attendance_roster(*, tenant, session, day, schedule_id=None):
 
 
 __all__ = ["schedule_enrollment_ids", "student_schedule_annotations", "staff_schedule_progress_annotations",
-           "staff_attendance_roster"]
+           "staff_attendance_roster", "session_work_students"]
