@@ -5,7 +5,9 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from openpyxl import Workbook
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -289,3 +291,19 @@ class CourseImportTests(TestCase):
         final = self.process(self.send(key, parent_initial_password_mode=""))
         self.assertEqual(final["course_registration"]["enrolled_count"], 1)
         self.assertIsNone(Student.objects.get(name="학생만").parent_id)
+
+    def test_sibling_parent_locked_before_existing_student_for_profile_edit_compatibility(self):
+        sibling = self.seed()
+        self.file = workbook([["기존", sibling.parent_phone, sibling.phone], ["동생", sibling.parent_phone, ""]])
+        key = self.send()
+        self.process(key)
+        commit = self.send(key)
+        with CaptureQueriesContext(connection) as queries:
+            result = self.process(commit)
+        self.assertEqual(result["course_registration"]["enrolled_count"], 2)
+        self.assertEqual(Student.objects.get(name="동생").parent_id, sibling.parent_id)
+        if connection.vendor == "postgresql":
+            locks = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+            user_lock = next(i for i, sql in enumerate(locks) if f'FROM "{get_user_model()._meta.db_table}"' in sql)
+            student_lock = next(i for i, sql in enumerate(locks) if f'FROM "{Student._meta.db_table}"' in sql)
+            self.assertLess(user_lock, student_lock)

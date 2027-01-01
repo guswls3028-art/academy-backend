@@ -17,13 +17,25 @@ from apps.domains.lectures.models import Lecture
 from apps.domains.students.services import import_students_from_rows
 from apps.domains.fees.services import auto_assign_fees_on_roster
 from apps.support.enrollment.registration_decision import InvalidRoster, ReceiptConflict, record_registration
+from apps.domains.students.services.import_students import lock_import_accounts
+from .namespace_lock import lock_student_creation_tenant_reference
 from .course_plan import normalize_rows, resolve_candidates
 
 CHANGED = "검토 후 명단이나 강의 설정이 변경됐습니다. 저장된 내용은 없습니다. 파일을 다시 선택해 주세요."
 
 
-def _review(tenant, lecture, rows, errors, file_title, *, lock):
+def _review(tenant, lecture, rows, errors, file_title, *, prior):
     candidates, details, student_first = normalize_rows(tenant, rows, errors)
+    lock = prior is not None
+    locked_users = None
+    if lock:
+        # Existing students never initialize credentials. Probe orphan parent users
+        # only for reviewed new rows. Any change in this set invalidates the review.
+        new_rows = {r["row"] for r in prior["rows"] if r["status"] == "new"}
+        locked_users = lock_import_accounts(
+            tenant, [(i.name, i.parent, i.phone, "") for i in candidates],
+            parent_phones={i.parent for i in candidates if i.parent and i.row in new_rows},
+        )
     matches = list(resolve_candidates(tenant, candidates, lock=lock))
     student_ids = [s.pk for _, s, reason in matches if s and not reason]
     enrollments = Enrollment.objects.filter(tenant=tenant, student_id__in=student_ids, lecture__tenant=tenant,
@@ -77,7 +89,7 @@ def _review(tenant, lecture, rows, errors, file_title, *, lock):
     }
     version = json.dumps([preview, identity, fee_data], ensure_ascii=False, sort_keys=True)
     preview["revision"] = salted_hmac("course-import-v1", version, algorithm="sha256").hexdigest()
-    return preview, [item.source for item in new], existing
+    return preview, [item.source for item in new], existing, locked_users
 
 
 def run_course_import(*, job_id, payload, rows, errors, file_title, file_path,
@@ -93,26 +105,29 @@ def run_course_import(*, job_id, payload, rows, errors, file_title, file_path,
             or not AIJobModel.objects.filter(job_id=job_id, tenant_id=str(tenant.pk), source_domain="students",
                                              job_type="excel_parsing", payload=payload).exists()):
         raise ExcelValidationError(CHANGED)
+    prior = None
     lectures = Lecture.objects.filter(tenant=tenant, pk=meta["lecture"], is_system=False, is_active=True)
     if commit:
-        lectures = lectures.select_for_update()
+        prior = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id=meta["preview_job_id"], status="DONE",
+                                          job_type="excel_parsing", source_domain="students").first()
+        expected = {"actor": actor.pk, "lecture": meta["lecture"], "file_digest": meta["file_digest"], "stage": "preview"}
+        if (not prior or prior.payload.get("course_import") != expected
+                or prior.payload.get("worksheet_name") != payload.get("worksheet_name")
+                or prior.payload.get("confirmed_job_id") != str(job_id)
+                or prior.payload.get("confirmed_choices") != [meta["student_notice"], meta["parent_notice"]]
+                or not {meta["student_notice"], meta["parent_notice"]} <= {"skip", "auto"}):
+            raise ExcelValidationError(CHANGED)
+        lock_student_creation_tenant_reference(tenant_id=tenant.pk)
+        lectures = lectures.select_for_update(no_key=True)
     lecture = lectures.first()
     if not lecture:
         raise ExcelValidationError("등록할 수 있는 강의를 다시 선택해 주세요.")
-    preview, new, existing = _review(tenant, lecture, rows, errors, file_title, lock=commit)
+    reviewed = prior.result.payload["course_preview"] if prior else None
+    preview, new, existing, locked_users = _review(tenant, lecture, rows, errors, file_title, prior=reviewed)
     preview["worksheet_name"] = payload.get("worksheet_name", "")
     if not commit:
         return {"course_preview": preview, "processed_by": "worker"}
-
-    prior = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id=meta["preview_job_id"], status="DONE",
-                                      job_type="excel_parsing", source_domain="students").first()
-    expected = {"actor": actor.pk, "lecture": lecture.pk, "file_digest": meta["file_digest"], "stage": "preview"}
-    if (not prior or prior.payload.get("course_import") != expected
-            or prior.payload.get("worksheet_name") != payload.get("worksheet_name")
-            or prior.payload.get("confirmed_job_id") != str(job_id)
-            or prior.payload.get("confirmed_choices") != [meta["student_notice"], meta["parent_notice"]]
-            or not {meta["student_notice"], meta["parent_notice"]} <= {"skip", "auto"}
-            or prior.result.payload["course_preview"] != preview):
+    if reviewed != preview:
         raise ExcelValidationError(CHANGED)
 
     result = {"created": 0, "created_rows": [], "restored": [], "duplicates": [], "failed": []}
@@ -121,7 +136,7 @@ def run_course_import(*, job_id, payload, rows, errors, file_title, file_path,
             tenant_id=tenant.pk, students_data=new, initial_password=initial_password,
             password_mode=payload["create_mode"], parent_initial_password=parent_initial_password,
             parent_initial_password_mode=payload.get("parent_initial_password_mode"),
-            on_row_progress=on_row_progress, source_job_id=str(job_id),
+            on_row_progress=on_row_progress, source_job_id=str(job_id), locked_user_ids=locked_users,
         )
         if result["restored"] or result["duplicates"]:
             raise ExcelValidationError(CHANGED)

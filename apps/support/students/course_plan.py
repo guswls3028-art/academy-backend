@@ -6,7 +6,6 @@ from django.db.models import Q
 
 from apps.core.services.jsw_academy import jsw_enabled
 from apps.domains.students.models import Student
-from apps.domains.students.services.registration_approval import lock_registration_identities
 from apps.domains.enrollment.services import existing_student_ps_number
 from apps.domains.students.services.custom_fields import active_custom_field_definitions
 from apps.domains.students.services.identity import phone_digits
@@ -64,8 +63,6 @@ def resolve_candidates(tenant, candidates, *, lock):
     seen = set()
     phones = {item.phone for item in candidates if item.phone}
     names = {item.name for item in candidates}
-    if lock:
-        lock_registration_identities(tenant, ((i.name, i.parent, i.phone, "") for i in candidates))
     qs = Student.objects.filter(
         Q(name__in=names) | Q(phone__in=phones), tenant=tenant,
     ).select_related("user").only(

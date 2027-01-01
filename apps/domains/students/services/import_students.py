@@ -482,12 +482,7 @@ def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_d
     if not transaction.get_connection().in_atomic_block:
         return None
     lock_student_creation_tenant_reference(tenant_id=tenant.id)
-    from .registration_approval import lock_registration_identities
-
-    user_ids = set()
     identities = []
-    student_refs = Q(pk__in=[])
-    parent_phones = set()
     for raw in rows:
         try:
             normalized = normalize_import_row(
@@ -498,20 +493,28 @@ def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_d
         except ValueError:
             continue  # The row loop keeps its original validation/reporting.
         identities.append((normalized.name, normalized.parent_phone, normalized.phone, ""))
-        if normalized.parent_phone:
-            parent_phones.add(normalized.parent_phone)
-            student_refs |= Q(name=normalized.name, parent_phone=normalized.parent_phone)
-        if normalized.phone:
-            student_refs |= Q(phone=normalized.phone)
+    return lock_import_accounts(tenant, identities, parent_phones={i[1] for i in identities if i[1]})
+
+
+def lock_import_accounts(tenant, identities, *, parent_phones):
+    """After the tenant gate, lock identities and all affected users before Student rows."""
+    from .registration_approval import lock_registration_identities
+
     lock_registration_identities(tenant, identities)
+    user_ids = set()
+    phones = {phone for _, _, phone, _ in identities if phone}
+    families = {(name, parent) for name, parent, _, _ in identities if parent}
     for parent_phone in sorted(parent_phones):
         user = find_parent_account_user(tenant=tenant, parent_phone=parent_phone)
         if user is not None and user.tenant_id == tenant.id:
             user_ids.add(user.pk)
-    for student_user_id, parent_user_id in student_repo.student_filter_tenant(tenant).filter(
-        student_refs,
-    ).values_list("user_id", "parent__user_id"):
-        user_ids.update({student_user_id, parent_user_id} - {None})
+    # Avoid an OR expression per cell. Only exact family pairs contribute locks.
+    matches = student_repo.student_filter_tenant(tenant).filter(
+        Q(phone__in=phones) | Q(name__in={n for n, _ in families}, parent_phone__in={p for _, p in families}),
+    ).values_list("name", "parent_phone", "phone", "user_id", "parent__user_id")
+    for name, parent, phone, student_user_id, parent_user_id in matches:
+        if phone in phones or (name, parent) in families:
+            user_ids.update({student_user_id, parent_user_id} - {None})
     return set(get_user_model().objects.select_for_update().filter(
         Q(tenant=tenant) | Q(tenant__isnull=True), pk__in=user_ids,
     ).order_by("pk").values_list("pk", flat=True))
@@ -527,6 +530,7 @@ def import_students_from_rows(
     parent_initial_password_mode: str | None = None,
     on_row_progress: Callable[[int, int], None] | None = None,
     source_job_id: str = "",
+    locked_user_ids: set[int] | None = None,
 ) -> dict:
     """
     Import parsed student rows without lecture enrollment.
@@ -562,10 +566,13 @@ def import_students_from_rows(
     valid_school_types = student_import_valid_school_types(tenant)
     student_first = jsw_enabled(tenant)
     custom_field_definitions = active_custom_field_definitions(tenant)
-    locked_user_ids = _lock_import_batch_users(
-        student_first=student_first, tenant=tenant, rows=students_data, valid_school_types=valid_school_types,
-        custom_field_definitions=custom_field_definitions,
-    )
+    if locked_user_ids is None:
+        locked_user_ids = _lock_import_batch_users(
+            student_first=student_first, tenant=tenant, rows=students_data, valid_school_types=valid_school_types,
+            custom_field_definitions=custom_field_definitions,
+        )
+    elif not transaction.get_connection().in_atomic_block:
+        raise RuntimeError("Prelocked import accounts require an atomic transaction")
 
     for row_index, raw in enumerate(students_data, start=1):
         if on_row_progress and total > 0:
