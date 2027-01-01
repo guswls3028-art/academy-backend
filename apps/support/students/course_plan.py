@@ -47,7 +47,7 @@ def normalize_rows(tenant, rows, errors):
                              "status": "excluded", "reason": str(exc)})
             continue
         candidates.append(Candidate(row, value.name, value.phone or "", value.parent_phone))
-    return candidates, excluded
+    return candidates, excluded, student_first
 
 
 def _keys(name, phone, parent):

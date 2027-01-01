@@ -46,8 +46,7 @@ def _passwords(tenant, data, preview):
     parent_password = data.get("parent_initial_password", "")
     if parent_mode == "fixed" and len(parent_password) < 4:
         raise ValidationError({"detail": "학부모 초기 비밀번호를 4자 이상 입력해 주세요."})
-    if ((policy.mode == "phone_last4" and not preview["student_phone_available"])
-            or (parent_mode == "phone_last4" and preview["parent_required"] and not preview["parent_phone_available"])):
+    if policy.mode == "phone_last4" and not preview["student_phone_available"]:
         raise ValidationError({"detail": "연락처가 없는 신규 학생이 있어 다른 초기 비밀번호 방식을 선택해 주세요."})
     return {
         "create_mode": policy.mode,

@@ -1,3 +1,4 @@
+import os
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -10,7 +11,7 @@ from openpyxl import Workbook
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from academy.application.services.excel_parsing_service import ExcelParsingService, ExcelValidationError
-from apps.core.models import Tenant, TenantMembership
+from apps.core.models import Program, Tenant, TenantMembership
 from apps.domains.ai.models import AIJobModel
 from apps.domains.enrollment.models import Enrollment, EnrollmentNoticeRegistration, SessionEnrollment
 from apps.domains.fees.models import FeeTemplate
@@ -259,3 +260,32 @@ class CourseImportTests(TestCase):
         preview = self.process(self.send())["course_preview"]
         self.assertEqual(preview["excluded_count"], 1)
         self.assertIn("학생번호", preview["rows"][0]["reason"])
+
+    @patch.dict(os.environ, ACADEMY_RUNTIME_ENV="development")
+    def test_student_first_mixed_guardians_and_role_policy(self):
+        Program.objects.update_or_create(tenant=self.school,
+                                         defaults={"is_active": True, "feature_flags": {"jsw_academy": True}})
+        self.file = workbook([["본인", "", "01090001111"], ["보호자", "01070002222", "01090002222"]])
+        key = self.send()
+        plan = self.process(key)["course_preview"]
+        self.assertTrue(plan["student_first"])
+        self.assertEqual(plan["parent_account_row_count"], 1)
+        self.assertTrue(plan["parent_phone_available"])
+        final = self.process(self.send(key, student_notice="auto", parent_notice="auto"))
+        self.assertTrue(final["course_registration"]["student_first"])
+        self.assertEqual(final["course_registration"]["enrolled_count"], 2)
+        self.assertIsNone(Student.objects.get(name="본인").parent_id)
+        self.assertTrue(Student.objects.get(name="보호자").parent.user.check_password("2222"))
+        receipt = EnrollmentNoticeRegistration.objects.get(request_id=key)
+        self.assertEqual(receipt.recipients.filter(status="queued", role="student").count(), 2)
+        self.assertEqual(receipt.recipients.filter(status="skipped", role="parent").count(), 2)
+
+        self.file = workbook([["학생만", "", "01090003333"]])
+        key = self.send()
+        plan = self.process(key)["course_preview"]
+        self.assertFalse(plan["parent_required"])
+        self.assertFalse(plan["parent_phone_available"])
+        self.assertEqual(plan["parent_account_row_count"], 0)
+        final = self.process(self.send(key, parent_initial_password_mode=""))
+        self.assertEqual(final["course_registration"]["enrolled_count"], 1)
+        self.assertIsNone(Student.objects.get(name="학생만").parent_id)

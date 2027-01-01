@@ -23,7 +23,7 @@ CHANGED = "검토 후 명단이나 강의 설정이 변경됐습니다. 저장�
 
 
 def _review(tenant, lecture, rows, errors, file_title, *, lock):
-    candidates, details = normalize_rows(tenant, rows, errors)
+    candidates, details, student_first = normalize_rows(tenant, rows, errors)
     matches = list(resolve_candidates(tenant, candidates, lock=lock))
     student_ids = [s.pk for _, s, reason in matches if s and not reason]
     enrollments = Enrollment.objects.filter(tenant=tenant, student_id__in=student_ids, lecture__tenant=tenant,
@@ -66,12 +66,14 @@ def _review(tenant, lecture, rows, errors, file_title, *, lock):
 
     details.sort(key=lambda row: row["row"])
     counts = Counter(item["status"] for item in details)
+    parent_rows = sum(bool(item.parent) for item in new)
     preview = {
         "lecture": lecture.pk, "lecture_title": lecture.title, "file_lecture_title": file_title or "",
         "new_count": len(new), "existing_count": len(existing), "already_count": counts["already"],
         "excluded_count": counts["excluded"], "rows": details, "fee_count": len(fee_data),
         "first_count": first_count + len(new), "student_phone_available": all(item.phone for item in new),
-        "parent_phone_available": all(item.parent for item in new), "parent_required": any(item.parent for item in new),
+        "student_first": student_first, "parent_account_row_count": parent_rows,
+        "parent_phone_available": bool(parent_rows), "parent_required": bool(parent_rows),
     }
     version = json.dumps([preview, identity, fee_data], ensure_ascii=False, sort_keys=True)
     preview["revision"] = salted_hmac("course-import-v1", version, algorithm="sha256").hexdigest()
@@ -157,6 +159,7 @@ def run_course_import(*, job_id, payload, rows, errors, file_title, file_path,
         duplicates=existing, total=len(preview["rows"]), processed_by="worker",
         course_registration={
             "lecture": lecture.pk, "lecture_title": lecture.title, "request_id": prior.job_id,
+            "student_first": preview["student_first"],
             "enrolled_count": len(ids), "already_count": preview["already_count"],
             "student_notice": meta["student_notice"], "parent_notice": meta["parent_notice"],
         },
