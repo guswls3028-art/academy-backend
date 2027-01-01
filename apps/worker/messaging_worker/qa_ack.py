@@ -45,6 +45,9 @@ def development_ack_scope(cfg, raw, data, owner_id, source_id):
     if data.get("event_type") == "clinic_reservation_created":
         from .clinic_qa_ack import clinic_ack_scope
         return clinic_ack_scope(cfg, raw, data, owner_id, source_id)
+    if data.get("event_type") == "payment_complete":
+        from .payment_qa_ack import payment_ack_scope
+        return payment_ack_scope(cfg, raw, data, owner_id, source_id)
     return enrollment_ack_scope(cfg, raw, data, owner_id, source_id)
 
 

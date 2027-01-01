@@ -19,7 +19,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum, Q
 from django.utils import timezone
 
-from apps.core.services.jsw_academy import default_recipient
+from apps.core.services.jsw_academy import default_recipient, jsw_enabled
 from ..models import (
     FeeTemplate,
     StudentFee,
@@ -457,7 +457,12 @@ def record_payment(
     _recalculate_invoice(invoice)
 
     # 완납 시 메시징 트리거
-    if invoice.status == "PAID":
+    if invoice.status == "PAID" and jsw_enabled(tenant):
+        # Payment and its outbox commit together. An idempotent replay returned above.
+        from apps.support.fees.service_dependencies import persist_payment_receipt
+
+        persist_payment_receipt(payment)
+    elif invoice.status == "PAID":
         transaction.on_commit(lambda: _send_payment_complete_notification(
             tenant,
             invoice.student,
