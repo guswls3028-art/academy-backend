@@ -272,21 +272,40 @@ def check_attendance_progress(tenant, password, admin, employee, enrollment):
     def target(items):
         return [item for item in items if item["id"] == lesson.pk]
 
-    def progress(filled, total):
-        items = target(api(employee, "GET", sessions + "&include_progress=1"))
-        require([(item["attendance_filled"], item["attendance_total"]) for item in items] == [(filled, total)],
-                "Unexpected staff attendance progress.")
+    other = Enrollment.objects.get(tenant=tenant, lecture_id=lesson.lecture_id, student__ps_number="QA-0002")
+    fields = ("attendance_filled", "attendance_total", "attendance_unset",
+              "attendance_roster_total", "attendance_roster_difference")
+    roster = f"lectures/sessions/{lesson.pk}/attendance-roster/?date={day}"
 
+    def marks():
+        return list(Attendance.objects.filter(tenant=tenant, session=lesson).order_by("pk").values())
+
+    def progress(filled, total, unset, roster_total, difference):
+        before = marks()
+        items = target(api(employee, "GET", sessions + "&include_progress=1"))
+        require([tuple(item[key] for key in fields) for item in items]
+                == [(filled, total, unset, roster_total, difference)], "Unexpected staff attendance progress.")
+        detail = api(employee, "GET", roster)
+        require((detail["session_id"], detail["date"]) == (lesson.pk, day), "Attendance roster scope mismatch.")
+        require([(item["enrollment_id"], item["attendance_id"], item["schedule_id"]) for item in detail["unset"]]
+                == ([(enrollment.pk, row.pk, schedule_id)] if unset else []), "Unexpected unset attendance rows.")
+        require([(item["enrollment_id"], item["schedule_id"]) for item in detail["roster_difference"]]
+                == ([(other.pk, None)] if difference else []), "Unexpected attendance roster difference.")
+        require(marks() == before, "Reading attendance progress or the roster changed attendance rows.")
+
+    before = marks()
     ordinary = target(api(admin, "GET", sessions))
-    require(len(ordinary) == 1 and "attendance_filled" not in ordinary[0] and "attendance_total" not in ordinary[0],
+    require(len(ordinary) == 1 and not any(key in ordinary[0] for key in fields) and marks() == before,
             "Ordinary session list unexpectedly included progress.")
-    progress(0, 2)
+    schedule_id = None
+    progress(0, 2, 1, 1, 1)
     schedules = f"lectures/sessions/{lesson.pk}/schedules/"
     api(admin, "PUT", schedules, json={
         "version": api(admin, "GET", schedules)["version"],
         "schedules": [{"date": day, "label": "오전", "enrollment_ids": [enrollment.pk]}],
     })
-    progress(0, 1)
+    schedule_id = lesson.schedules.get(date=lesson.date).pk
+    progress(0, 1, 1, 1, 0)
     point = api(admin, "POST", "lectures/attendance-qr/", 201, json={
         "kind": "class", "label": "출결 검증", "lecture_id": lesson.lecture_id,
     })
@@ -303,15 +322,15 @@ def check_attendance_progress(tenant, password, admin, employee, enrollment):
             receipt = api(student, "POST", "student/attendance/qr/record/",
                           json={**token, "action": "check_in", "target_id": lesson.pk})
             require(receipt["already_recorded"] is retry, "QR repeat recorded twice.")
-        progress(1, 1)
+        progress(1, 1, 0, 1, 0)
         require(qr_statuses() == ["PRESENT"], "Student QR readback mismatch.")
         edit = {"status": "SECESSION", "secession_scope": "session", "memo": "차시 상담"}
         api(admin, "PATCH", path, 400, json=edit)
-        progress(1, 1)
+        progress(1, 1, 0, 1, 0)
         api(admin, "PATCH", path, json={**edit, "confirm_secession": True})
         saved = api(employee, "GET", path)
         require((saved["status"], saved["memo"]) == ("SECESSION", edit["memo"]), "Withdrawal memo missing.")
-        progress(0, 0)
+        progress(0, 0, 0, 0, 0)
         require(not qr_statuses(), "Withdrawn lesson offered by QR.")
 
 
