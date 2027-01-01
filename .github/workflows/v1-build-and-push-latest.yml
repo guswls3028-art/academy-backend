@@ -231,6 +231,7 @@ jobs:
             -e '^apps/domains/(attendance/(models|urls)|results/(urls|utils/ranking))\.py$' \
             -e '^apps/core/management/commands/verify_development_wrong_notes\.py$' \
             -e '^apps/core/services/(weekly_guide_development_scenario|development_qa_weekly_receipts)\.py$' \
+            -e '^apps/(domains/(fees/services/__init__|messaging/jsw_receipt)|support/(fees/service_dependencies|messaging/fee_receipt)|worker/messaging_worker/payment_qa_ack|core/services/payment_receipt_development_scenario)\.py$' \
             -e '^apps/core/(auth_urls|(models|services|views)/owner_recovery|services/owner_recovery_development_scenario|management/commands/setup_ymath_realuse_scenario)\.py$' \
             -e '^scripts/v1/run-wrong-note-development-smoke\.ps1$' \
             <<< "$CHANGED_RELEASE"; then

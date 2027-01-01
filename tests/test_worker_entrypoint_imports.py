@@ -95,3 +95,29 @@ def test_worker_entrypoints_import_under_worker_settings():
         "Worker entrypoint import smoke failed under worker settings.\n"
         f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     )
+
+
+def test_messaging_worker_can_recheck_payment_without_api_dependencies():
+    root = Path(__file__).resolve().parents[1]
+    assert "ENV WORKER_TYPE=MESSAGING" in (root / "docker/messaging-worker/Dockerfile").read_text("utf-8")
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import importlib.abc
+import sys
+class NoDRF(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "rest_framework" or fullname.startswith("rest_framework."):
+            raise ModuleNotFoundError(fullname)
+sys.meta_path.insert(0, NoDRF())
+import django
+django.setup()
+from apps.domains.messaging.jsw_receipt import assert_current_receipt
+from apps.domains.messaging.services.queue_service import build_enqueued_business_key
+from apps.support.messaging.fee_receipt import current_payment
+assert current_payment(1, "invalid") is None
+"""],
+        cwd=str(root), capture_output=True, text=True, timeout=30,
+        env=dict(os.environ, DJANGO_SETTINGS_MODULE="apps.api.config.settings.worker", WORKER_TYPE="MESSAGING",
+                 SECRET_KEY="test-messaging", DB_NAME="test", DB_USER="test", DB_PASSWORD="test", DB_HOST="localhost"),
+    )
+    assert result.returncode == 0, result.stderr
