@@ -1494,6 +1494,8 @@ def run(tenant, password):
         feedback = api(http, "GET", f"results/admin/exams/{exam.pk}/enrollments/{enrollments[0].pk}/feedback-context/")
         require(set(feedback) == {"history", "references"}, "Unexpected feedback preview")
         custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal, lessons[0])
+        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review
+        custom["conversion_review"] = verify_conversion_review(http, tenant, seal)
         require(grading_state() == before, "Form printing changed the approved keys or student grades")
 
         def verify_first_print():

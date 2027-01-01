@@ -105,6 +105,85 @@ class WrongNoteSegmentationRetryTests(TestCase):
 class WrongNoteStudentReadbackTests(LiveServerTestCase):
     host = "127.0.0.1"
 
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development", ACADEMY_OPENAI_API_KEY="synthetic",
+                ACADEMY_DEVELOPMENT_RELEASE_ID=f"sha-{'1' * 40}-run-51-1")
+    def test_development_pair_requires_both_answers_and_exact_ack(self):
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review
+        from apps.core.services.wrong_note_development_scenario import login
+        from apps.domains.tools.problem_studio.conversion_worker import handle_conversion_job
+
+        password = "qa-conversion-test-password"
+        tenant = setup("qa-ymath-realuse-wn-51-1-123456789abc", "a" * 64, password)
+        seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant)
+        request = requests.Session.request
+        storage = {}
+        worker = {"DJANGO_SETTINGS_MODULE": "apps.api.config.settings.worker", "WORKER_TYPE": "CPU",
+                  "DB_NAME": "academy_api_development", "DB_USER": "academy_api_development_app"}
+
+        def loopback(session, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            response = request(session, method, url.replace("http://127.0.0.1:8000", self.live_server_url, 1), **kwargs)
+            if method == "POST" and response.status_code == 202:
+                delivery, job = publish.call_args.args
+                self.assertEqual(handle_conversion_job(delivery).status, "DONE")
+                AIJobModel.objects.filter(pk=job.pk).update(status="DONE", completed_at=timezone.now())
+                message = {"job_id": job.job_id, "job_type": job.job_type, "tenant_id": job.tenant_id,
+                           "queue_name": QUEUES["CPU"], "message_id": str(uuid4())}
+                with patch.dict(os.environ, worker):
+                    with self.assertRaises(PermissionError):
+                        record_ack({**message, "queue_name": QUEUES["TOOLS"]})
+                    queue = Mock()
+                    message["receipt_handle"] = "test-receipt"
+                    queue.delete.return_value = False
+                    self.assertFalse(_delete_with_ack(queue, message, "basic"))
+                    with self.assertRaises(PermissionError):
+                        require_acks(seal, [job], wait_seconds=0)
+                    queue.delete.return_value = True
+                    self.assertTrue(_delete_with_ack(queue, message, "basic"))
+            return response
+
+        def upload(*, fileobj, key, **kwargs):
+            storage[key] = fileobj.read()
+
+        def download(*, r2_key, job_id):
+            path = Path(directory) / "asset"
+            path.write_bytes(storage[r2_key])
+            return str(path)
+
+        def proposal(cfg, system, prompt, image, mime, *, thorough):
+            number = json.loads(prompt)["question"]["source_number"]
+            self.assertTrue(image)
+            return {"prompt": "proposal", "choices": [], "answer": str({1: 17, 2: 24}[number]), "explanation": "check"}
+
+        r2 = "apps.infrastructure.storage.r2."
+        downloader = "academy.adapters.ai.storage.downloader."
+        with (
+            TemporaryDirectory() as directory, requests.Session() as http,
+            patch.object(requests.Session, "request", loopback),
+            patch("apps.domains.ai.gateway._publish_after_commit") as publish,
+            patch(r2 + "upload_fileobj_to_r2_storage", side_effect=upload),
+            patch(r2 + "generate_presigned_get_url_storage", return_value="https://storage.example/test"),
+            patch(downloader + "download_r2_key_to_tmp", side_effect=download),
+            patch(downloader + "cleanup_tmp_for_path", side_effect=lambda path: Path(path).unlink(missing_ok=True)),
+            patch("apps.core.services.wrong_note_development_scenario.download_print_file",
+                  side_effect=lambda url, key, label: storage[key]),
+            patch("apps.domains.tools.problem_studio.conversion_ai._ask", side_effect=proposal) as ask,
+        ):
+            with self.assertRaises(CommandError):
+                verify_conversion_review(http, tenant, seal)
+            publish.assert_not_called()
+            login(http, tenant, "ymath-qa-teacher", password)
+            receipt = verify_conversion_review(http, tenant, seal)
+            self.assertEqual(receipt, {"reviewed_by_model": 2, "acknowledged_job": publish.call_args.args[0].id,
+                                       "teacher_edit_reloaded": True})
+            ask.side_effect = None
+            ask.return_value = {"prompt": "proposal", "choices": [], "answer": "17", "explanation": "check"}
+            with self.assertRaisesRegex(CommandError, "incorrect conversion proposal"):
+                verify_conversion_review(http, tenant, seal)
+            self.assertTrue(storage)
+            self.assertTrue(all(key.startswith(f"tenants/{tenant.pk}/") for key in storage))
+
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_staff_progress_follows_student_qr_and_confirmed_withdrawal(self):
         from apps.core.management.commands.verify_development_wrong_notes import setup
@@ -317,6 +396,16 @@ class WrongNoteQueueAckTests(TestCase):
                "DB_NAME": "academy_api_development", "DB_USER": "academy_api_development_app",
                "ACADEMY_DEVELOPMENT_RELEASE_ID": release, "WORKER_TYPE": "TOOLS"}
         with patch.dict(os.environ, env):
+            # The frontend's pre-existing transcription jobs were never subject
+            # to the backend paired-review ACK contract, including cleanup-only runs.
+            transcription = AIJobModel.objects.create(
+                job_id="unrelated-transcription", job_type="problem_studio_transcription",
+                tenant_id=str(tenant.pk), status="DONE", completed_at=timezone.now(),
+            )
+            with patch.dict(os.environ, {"WORKER_TYPE": "CPU"}):
+                record_ack({**message, "job_type": transcription.job_type, "job_id": transcription.job_id,
+                            "queue_name": QUEUES["CPU"]})
+                require_acks(seal, [transcription], wait_seconds=0)
             queue = Mock()
             queue.delete.return_value = False
             self.assertFalse(_delete_with_ack(queue, message, "tools"))
@@ -331,6 +420,7 @@ class WrongNoteQueueAckTests(TestCase):
             for _ in range(2):
                 self.assertTrue(_delete_with_ack(queue, message, "tools"))
             require_acks(seal, [job], wait_seconds=0)
+            require_acks(seal, [job, transcription], wait_seconds=0)
             scope = Mock(seal=seal)
             running = AIJobModel(job_id=job.job_id, job_type=job.job_type, status="RUNNING")
             with self.assertRaises(PermissionError):

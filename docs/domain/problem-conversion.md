@@ -142,3 +142,12 @@ runtime identity. Preserve existing production continuity and paired release gat
 The isolated real-use gate follows the configured OpenAI route when its approved
 key is present. The no-key Nova 2 Lite route retains the development host's sealed
 transcription grant; see [development runtime](../operations/persistent-development-runtime.md).
+
+The backend wrong-note smoke also uploads one synthetic two-question PDF through
+the teacher API with explanations enabled. It verifies both source items, their
+separate unapproved answers and explanations, a readable HWPX draft, and the
+exact AI CPU queue acknowledgement in the sealed development release. A teacher
+edit must survive reload, invalidate stale downloads and reject a stale update
+without changing the other answer. The smoke reuses the disposable tenant and
+its job, cache and storage cleanup. The additional acknowledgement applies only
+to backend smoke tenants, preserving cleanup of existing frontend sessions.
