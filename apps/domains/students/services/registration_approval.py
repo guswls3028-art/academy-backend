@@ -264,10 +264,10 @@ def _lock_deleted_recovery_graph(
 
 def lock_registration_identity(*, tenant, name, parent_phone, phone, username) -> None:
     """Serialize matching submissions, staff creates and approvals, in the same order."""
-    if not connection.in_atomic_block:
-        raise RuntimeError("Registration identity locks require an atomic transaction")
-    if connection.vendor != "postgresql":
-        return
+    lock_registration_identities(tenant, [(name, parent_phone, phone, username)])
+
+
+def _identity_keys(tenant, name, parent_phone, phone, username):
     prefix = f"student-registration-approval:{tenant.id}:"
     name = str(name or "").strip()
     parent_phone = phone_digits(parent_phone)
@@ -283,12 +283,24 @@ def lock_registration_identity(*, tenant, name, parent_phone, phone, username) -
         keys.add(f"{prefix}identity-value:{student_phone}")
     if requested_id:
         keys.add(f"{prefix}identity-value:{requested_id}")
+    return keys
+
+
+def lock_registration_identities(tenant, identities):
+    """Lock the union in one stable order, even for files with opposite row order."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Registration identity locks require an atomic transaction")
+    if connection.vendor != "postgresql":
+        return
+    keys = sorted({key for identity in identities for key in _identity_keys(tenant, *identity)})
+    if not keys:
+        return
     with connection.cursor() as cursor:
-        for key in sorted(keys):
-            cursor.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                [key],
-            )
+        # Preserve single-key semantics while avoiding a database round trip per cell.
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(ident, 0)) "
+            "FROM unnest(%s::text[]) WITH ORDINALITY AS entries(ident, pos) ORDER BY pos", [keys],
+        )
 
 
 def lock_registration_request(tenant, reg: StudentRegistrationRequest) -> None:

@@ -8,6 +8,7 @@ ARG BASE_IMAGE=academy-base:latest
 FROM ${BASE_IMAGE} AS base
 
 USER appuser
+ENV WORKER_TYPE=MESSAGING
 
 # Messaging Worker 전용 Python 의존성 (-r ./common.txt만, api.txt 미사용)
 COPY --chown=appuser:appuser requirements/constraints.txt requirements/common.txt requirements/worker-messaging.txt ./requirements/

@@ -5,7 +5,7 @@ from rest_framework.response import Response
 
 from academy.adapters.db.django import repositories_ai as ai_repo
 from apps.core.permissions import TenantResolvedAndMember
-from apps.domains.ai.services.job_access import user_can_read_job
+from apps.domains.ai.services.job_access import can_read_course_import, user_can_read_job
 
 
 # --------------------------------------------------
@@ -27,7 +27,7 @@ class JobProgressView(APIView):
         if not tenant:
             return Response({"detail": "tenant가 필요합니다."}, status=400)
         job = ai_repo.get_job_model_for_status(job_id, str(tenant.id))
-        if not job:
+        if not job or not can_read_course_import(user=request.user, job=job):
             return Response({"detail": "해당 작업을 찾을 수 없습니다."}, status=404)
         if not user_can_read_job(
             user=request.user,

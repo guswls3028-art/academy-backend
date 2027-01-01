@@ -38,6 +38,7 @@ from .serializers import (
     LectureSerializer,
     SessionCreateSerializer,
     SessionSerializer,
+    StaffAttendanceRosterSerializer,
     SectionSerializer,
     SectionAssignmentSerializer,
 )
@@ -522,6 +523,25 @@ class SessionViewSet(ModelViewSet):
     @action(detail=False, methods=["post"], url_path="with-schedules", serializer_class=SessionCreateSerializer)
     def create_with_schedules(self, request, *args, **kwargs):
         return self.create(request, *args, **kwargs)
+
+    @extend_schema(parameters=[
+        OpenApiParameter("date", OpenApiTypes.DATE, required=True),
+        OpenApiParameter("schedule", OpenApiTypes.INT, required=False),
+    ], responses=StaffAttendanceRosterSerializer)
+    @action(detail=True, methods=["get"], url_path="attendance-roster")
+    def attendance_roster(self, request, pk=None):
+        from apps.support.lectures.schedule_queries import staff_attendance_roster
+
+        params = request.query_params
+        if len(params.getlist("date")) != 1 or not params.get("date"):
+            raise ValidationError({"date": "조회할 수업 날짜를 하나 선택해 주세요."})
+        if "schedule" in params and (len(params.getlist("schedule")) != 1 or not params["schedule"]):
+            raise ValidationError({"schedule": "수업일을 하나 선택해 주세요."})
+        schedule_id = parse_query_int(params, "schedule", min_value=1, max_value=2**63 - 1)
+        session = self.get_object()  # get_queryset validates date and checks the tenant and actual teaching day.
+        return Response(staff_attendance_roster(
+            tenant=request.tenant, session=session, day=parse_date(params["date"]), schedule_id=schedule_id,
+        ))
 
     @extend_schema(methods=["GET"], responses=SessionScheduleState)
     @extend_schema(methods=["PUT"], request=SessionScheduleWrite, responses=SessionScheduleState)

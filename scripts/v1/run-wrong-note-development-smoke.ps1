@@ -213,6 +213,13 @@ if ($EnrollmentNotices) {
         $ownerProof.outbox_id -in $receipt.outbox_ids -or $ownerProof.log_id -in $receipt.log_ids)) {
         throw "Incomplete owner recovery or mock worker readback."
     }
+    $payments = if (-not $CleanupOnly) { $receipt.payment_receipts }
+    if (-not $CleanupOnly -and ($payments.student -ne 1 -or $payments.parent -ne 1 -or
+        $payments.mock_calls -ne 2 -or $payments.acks -ne 2 -or $payments.deduplicated -ne 1 -or
+        $payments.deleted_mock_receipts -ne 2 -or $receipt.remaining.payment_receipts -ne 0 -or
+        @($payments.outbox_ids | Sort-Object -Unique).Count -ne 2 -or @($payments.log_ids | Sort-Object -Unique).Count -ne 2)) {
+        throw "Incomplete tuition payment, SQS acknowledgement or cleanup readback."
+    }
 } elseif ($ClinicNotices) {
     foreach ($field in @("clinic_sessions","clinic_participants","notice_outboxes","owner_notice_logs","worker_evidence","messaging_redis")) {
         if ($null -eq $receipt.remaining.$field -or $receipt.remaining.$field -ne 0) { throw "Clinic residue: $field." }
@@ -248,7 +255,7 @@ if ($EnrollmentNotices) {
     $receipt.student_exam.question_points -cne "99.99" -or
     @($receipt.acknowledged_segmentation_jobs | Sort-Object -Unique).Count -ne 2 -or
     @($receipt.jsw.acknowledged_form_jobs | Sort-Object -Unique).Count -ne 4 -or
-    @($receipt.jsw.acknowledged_excel_roster | Where-Object { $_ } | Sort-Object -Unique).Count -ne 3 -or
+    @($receipt.jsw.acknowledged_excel_roster | Where-Object { $_ } | Sort-Object -Unique).Count -ne 5 -or
     @($receipt.acknowledged_print_jobs | Sort-Object -Unique).Count -ne 2)) { throw "Incomplete document, student exam or queue readback." }
 Assert-SmokeLock
 if ((Get-SoleActiveDevelopment) -ne $instanceId) { throw "Development host changed during the scenario." }

@@ -917,6 +917,26 @@
         ],
         "type": "object"
       },
+      "AttendanceRosterStudent": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "schedule_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "schedule_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
       "AttendanceTypeEnum": {
         "description": "* `online` - Online\n* `offline` - Offline",
         "enum": [
@@ -4557,6 +4577,113 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "CourseConfirmRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "initial_password": {
+            "oneOf": [
+              {
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ],
+            "writeOnly": true
+          },
+          "lecture": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "parent_initial_password": {
+            "oneOf": [
+              {
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ],
+            "writeOnly": true
+          },
+          "parent_initial_password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "parent_notice": {
+            "$ref": "#/components/schemas/ParentNotice8ddEnum"
+          },
+          "password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "preview_job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "student_notice": {
+            "$ref": "#/components/schemas/StudentNotice8ddEnum"
+          },
+          "worksheet_name": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "lecture",
+          "parent_notice",
+          "preview_job_id",
+          "student_notice"
+        ],
+        "type": "object"
+      },
+      "CoursePreviewRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "lecture": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "worksheet_name": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "lecture"
         ],
         "type": "object"
       },
@@ -9674,9 +9801,21 @@
             "readOnly": true,
             "type": "integer"
           },
+          "attendance_roster_difference": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "attendance_roster_total": {
+            "readOnly": true,
+            "type": "integer"
+          },
           "attendance_total": {
-            "description": "진척률 표시용 분모. include_progress 컨텍스트가 켜진 경우에만 계산.\n- section이 있으면: 해당 section의 ACTIVE class_assignments 수\n- 없으면: lecture의 ACTIVE enrollments 수",
+            "description": "기존 진척률 분모. 날짜별 수업일 배정, 분반, 강의 순으로 활성 수강 범위를 적용한다.\n실제 미입력은 date와 include_progress=1로 조회한 attendance_unset을 사용한다.",
             "nullable": true,
+            "readOnly": true,
+            "type": "integer"
+          },
+          "attendance_unset": {
             "readOnly": true,
             "type": "integer"
           },
@@ -9772,8 +9911,6 @@
           }
         },
         "required": [
-          "attendance_filled",
-          "attendance_total",
           "created_at",
           "display_label",
           "end_time",
@@ -13599,6 +13736,14 @@
         },
         "type": "object"
       },
+      "ParentNotice8ddEnum": {
+        "description": "* `auto` - auto\n* `skip` - skip",
+        "enum": [
+          "auto",
+          "skip"
+        ],
+        "type": "string"
+      },
       "ParticipantRoleEnum": {
         "description": "* `target` - Target\n* `manual` - Manual",
         "enum": [
@@ -14731,6 +14876,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "lecture"
+        ],
         "type": "object"
       },
       "PatchedMessageTemplateRequest": {
@@ -21615,6 +21763,38 @@
         ],
         "type": "object"
       },
+      "ReviewChatSettings": {
+        "properties": {
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_group_messages",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReviewChatSettingsRequest": {
+        "properties": {
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_group_messages",
+          "version"
+        ],
+        "type": "object"
+      },
       "ReviewExamReport": {
         "properties": {
           "cumulative_leaders": {
@@ -25505,6 +25685,36 @@
           "youtube"
         ],
         "type": "string"
+      },
+      "StaffAttendanceRoster": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "roster_difference": {
+            "items": {
+              "$ref": "#/components/schemas/AttendanceRosterStudent"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "integer"
+          },
+          "unset": {
+            "items": {
+              "$ref": "#/components/schemas/UnsetAttendanceStudent"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "roster_difference",
+          "session_id",
+          "unset"
+        ],
+        "type": "object"
       },
       "StaffBoardCategory": {
         "description": "* `notice` - 공지사항\n* `resource` - 자료실\n* `free` - 자유게시글",
@@ -30084,6 +30294,14 @@
         ],
         "type": "object"
       },
+      "StudentNotice8ddEnum": {
+        "description": "* `auto` - auto\n* `skip` - skip",
+        "enum": [
+          "auto",
+          "skip"
+        ],
+        "type": "string"
+      },
       "StudentPermanentDeletionResult": {
         "properties": {
           "deleted": {
@@ -32733,6 +32951,30 @@
           "homework"
         ],
         "type": "string"
+      },
+      "UnsetAttendanceStudent": {
+        "properties": {
+          "attendance_id": {
+            "type": "integer"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "schedule_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attendance_id",
+          "enrollment_id",
+          "schedule_id",
+          "student_name"
+        ],
+        "type": "object"
       },
       "VideoBulkPolicyRequest": {
         "properties": {
@@ -41577,6 +41819,80 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewChatReadResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/settings/": {
+      "get": {
+        "operationId": "community_review_chat_settings_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "put": {
+        "operationId": "community_review_chat_settings_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatSettings"
                 }
               }
             },
@@ -55581,7 +55897,8 @@
                 "$ref": "#/components/schemas/PatchedLectureSessionRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -55646,6 +55963,61 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LectureSession"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "lectures"
+        ]
+      }
+    },
+    "/api/v1/lectures/sessions/{id}/attendance-roster/": {
+      "get": {
+        "operationId": "lectures_sessions_attendance_roster_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "session을 식별하는 고유한 정수 값.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "schedule",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffAttendanceRoster"
                 }
               }
             },
@@ -72767,6 +73139,104 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StudentDetail"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "students"
+        ]
+      }
+    },
+    "/api/v1/students/course-import-confirm/": {
+      "post": {
+        "description": "같은 파일과 검토 결과를 확인해 신규 학생과 강의 수강을 함께 등록합니다.",
+        "operationId": "students_course_import_confirm_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseConfirmRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseConfirmRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentExcelUploadAccepted"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "students"
+        ]
+      }
+    },
+    "/api/v1/students/course-import-preview/": {
+      "post": {
+        "description": "선택한 강의의 엑셀 명단을 변경 없이 검토합니다.",
+        "operationId": "students_course_import_preview_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePreviewRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePreviewRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentExcelUploadAccepted"
                 }
               }
             },

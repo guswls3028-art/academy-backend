@@ -75,6 +75,7 @@ def cleanup(code, capability, *, deleted_counts=None, check_owner_recovery=False
     seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", result="success", payload__tenant_code=code)
     tenant_id = seal.payload["tenant_id"]
     ai = OwnedQaAI(code, tenant_id, capability, wrong_note_smoke=True)
+    payment_inventory = None
     if ai.present:
         deadline = time.monotonic() + 180
         # Approval can also schedule downstream indexing; let its consumers finish before touching storage.
@@ -92,8 +93,10 @@ def cleanup(code, capability, *, deleted_counts=None, check_owner_recovery=False
             plan = ai.prepare()
             if check_owner_recovery:
                 from apps.core.services import owner_recovery_development_scenario as recovery
+                from apps.core.services import payment_receipt_development_scenario as tuition
 
                 receipt = recovery.prune(tenant, capability)
+                payment_inventory = tuition.prune(tenant, capability)
             if Scenario._cleanup_qa_r2_objects(tenant_id=tenant_id, retry_delete_500=False)["remaining"] != 0:
                 raise CommandError("QA storage cleanup incomplete")
             ai.delete(plan)
@@ -106,6 +109,7 @@ def cleanup(code, capability, *, deleted_counts=None, check_owner_recovery=False
             if check_owner_recovery:
                 recovery.verify_deleted(receipt)
                 destroyed["deleted"]["owner_recovery_receipts"] = int(receipt is not None)
+                destroyed["deleted"]["payment_receipts"] = len(payment_inventory["logs"])
             if deleted_counts is not None:
                 deleted_counts.update(destroyed["deleted"])
     residue = {
@@ -113,6 +117,9 @@ def cleanup(code, capability, *, deleted_counts=None, check_owner_recovery=False
         **Scenario._non_database_residue(tenant_id=tenant_id, tenant_code=code),
         **OwnedQaAI(code, tenant_id, capability, wrong_note_smoke=True).inspect(),
     }
+    if payment_inventory is not None:
+        tuition.verify_deleted(payment_inventory)
+        residue["payment_receipts"] = 0
     if any(residue.values()):
         raise CommandError("Wrong-note QA cleanup readback is not zero")
     return residue
@@ -150,6 +157,7 @@ class Command(BaseCommand):
             from functools import partial
 
             from apps.core.services import owner_recovery_development_scenario as recovery
+            from apps.core.services import payment_receipt_development_scenario as tuition
             from apps.core.services import weekly_guide_development_scenario as weekly_guide
             from apps.core.services.enrollment_notice_development_scenario import check_mock
             check_mock()
@@ -229,6 +237,9 @@ class Command(BaseCommand):
                     result["owner_recovery"] = recovery.run(
                         tenant, capability, release=release, production_database=options["production_database"],
                     )
+                    result["payment_receipts"] = tuition.run(
+                        tenant, password, capability, release=release, production_database=options["production_database"],
+                    )
                 elif clinic:
                     result = clinic_notice.run(tenant, password, release=release,
                                                production_database=options["production_database"])
@@ -248,6 +259,7 @@ class Command(BaseCommand):
                 deleted = {}
                 residue = cleanup_scope(code, capability, deleted_counts=deleted)
                 result["owner_recovery"]["deleted_mock_receipts"] = deleted["owner_recovery_receipts"]
+                result["payment_receipts"]["deleted_mock_receipts"] = deleted["payment_receipts"]
                 result["deleted_mock_receipts"] = deleted["weekly_mock_receipts"]
             elif clinic:
                 result["general_cleanup"] = {}

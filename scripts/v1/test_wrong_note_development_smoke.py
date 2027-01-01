@@ -39,6 +39,12 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
                      "services/owner_recovery_development_scenario", "management/commands/setup_ymath_realuse_scenario"):
             self.assertRegex(f"apps/core/{path}.py", rule)
 
+        tuition = next(line for line in detect.splitlines() if "payment_receipt_development_scenario" in line)
+        for path in ("domains/fees/services/__init__", "domains/messaging/jsw_receipt",
+                     "support/fees/service_dependencies", "support/messaging/fee_receipt",
+                     "worker/messaging_worker/payment_qa_ack", "core/services/payment_receipt_development_scenario"):
+            self.assertRegex(f"apps/{path}.py", tuition.split("'")[1])
+
     def test_legacy_rejection_requires_definitive_pre_provider_evidence(self):
         fields = dict(status="failed", success=False, failure_reason=recovery.REASON, amount_deducted=0,
                       claimed_at=None, provider_message_id="", provider_reference_kind=None, origin_type="",
@@ -54,7 +60,7 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
     def test_both_hwpx_form_modes_and_journal_require_four_distinct_receipts(self):
         controller = (self.root / "scripts/v1/run-wrong-note-development-smoke.ps1").read_text(encoding="utf-8")
         self.assertIn("@($receipt.jsw.acknowledged_form_jobs | Sort-Object -Unique).Count -ne 4", controller)
-        self.assertIn("@($receipt.jsw.acknowledged_excel_roster | Where-Object { $_ } | Sort-Object -Unique).Count -ne 3", controller)
+        self.assertIn("@($receipt.jsw.acknowledged_excel_roster | Where-Object { $_ } | Sort-Object -Unique).Count -ne 5", controller)
 
     def test_recovery_is_independent_of_candidate_promotion(self):
         controller = (self.root / "scripts/v1/run-wrong-note-development-smoke.ps1").read_text(encoding="utf-8")
@@ -62,7 +68,9 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
         self.assertNotIn("WeeklyGuideRecovery", workflow)
         self.assertIn(recovery.RELEASE, controller)
         for guard in ("i-00ab0b6903c2fafbf", "WEEKLY_GUIDE_REJECTION_", "WEEKLY_GUIDE_REAL_USE_PASS",
-                      '$receipt.mock_calls -ne 4', '$receipt.deleted_mock_receipts -ne 5', '$receipt.contact_rejections -ne 1'):
+                      '$receipt.mock_calls -ne 4', '$receipt.deleted_mock_receipts -ne 5', '$receipt.contact_rejections -ne 1',
+                      '$payments.acks -ne 2', '$payments.deduplicated -ne 1', '$payments.deleted_mock_receipts -ne 2',
+                      '$receipt.remaining.payment_receipts -ne 0'):
             self.assertIn(guard, controller)
 
 
