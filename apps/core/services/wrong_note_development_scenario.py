@@ -430,15 +430,18 @@ def verify_reanalysis(http, exam, seal):
 
 
 def synthetic_hwpx_paper():
-    """Two equal-length prompts followed by a separate full-page image and a printed key."""
+    """Each pair has a short then a long first line. A response sheet and key follow."""
     source = io.BytesIO()
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("mimetype", "application/hwp+zip")
         entries = "".join(
-            f'<p><run><ctrl><endNote number="{n}"><subList><p><run><t>Solution {n}</t></run></p>'
-            f'</subList></endNote></ctrl><t>다음 글의 제목을 고르시오. Test {n}.</t></run></p>'
+            f'<p><run><ctrl><endNote number="{n}"><subList><p><run><t>{solution}</t></run></p>'
+            f'</subList></endNote></ctrl><t>{prompt}</t></run></p>'
             '<p><run><t>① One ② Two ③ Three ④ Four ⑤ Five</t></run></p>'
-            for n in (1, 2)
+            for n, prompt, solution in (
+                (1, "제목을 고르시오.", "Solution one."),
+                (2, "글의 중심 생각을 가장 잘 나타내는 제목을 고르시오.", "The second passage describes two different seasons."),
+            )
         )
         sheet = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 300, 420), 0)
         sheet.clear_with(128)
@@ -451,6 +454,36 @@ def synthetic_hwpx_paper():
                          '<p pageBreak="1"><run><t>DAY 1 | 정답과 해설 | 2문항</t></run></p>'
                          '<p><run><t>Answer key</t></run></p></sec>')
     return source.getvalue()
+
+
+def _hwpx_body_lines(tile):
+    """Measure ink widths below the number banner of this fixed synthetic paper."""
+    image = fitz.Pixmap(fitz.csGRAY, fitz.Pixmap(tile))
+    require(image.width == 1600 and image.n == 1, "Unexpected HWPX image format")
+    pixels = image.samples
+    lines = []
+    previous = -100
+    # The renderer reserves the top 136 px for the question/solution number.
+    for y in range(136, image.height):
+        offset = y * image.stride
+        row = pixels[offset:offset + image.width]
+        if min(row) >= 180:
+            continue
+        if y - previous > 12:
+            lines.append(0)
+        right = next(x for x in range(image.width - 1, -1, -1) if row[x] < 180)
+        lines[-1] = max(lines[-1], right - 72)
+        previous = y
+    return image.height, lines
+
+
+def verify_hwpx_tiles(kind, tiles):
+    (height, first), (last_height, last) = map(_hwpx_body_lines, tiles)
+    expected_lines = 2 if kind == "problem" else 1
+    require(height == last_height and len(first) == len(last) == expected_lines and 100 < first[0] < last[0] - 200,
+            "HWPX prompt or solution is missing, duplicated, out of order or includes the response sheet")
+    if kind == "problem":
+        require(first[1] == last[1] and first[1] > 550, "HWPX choices differ or are clipped")
 
 
 def verify_hwpx_paper(http, tenant, seal):
@@ -471,9 +504,7 @@ def verify_hwpx_paper(http, tenant, seal):
         for row in review["items"]:
             params = {"id": row["id"], "kind": kind, "image_version": row["image_version"]}
             tiles.append(api(http, "GET", f"exams/{exam.pk}/question-images/", params=params, binary=True))
-        first, last = (fitz.Pixmap(tile) for tile in tiles)
-        require(tiles[0] != tiles[1] and first.width == last.width == 1600 and first.height == last.height,
-                "Duplicated HWPX image or unexpected response sheet in the final item")
+        verify_hwpx_tiles(kind, tiles)
     return job.job_id
 
 
