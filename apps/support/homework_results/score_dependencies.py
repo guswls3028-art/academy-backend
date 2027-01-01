@@ -53,7 +53,14 @@ def dispatch_progress_pipeline(*, submission_id: int) -> None:
     dispatch(submission_id=submission_id)
 
 
-def schedule_homework_score_progress(*, session_id: int, enrollment_ids) -> None:
+def schedule_homework_score_progress(*, session_id: int, enrollment_ids, tenant_id: int | None = None) -> None:
+    if tenant_id is not None:
+        from apps.domains.progress.dispatcher import schedule_quick_score_progress
+
+        for enrollment_id in sorted(set(enrollment_ids)):
+            schedule_quick_score_progress(tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id)
+        return
+
     from apps.domains.progress.dispatcher import schedule_homework_target_progress
 
     schedule_homework_target_progress(session_id=session_id, enrollment_ids=enrollment_ids)

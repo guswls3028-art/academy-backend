@@ -7830,6 +7830,14 @@
         },
         "type": "object"
       },
+      "HomeworkProgressRefreshEnum": {
+        "description": "* `pending` - pending\n* `attention` - attention",
+        "enum": [
+          "pending",
+          "attention"
+        ],
+        "type": "string"
+      },
       "HomeworkRequest": {
         "properties": {
           "cutline_mode": {
@@ -21540,6 +21548,9 @@
       },
       "ReviewChatRoomData": {
         "properties": {
+          "can_send": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -25099,6 +25110,17 @@
               "$ref": "#/components/schemas/ExamScoreBlock"
             },
             "type": "array"
+          },
+          "homework_progress_refresh": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomeworkProgressRefreshEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ]
           },
           "homework_total": {
             "$ref": "#/components/schemas/SessionAssessmentTotal"

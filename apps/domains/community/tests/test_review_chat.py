@@ -149,6 +149,91 @@ class ReviewChatTests(TestCase):
             self.assertEqual([dispatch_chat_pushes() for _ in range(4)], [0, 0, 1, 0])
             self.assertFalse(jobs.exists())
 
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_jsw_student_only_sends_to_owner_but_can_still_read_staff_notices(self):
+        from apps.core.models import Program
+
+        manager = self.person("admin", "09")
+        # This thread predates the policy. Even resubmitting its previous request must recheck access.
+        old = self.open(self.student, self.assistant).json()["rooms"][0]
+        self.assertNotIn("can_send", old)
+        key = uuid4()
+        self.assertEqual(self.send(self.student, old["id"], key=key).status_code, 201)
+        Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": True})
+        contacts = self.api(self.student, "get", "contacts/", {"audience": "staff"}).json()["contacts"]
+        self.assertEqual([c["member_id"] for c in contacts], [self.owner.pk])
+        self.assertFalse(self.api(self.student, "get", "contacts/", {"q": manager.user.name}).json()["contacts"])
+        self.assertEqual(self.open(self.student, self.owner, manager).status_code, 404)
+        self.assertEqual(ReviewChatRoom.objects.count(), 1)
+        for sender in (manager, self.assistant, self.teacher):
+            self.assertEqual(self.open(self.student, sender).status_code, 404)
+            room = self.open(sender, self.student).json()["rooms"][0]["id"]
+            sent = self.send(sender, room, "notice").json()
+            row = self.rooms(self.student)[room]
+            self.assertIs(row["can_send"], False)
+            self.assertEqual(row["unread_count"], 1)
+            history = self.api(self.student, "get", f"rooms/{room}/messages/").json()["messages"]
+            self.assertEqual(history[-1]["id"], sent["id"])
+            self.assertEqual(self.api(self.student, "post", f"rooms/{room}/read/", {"message_id": sent["id"]}).status_code, 200)
+            self.assertEqual(self.rooms(self.student)[room]["unread_count"], 0)
+            self.assertEqual(self.send(self.student, room, key=key).status_code, 403)
+            self.assertEqual(self.send(self.student, room, "new").status_code, 403)
+            self.assertEqual(self.rooms(sender)[room]["last_message"]["id"], sent["id"])
+        room = self.open(self.student, self.owner).json()["rooms"][0]
+        self.assertIs(room["can_send"], True)
+        self.assertIs(self.rooms(self.student)[room["id"]]["can_send"], True)
+        sent = self.send(self.student, room["id"], "question")
+        self.assertEqual(sent.status_code, 201)
+        self.assertEqual(self.rooms(self.owner)[room["id"]]["last_message"]["id"], sent.json()["id"])
+        self.assertEqual(self.send(self.owner, room["id"], "answer").status_code, 201)
+        self.assertEqual(self.rooms(self.student)[room["id"]]["last_message"]["body"], "answer")
+        apps.get_model("community", "CommunityUserBlock").objects.create(
+            tenant=self.tenant, user=self.student.user, blocked_by=self.owner.user)
+        self.assertIs(self.rooms(self.student)[room["id"]]["can_send"], False)
+        self.assertEqual(self.send(self.student, room["id"]).status_code, 403)
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_jsw_groups_deliver_notices_and_reads_without_student_writes(self):
+        from apps.core.models import Program
+
+        Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": True})
+        for key in (f"section-{self.section.pk}", f"lecture-{self.lecture.pk}"):
+            self.assertIs(self.rooms(self.student)[key]["can_send"], False)
+            self.assertEqual(self.send(self.student, key).status_code, 403)
+            self.assertFalse(ReviewChatRoom.objects.filter(tenant=self.tenant, key=key).exists())
+            message = self.send(self.assistant, key, "notice").json()
+            self.assertEqual(self.rooms(self.student)[key]["unread_count"], 1)
+            self.assertEqual(self.send(self.student, key).status_code, 403)
+            history = self.api(self.student, "get", f"rooms/{key}/messages/").json()["messages"]
+            self.assertEqual([row["id"] for row in history], [message["id"]])
+            read = self.api(self.student, "post", f"rooms/{key}/read/", {"message_id": message["id"]})
+            self.assertEqual(read.status_code, 200)
+            self.assertEqual(self.rooms(self.student)[key]["unread_count"], 0)
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_jsw_owner_ambiguity_role_change_and_recovery(self):
+        from apps.core.models import Program
+
+        Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": True})
+        self.person("owner", "10", self.other)
+        room = self.open(self.student, self.owner).json()["rooms"][0]["id"]
+        another = self.person("owner", "11")
+        self.assertEqual(self.api(self.student, "get", "contacts/").json()["contacts"], [])
+        self.assertEqual(self.open(self.student, self.owner).status_code, 404)
+        self.assertIs(self.rooms(self.student)[room]["can_send"], False)
+        self.assertEqual(self.send(self.student, room).status_code, 403)
+        another.user.is_active = False
+        another.user.save(update_fields=["is_active"])
+        self.assertEqual(self.send(self.student, room).status_code, 201)
+        self.owner.role = "admin"
+        self.owner.save(update_fields=["role"])
+        self.assertEqual(self.api(self.student, "get", "contacts/").json()["contacts"], [])
+        self.assertEqual(self.send(self.student, room).status_code, 403)
+        self.assertEqual(self.send(self.owner, room, "notice").status_code, 201)
+        self.assertEqual(self.rooms(self.student)[room]["last_message"]["body"], "notice")
+        self.assertIs(self.rooms(self.student)[room]["can_send"], False)
+        self.assertEqual(ReviewChatMessage.objects.count(), 2)
+
     def test_private_round_trip_unread_idempotency_and_staff_privacy(self):
         response = self.open(self.student, self.teacher)
         self.assertEqual(response.status_code, 200, response.content)
