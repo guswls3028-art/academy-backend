@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Literal
 
+from academy.adapters.ai.provider_timing import timed_call
 from academy.adapters.ai.config import AIConfig
 from apps.shared.utils.vector import cosine_similarity  # noqa: F401 — re-export
 
@@ -80,7 +81,7 @@ from apps.shared.utils.circuit_breaker import circuit_breaker as _circuit_breake
     cooldown_seconds=60,
 )
 def _embed_openai_call(client, model: str, safe_texts: List[str]) -> object:
-    return client.embeddings.create(model=model, input=safe_texts)
+    return timed_call("openai.embedding", client.embeddings.create, model=model, input=safe_texts)
 
 
 def _embed_openai(texts: List[str]) -> EmbeddingBatch:

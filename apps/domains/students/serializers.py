@@ -473,6 +473,17 @@ class StudentBulkCreateSerializer(serializers.Serializer):
         return attrs
 
 
+class StudentExcelUploadSerializer(StudentBulkCreateSerializer):
+    students = None
+    file = serializers.FileField()
+    worksheet_name = serializers.CharField(required=False, trim_whitespace=False, max_length=31)
+
+
+class StudentExcelUploadAcceptedSerializer(serializers.Serializer):
+    job_id = serializers.CharField(read_only=True)
+    status = serializers.ChoiceField(choices=("PENDING",), read_only=True)
+
+
 class ParentInitialPasswordChoiceSerializer(serializers.Serializer):
     parent_initial_password_mode = serializers.ChoiceField(choices=("fixed", "phone_last4", "random"), required=False)
     parent_initial_password = serializers.CharField(required=False, allow_blank=True, min_length=4, trim_whitespace=False, write_only=True)

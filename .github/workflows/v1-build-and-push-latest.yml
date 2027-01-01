@@ -208,12 +208,15 @@ jobs:
           changed_matches() { grep -qE "$1" <<< "$CHANGED"; }
           # Evaluate against the last successful release, so an earlier failed promotion cannot skip its smoke.
           if grep -qE \
-            -e '^academy/application/use_cases/ai/pipelines/(pdf_question|paired_source)_pipeline\.py$' \
-            -e '^academy/(adapters/ai/detection/|domain/tools/question_splitter\.py$|framework/workers/ai_sqs_worker\.py$)' \
-            -e '^apps/domains/(ai/callbacks\.py$|results/(urls\.py$|(models|serializers)/wrong_note[^/]*\.py$|(services|views)/[^/]*(wrong_note|answer_matching)))' \
-            -e '^apps/domains/exams/views/(segmentation_review|pdf_question_extract)_view\.py$' \
-            -e '^apps/(support/(ai/callback_dependencies\.py$|results/[^/]*wrong_note)|infrastructure/storage/r2\.py$)' \
-            -e '^apps/core/(services/(wrong_note_development_scenario|development_qa_(ownership|ai_cleanup|queue_ack))|management/commands/verify_development_wrong_notes)\.py$' \
+            -e '^academy/application/use_cases/ai/pipelines/(pdf_question|paired_source|numbered_pdf)_pipeline\.py$' \
+            -e '^academy/(adapters/ai/detection/|adapters/tools/hwp_endnote_images\.py$|domain/tools/question_splitter\.py$|framework/workers/ai_sqs_worker\.py$)' \
+            -e '^apps/domains/(ai/(callbacks|gateway)\.py$|results/(urls\.py$|(models|serializers)/wrong_note[^/]*\.py$|(services|views)/[^/]*(wrong_note|answer_matching)))' \
+            -e '^apps/domains/exams/views/((segmentation_review|pdf_question_extract)_view|question_images)\.py$' \
+            -e '^apps/(support/(ai/callback_dependencies\.py$|results/[^/]*wrong_note)|infrastructure/storage/(r2|exam_images|image_uploads)\.py$)' \
+            -e '^academy/application/(services/excel_parsing_service|use_cases/ai/pipelines/excel_handler)\.py$' \
+            -e '^apps/domains/tools/(problem_review/worker|problem_studio/conversion_(ai|worker))\.py$' \
+            -e '^apps/domains/(enrollment/(views|services/__init__)|students/(views/student_views|services/import_students))\.py$' \
+            -e '^apps/core/(services/((wrong_note|excel_roster|problem_conversion)_development_scenario|development_qa_(ownership|ai_cleanup|queue_ack))|management/commands/verify_development_wrong_notes)\.py$' \
             -e '^scripts/v1/run-wrong-note-development-smoke\.ps1$' \
             <<< "$CHANGED_RELEASE"; then
             echo "wrong_note_smoke=true" >> "$GITHUB_OUTPUT"

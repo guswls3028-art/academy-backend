@@ -81,7 +81,7 @@ from PIL import Image
 from pptx import Presentation
 
 from academy.adapters.ai.detection import segment_dispatcher
-from academy.application.services.excel_parsing_service import parse_student_excel_file
+from academy.application.services.excel_parsing_service import ExcelValidationError, parse_student_excel_file
 from academy.application.use_cases.tools.generate_ppt import GeneratePptFromPdfUseCase
 
 started = time.perf_counter()
@@ -127,6 +127,34 @@ with tempfile.TemporaryDirectory(prefix="academy-development-smoke-") as temp_di
     assert import_rows[2]["parent_phone"] == "01077778888"
     assert import_rows[2]["phone"] == "01099991111"
     assert [error["row"] for error in import_errors] == [3, 6]
+
+    # Check both the legacy single-roster job and an explicit selection on the packaged reader.
+    selected_path = Path(temp_dir) / "selected-roster.xlsx"
+    selected_book = Workbook()
+    old = selected_book.active
+    old.title = "보관"
+    old.append(["이름", "학생전화번호", "학부모전화번호"])
+    old.append(["이전학생", "01077778888", "01099990000"])
+    current = selected_book.create_sheet("현재")
+    current.append(["이름", "학생전화번호", "학부모전화번호"])
+    current.append(["가학생", "01077776666", None])
+    current.append(["나학생", None, "01099992222"])
+    selected_book.save(selected_path)
+    picked, _ = parse_student_excel_file(str(selected_path), student_first=True, worksheet_name="현재")
+    assert [row["name"] for row in picked] == ["가학생", "나학생"]
+    assert not picked[0]["parent_phone"] and picked[1]["parent_phone"] == "01099992222"
+    old.sheet_state = "hidden"
+    selected_book.active = 1
+    selected_book.save(selected_path)
+    assert parse_student_excel_file(str(selected_path), student_first=True)[0] == picked
+    current.merge_cells("C2:C3")
+    selected_book.save(selected_path)
+    try:
+        parse_student_excel_file(str(selected_path), student_first=True, worksheet_name="현재")
+    except ExcelValidationError as exc:
+        assert "C2:C3" in str(exc)
+    else:
+        raise AssertionError("Merged contacts must be corrected before registration")
 
     ppt_source = Path(temp_dir) / "mixed-questions.pdf"
     with fitz.open() as scan_source, fitz.open() as mixed:

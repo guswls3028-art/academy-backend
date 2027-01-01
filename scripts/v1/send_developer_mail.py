@@ -37,6 +37,7 @@ ALERT_LABELS = {
     "caption_failures": "영상 자막 반복 실패",
     "wrong_note_batch_failures": "오답노트 출력 반복 실패",
     "teacher_draft_failures": "교사용 AI 초안 반복 실패",
+    "excel_parsing_failures": "엑셀 명부 처리 오류 반복",
     "circuit_open": "외부 API 연결 중단",
 }
 

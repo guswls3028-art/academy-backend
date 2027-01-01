@@ -306,102 +306,69 @@ def _build_header_map(header_row: list[Any]) -> dict[str, int]:
     return out
 
 
-def _worksheet_candidate_score(
-    rows: list[list[Any]],
-    *,
-    is_active: bool,
-) -> tuple[int, int, int, int, int, int] | None:
-    header_idx = _find_header_row(rows[:HEADER_SCAN_ROWS])
-    strict_header = header_idx >= 0
-    if header_idx < 0:
-        header_idx = _find_header_row_fallback(rows)
-    if header_idx < 0:
-        return None
-
-    col = _build_header_map(rows[header_idx])
-    sample_rows = rows[header_idx + 1 : header_idx + 51]
-    phone_columns = {
-        ci
-        for row in sample_rows
-        for ci, value in enumerate(row)
-        if _validate_parent_phone(str(value or ""))
-    }
-    meaningful_rows = sum(
-        1
-        for row in sample_rows
-        if any(str(value or "").strip() for value in row)
-        and any(
-            _validate_parent_phone(str(value or ""))
-            for value in row
-        )
-    )
-    return (
-        int(strict_header),
-        int(col.get("parent_phone") is not None),
-        int(col.get("name") is not None),
-        meaningful_rows,
-        len(phone_columns),
-        int(is_active),
-    )
-
-
-def _select_worksheet_rows(workbook) -> tuple[list[list[Any]], str]:
-    # Read a bounded sample per sheet, then only materialize the selected sheet.
-    # Ignore stale OOXML dimensions (including A1:A1 and inflated formatting).
+def _select_worksheet(workbook, worksheet_name: str | None):
     if len(workbook.worksheets) > MAX_STUDENT_EXCEL_SHEETS:
         raise ExcelValidationError(f"엑셀 시트는 {MAX_STUDENT_EXCEL_SHEETS}개 이하로 나누어 업로드해 주세요.")
-    candidates = []
-    active = workbook.active
-    for position, worksheet in enumerate(workbook.worksheets):
-        worksheet.reset_dimensions()
-        rows = _read_worksheet_rows(worksheet, sample=True)
-        score = _worksheet_candidate_score(
-            rows,
-            is_active=worksheet is active,
-        )
-        if score is not None:
-            candidates.append((score, position, worksheet, str(worksheet.title)))
+    visible = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
+    for sheet in visible:
+        # Ignore stale OOXML dimensions (including A1:A1 and inflated formatting).
+        sheet.reset_dimensions()
+    if worksheet_name is not None:
+        matches = [sheet for sheet in visible if sheet.title == worksheet_name]
+        if len(matches) != 1:
+            raise ExcelValidationError("선택한 명단 시트를 찾을 수 없습니다. 숨김 상태와 시트 이름을 확인해 주세요.")
+        return matches[0]
 
-    if candidates:
-        score, _position, selected, title = max(
-            candidates,
-            key=lambda item: (item[0], -item[1]),
-        )
-        same_quality = [
-            candidate
-            for candidate in candidates
-            if candidate[0][:-1] == score[:-1]
-        ]
-        if len(same_quality) > 1:
-            active_matches = [
-                candidate for candidate in same_quality if candidate[0][-1] == 1
-            ]
-            if len(active_matches) == 1:
-                score, _position, selected, title = active_matches[0]
-            else:
-                titles = ", ".join(candidate[3] for candidate in same_quality)
-                raise ExcelValidationError(
-                    "명단으로 보이는 시트가 여러 개입니다. "
-                    f"등록할 시트를 Excel에서 활성화한 뒤 다시 업로드해 주세요: {titles}"
-                )
-        logger.info(
-            "excel_parsing: selected worksheet title=%s score=%s candidates=%d",
-            title,
-            score,
-            len(candidates),
-        )
-        return _read_worksheet_rows(selected), title
+    # Older clients and jobs may omit the sheet. Never guess between rosters.
+    if len(visible) == 1:
+        return visible[0]
+    rosters, fallback = [], []
+    for sheet in visible:
+        sample = _read_worksheet_rows(sheet, sample=True)
+        if _find_header_row(sample) >= 0:
+            rosters.append(sheet)
+        elif _find_header_row_fallback(sample) >= 0:
+            fallback.append(sheet)
+    candidates = rosters or fallback
+    if len(candidates) > 1:
+        raise ExcelValidationError("명단으로 보이는 시트가 여러 개입니다. 등록할 시트를 선택한 뒤 다시 업로드해 주세요.")
+    if not candidates:
+        raise ExcelValidationError("표시된 시트에서 명단을 찾을 수 없습니다. 이름과 전화번호 열을 확인해 주세요.")
+    return candidates[0]
 
-    if active is None:
-        raise ValueError("No active sheet")
-    return (
-        _read_worksheet_rows(active),
-        str(active.title),
-    )
+
+def _reject_merged_contacts(worksheet, header_idx: int, columns: dict[str, int]) -> None:
+    """Read-only openpyxl omits merge metadata. Stream the validated sheet XML without expanding ranges."""
+    from xml.parsers.expat import ParserCreate
+
+    from openpyxl.utils.cell import range_boundaries
+
+    phone_columns = {columns[key] + 1 for key in ("student_phone", "parent_phone") if key in columns}
+
+    def check_merge(tag, attrs):
+        if tag.rsplit("}", 1)[-1] != "mergeCell":
+            return
+        address = attrs.get("ref", "")
+        try:
+            left, top, right, bottom = range_boundaries(address)
+            if None in (left, top, right, bottom) or left > right or top > bottom:
+                raise ValueError
+        except ValueError as exc:
+            raise ExcelValidationError("병합된 셀의 범위를 확인한 뒤 다시 업로드해 주세요.") from exc
+        if bottom >= header_idx + 1 and any(left <= col <= right for col in phone_columns):
+            raise ExcelValidationError(
+                f"‘{worksheet.title}’ 시트 {address}의 전화번호 셀이 병합되어 있습니다. "
+                "병합을 해제하고 학생별로 번호를 입력한 뒤 다시 업로드해 주세요."
+            )
+
+    parser = ParserCreate(namespace_separator="}")
+    parser.StartElementHandler = check_merge
+    with worksheet._get_source() as source:
+        parser.ParseFile(source)
 
 
 def _read_worksheet_rows(worksheet, *, sample: bool = False) -> list[list[Any]]:
-    limit = HEADER_SCAN_ROWS + 50 if sample else MAX_STUDENT_EXCEL_ROWS + 1
+    limit = HEADER_SCAN_ROWS if sample else MAX_STUDENT_EXCEL_ROWS + 1
     rows = []
     iterator = worksheet.iter_rows(max_row=limit, values_only=True)
     try:
@@ -487,12 +454,12 @@ def _parse_school_grade(value: str) -> tuple[str, str]:
 def _infer_school_type(school: str, fallback: str = "HIGH") -> str:
     if not school:
         return fallback
-    if "초등학교" in school or (school.endswith("초") and "고" not in school and "중" not in school):
+    if school.endswith(("초등학교", "초")):
         return "ELEMENTARY"
-    if "고" in school:
-        return "HIGH"
-    if "중" in school:
+    if school.endswith(("중학교", "중")):
         return "MIDDLE"
+    if school.endswith(("고등학교", "고")):
+        return "HIGH"
     return fallback
 
 
@@ -608,12 +575,55 @@ def _get_academy_parent_mapping(_academy_id: int, _headers: list[str]) -> int | 
     return None
 
 
+def _restore_missing_style_names(source, target) -> bool:
+    """Repair only unnamed display styles in a validated XLSX, never the uploaded file."""
+    from itertools import count
+    from shutil import copyfileobj
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    from openpyxl.xml.constants import ARC_STYLE, SHEET_MAIN_NS
+
+    with ZipFile(source) as original:
+        if ARC_STYLE not in original.namelist():
+            return False
+        root = ElementTree.fromstring(original.read(ARC_STYLE))
+        styles = root.findall("x:cellStyles/x:cellStyle", {"x": SHEET_MAIN_NS})
+        names = {style.get("name") for style in styles}
+        if None not in names:
+            return False
+        labels = (f"Style {n}" for n in count(1))
+        for style in styles:
+            if style.get("name") is not None:
+                continue
+            if style.get("builtinId") == "0" and "Normal" not in names:
+                name = "Normal"
+            else:
+                name = next(label for label in labels if label not in names)
+            style.set("name", name)
+            names.add(name)
+
+        # Preserve number/date formats and sheet XML, including merged contact ranges.
+        # Stream the already bounded members rather than expanding the archive in RAM.
+        with ZipFile(target, "w") as repaired:
+            for member in original.infolist():
+                with repaired.open(member.filename, "w") as output:
+                    if member.filename == ARC_STYLE:
+                        ElementTree.ElementTree(root).write(output, encoding="utf-8")
+                    else:
+                        with original.open(member) as data:
+                            copyfileobj(data, output)
+    target.seek(0)
+    return True
+
+
 def parse_student_excel_file(
     local_path: str,
     *,
     validation_errors_out: list[dict[str, Any]] | None = None,
     validate_profile: bool = True,
     student_first: bool = False,
+    worksheet_name: str | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """
     로컬 엑셀 파일을 파싱하여 강의 수강 등록용 행 리스트와 강의 제목 반환.
@@ -624,6 +634,9 @@ def parse_student_excel_file(
     유효한 행은 계속 반환한다. 주어지지 않으면 기존 강의 등록 호환을 위해
     하나의 행 오류도 전체 파싱 오류로 처리한다.
     """
+    from contextlib import ExitStack
+    from tempfile import TemporaryFile
+
     import openpyxl
 
     path = Path(local_path)
@@ -633,16 +646,32 @@ def parse_student_excel_file(
     # Jobs can outlive API validation; verify archive/resource limits at the worker too.
     from apps.shared.utils.excel_workbook import validate_xlsx_archive
 
-    try:
-        validate_xlsx_archive(path)
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
-    except (ValueError, OSError, KeyError) as exc:
-        raise ExcelValidationError("엑셀 파일을 열 수 없습니다. 올바른 .xlsx 파일로 다시 저장해 주세요.") from exc
-    try:
-        rows, _worksheet_title = _select_worksheet_rows(wb)
-    finally:
-        wb.close()
+    with ExitStack() as stack:
+        try:
+            source = stack.enter_context(path.open("rb"))
+            validate_xlsx_archive(source)
+            try:
+                wb = openpyxl.load_workbook(source, read_only=True, data_only=True, keep_links=False)
+            except TypeError:
+                # Some editors omit cellStyle.name. Retry only for that structural defect.
+                repaired = stack.enter_context(TemporaryFile())
+                if not _restore_missing_style_names(source, repaired):
+                    raise
+                wb = openpyxl.load_workbook(repaired, read_only=True, data_only=True, keep_links=False)
+        except (ValueError, TypeError, OSError, KeyError, IndexError) as exc:
+            raise ExcelValidationError("엑셀 파일을 열 수 없습니다. 올바른 .xlsx 파일로 다시 저장해 주세요.") from exc
+        stack.callback(wb.close)
+        worksheet = _select_worksheet(wb, worksheet_name)
+        return _parse_student_worksheet(worksheet, validation_errors_out, validate_profile, student_first)
 
+
+def _parse_student_worksheet(
+    worksheet,
+    validation_errors_out: list[dict[str, Any]] | None,
+    validate_profile: bool,
+    student_first: bool,
+) -> tuple[list[dict[str, Any]], str]:
+    rows = _read_worksheet_rows(worksheet)
     if not rows:
         return [], ""
 
@@ -681,6 +710,7 @@ def parse_student_excel_file(
             "학부모 전화번호 컬럼을 찾을 수 없습니다. "
             "헤더에 '학부모전화', '부모핸드폰', '보호자 전화' 등이 있어야 합니다."
         )
+    _reject_merged_contacts(worksheet, header_idx, col)
     school_col = col.get("school")
     grade_col = col.get("grade")
     remark_col = col.get("remark")
@@ -925,6 +955,7 @@ class ExcelParsingService:
                 validation_errors_out=parsing_errors,
                 validate_profile=lecture_id is None,
                 student_first=jsw_enabled(get_tenant_by_id(tenant_id)),
+                worksheet_name=payload.get("worksheet_name"),
             )
             if not rows and not parsing_errors:
                 raise ExcelValidationError("등록할 학생 데이터가 없습니다.")

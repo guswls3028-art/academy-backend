@@ -371,6 +371,7 @@ class TestStudentExcelUploadValidation(TestCase):
                 ),
                 "password_mode": "fixed",
                 "initial_password": "0000",
+                "worksheet_name": worksheet.title,
             },
             format="multipart",
         )
@@ -398,6 +399,7 @@ class TestStudentExcelUploadValidation(TestCase):
 
         self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(response.data, {"detail": "dispatch unavailable"})
+        self.assertEqual(mock_dispatch.call_args.kwargs["payload"]["worksheet_name"], "Sheet")
         uploaded_key = mock_upload.call_args.kwargs["key"]
         mock_delete.assert_called_once_with(key=uploaded_key)
 

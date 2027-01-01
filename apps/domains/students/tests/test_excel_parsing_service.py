@@ -20,6 +20,77 @@ def _write_student_excel(path: Path, *, name: str, parent_phone: str = "01031217
     wb.save(path)
 
 
+def _replace_default_style(path, replacement):
+    output = BytesIO()
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(output, "w") as target:
+        for member in source.infolist():
+            data = source.read(member)
+            if member.filename == "xl/styles.xml":
+                data, changes = re.subn(rb'<cellStyle [^>]*/>', replacement, data)
+                assert changes == 1
+            target.writestr(member, data)
+    path.write_bytes(output.getvalue())
+
+
+@pytest.mark.parametrize("style", [
+    b'<cellStyle xfId="0" builtinId="0"/>',
+    b'<x:cellStyle xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" builtinId="0" xfId="0"/>',
+    b'<cellStyle name="Style 1" xfId="0"/><cellStyle xfId="0"/>',
+])
+def test_unnamed_styles_keep_selected_roster_values_and_original_upload(tmp_path, style):
+    path = tmp_path / "roster.xlsx"
+    wb = Workbook()
+    wb.active.append(["이름", "학부모전화번호"])
+    wb.active.append(["보관학생", "01022223333"])
+    ws = wb.create_sheet("현재")
+    ws.merge_cells("A1:D1")
+    ws.append(["이름", "학부모전화번호", "학생전화번호", "학교"])
+    ws.append(["신규학생", "010-1234-5678", "010-1234-5678", "테스트고(1)"])
+    ws.append(["오류학생", "번호오류", "010-1234-9999", "테스트고(2)"])
+    wb.save(path)
+
+    def selected():
+        errors = []
+        rows, title = parse_student_excel_file(str(path), worksheet_name="현재", validation_errors_out=errors)
+        assert [(r["_excel_row"], r["grade"], r["uses_identifier"]) for r in rows] == [(3, "1", True)]
+        assert [e["row"] for e in errors] == [4]
+        return rows, title, errors
+
+    expected = selected()
+    _replace_default_style(path, style)
+    original = path.read_bytes()
+    assert selected() == expected
+    with pytest.raises(ExcelValidationError, match="시트가 여러 개"):
+        parse_student_excel_file(str(path))
+    assert path.read_bytes() == original
+
+
+def test_style_recovery_still_rejects_merged_contacts_and_invalid_style_references(tmp_path):
+    path = tmp_path / "invalid.xlsx"
+    wb = Workbook()
+    wb.active.append(["이름", "학부모전화번호"])
+    wb.active.append(["학생", "01012345678"])
+    wb.active.merge_cells("B2:B3")
+    wb.save(path)
+    _replace_default_style(path, b'<cellStyle xfId="0" builtinId="0"/>')
+    with pytest.raises(ExcelValidationError, match="병합"):
+        parse_student_excel_file(str(path))
+    _replace_default_style(path, b'<cellStyle xfId="999" builtinId="0"/>')
+    with pytest.raises(ExcelValidationError, match="열 수 없습니다"):
+        parse_student_excel_file(str(path))
+
+
+def test_school_level_follows_suffix_before_internal_characters(tmp_path):
+    path = tmp_path / "school.xlsx"
+    wb = Workbook()
+    wb.active.append(["이름", "학부모전화번호", "학교"])
+    for school in ("고양중학교", "중앙고등학교", "고산초", "고려중", "중앙고"):
+        wb.active.append(["학생", "01099998888", school])
+    wb.save(path)
+    rows, _ = parse_student_excel_file(str(path))
+    assert [row["school_type"] for row in rows] == ["MIDDLE", "HIGH", "ELEMENTARY", "MIDDLE", "HIGH"]
+
+
 def test_parse_student_excel_allows_long_name_when_valid_phone_exists(tmp_path):
     path = tmp_path / "students.xlsx"
     name = "E2E-ALIM-0523115013학생"
@@ -264,7 +335,7 @@ def test_guardian_name_is_not_inferred_as_missing_student_name(tmp_path):
         parse_student_excel_file(str(path))
 
 
-def test_active_roster_wins_tie_and_preserves_worksheet_row_numbers(tmp_path):
+def test_selected_roster_overrides_active_tab_and_preserves_worksheet_row_numbers(tmp_path):
     path = tmp_path / "selected-roster.xlsx"
     wb = Workbook()
     wb.active.title = "안내"
@@ -274,12 +345,62 @@ def test_active_roster_wins_tie_and_preserves_worksheet_row_numbers(tmp_path):
         ws.append([])
         ws.append(["성명", "보호자 연락처", "학생 연락처"])
         ws.append([title, "01033334444", "01011112222"])
-    wb.active = 2
+    wb.active = 1
     wb.save(path)
 
-    rows, _ = parse_student_excel_file(str(path))
+    with pytest.raises(ExcelValidationError, match="시트가 여러 개"):
+        parse_student_excel_file(str(path))
+    rows, _ = parse_student_excel_file(str(path), worksheet_name="등록할 명단")
 
     assert [(row["name"], row["_excel_row"]) for row in rows] == [("등록할 명단", 3)]
+
+
+@pytest.mark.parametrize("state", ["hidden", "veryHidden", "visible"])
+def test_student_first_never_prefers_old_roster_with_more_columns(tmp_path, state):
+    path = tmp_path / "old-sheet.xlsx"
+    wb = Workbook()
+    wb.active.title = "현재"
+    wb.active.append(["이름", "학생전화번호"])
+    wb.active.append(["현재학생", "01011112222"])
+    old = wb.create_sheet("과거")
+    old.sheet_state = state
+    old.append(["이름", "학생전화번호", "학부모전화번호"])
+    old.append(["과거학생", "01033334444", "01055556666"])
+    wb.save(path)
+    if state == "visible":
+        with pytest.raises(ExcelValidationError, match="시트가 여러 개"):
+            parse_student_excel_file(str(path), student_first=True)
+    else:
+        rows, _ = parse_student_excel_file(str(path), student_first=True)
+        assert [row["name"] for row in rows] == ["현재학생"]
+        with pytest.raises(ExcelValidationError, match="숨김"):
+            parse_student_excel_file(str(path), student_first=True, worksheet_name="과거")
+    with pytest.raises(ExcelValidationError, match="선택한"):
+        parse_student_excel_file(str(path), student_first=True, worksheet_name="없는 명단")
+    rows, _ = parse_student_excel_file(str(path), student_first=True, worksheet_name="현재")
+    assert [row["name"] for row in rows] == ["현재학생"]
+
+
+@pytest.mark.parametrize("student_first", [True, False])
+@pytest.mark.parametrize("address", ["B3:B4", "C3:C4", "B3:C3"])
+def test_merged_contact_stops_before_partial_import_until_corrected(tmp_path, student_first, address):
+    path = tmp_path / "merged-phones.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["작성 안내"])
+    ws.merge_cells("A1:C1")
+    ws.append(["이름", "학생전화번호", "학부모전화번호"])
+    ws.append(["첫째", "01011112222", "01055556666"])
+    ws.append(["둘째", "01033334444", "01055556666"])
+    wb.save(path)
+    rows, _ = parse_student_excel_file(str(path), student_first=student_first)
+    assert [row["parent_phone"] for row in rows] == ["01055556666"] * 2
+    ws.merge_cells(address)
+    wb.save(path)
+    errors = []
+    with pytest.raises(ExcelValidationError, match=f"{address}.*병합"):
+        parse_student_excel_file(str(path), student_first=student_first, validation_errors_out=errors)
+    assert not errors
 
 
 @pytest.mark.parametrize("dimension", [b'<dimension ref="A1:A1"/>', b'<dimension ref="A1:XFD1048576"/>', b''])
@@ -332,9 +453,13 @@ def test_nonselected_sheets_are_only_sampled(tmp_path, monkeypatch):
         return rows
 
     monkeypatch.setattr(parser, "_read_worksheet_rows", observe)
-    rows, _ = parse_student_excel_file(str(path))
+    with pytest.raises(ExcelValidationError, match="시트가 여러 개"):
+        parse_student_excel_file(str(path))
+    assert visits == [(True, 100)] * 4
+    visits.clear()
+    rows, _ = parse_student_excel_file(str(path), worksheet_name=wb.active.title)
     assert len(rows) == 200
-    assert visits == [(True, 150)] * 4 + [(False, 201)]
+    assert visits == [(False, 201)]
 
 
 def test_international_student_with_invalid_contact_is_reported_not_dropped(tmp_path):

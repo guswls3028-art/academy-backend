@@ -23,7 +23,7 @@ from apps.domains.exams.services.template_resolver import assert_template_editab
 from apps.domains.exams.views.exam_image_upload_view import validate_exam_image
 from apps.infrastructure.storage.r2 import (
     copy_storage_object_to_file, delete_object_r2_storage,
-    generate_presigned_get_url_storage, upload_fileobj_to_r2_storage,
+    generate_presigned_get_url_storage, storage_request, upload_fileobj_to_r2_storage,
 )
 from apps.support.exams.view_dependencies import pdf_extract_exam_validation_error
 
@@ -182,6 +182,7 @@ class QuestionImagesView(APIView):
             (200, "image/*"): OpenApiTypes.BINARY, (200, "application/pdf"): OpenApiTypes.BINARY,
         },
     )
+    @storage_request()
     def get(self, request, exam_id):
         exam = _exam(request, exam_id)
         params = request.query_params

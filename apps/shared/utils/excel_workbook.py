@@ -10,6 +10,7 @@ from xml.etree.ElementTree import ParseError, XMLParser
 MAX_XLSX_BYTES = 10 * 1024 * 1024
 MAX_XLSX_MEMBERS = 2_000
 MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+EXCEL_PROCESSING_ERROR = "엑셀 처리 중 오류가 발생했습니다. 작업 상태를 확인한 뒤 다시 시도해 주세요."
 
 
 class _NoDoctype:

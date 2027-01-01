@@ -103,7 +103,182 @@ class WrongNoteSegmentationRetryTests(TestCase):
 
 @override_settings(TENANT_HEADER_CODE_ALLOWED_HOSTS=("127.0.0.1",))
 class WrongNoteStudentReadbackTests(LiveServerTestCase):
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development",
+                ACADEMY_DEVELOPMENT_RELEASE_ID=f"sha-{'1' * 40}-run-57-1")
+    def test_excel_roster_selected_sheet_and_legacy_retry_require_tools_ack(self):
+        from datetime import timedelta
+        from django.db import transaction
+        from academy.adapters.db.django.repositories_ai import DjangoAIJobRepository
+        from academy.application.use_cases.tools.worker_dispatcher import handle_tools_job
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.excel_roster_development_scenario import verify_excel_roster
+        from apps.core.services.wrong_note_development_scenario import enable_jsw_scenario, login
+        from apps.domains.enrollment.models import Enrollment
+        from apps.shared.contracts.ai_job import AIJob
+
+        password = "qa-excel-test-password"
+        tenant = setup("qa-ymath-realuse-wn-57-1-123456789abc", "a" * 64, password)
+        seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant)
+        enable_jsw_scenario(tenant, seal)
+        lecture_id = Enrollment.objects.filter(tenant=tenant).order_by("lecture_id").first().lecture_id
+        pair = list(Enrollment.objects.filter(tenant=tenant, lecture_id=lecture_id).order_by("pk"))
+        request = requests.Session.request
+        storage = {}
+        adapter = Mock()
+        adapter.download_to_path.side_effect = lambda bucket, key, path: Path(path).write_bytes(storage[key])
+        adapter.delete_object.side_effect = lambda bucket, key: storage.pop(key)
+        worker = {"DJANGO_SETTINGS_MODULE": "apps.api.config.settings.worker", "WORKER_TYPE": "TOOLS",
+                  "DB_NAME": "academy_api_development", "DB_USER": "academy_api_development_app"}
+
+        def upload(*, fileobj, key, **kwargs):
+            storage[key] = fileobj.read()
+
+        def loopback(session, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            response = request(session, method, url.replace("http://127.0.0.1:8000", self.live_server_url, 1), **kwargs)
+            if method == "POST" and response.status_code == 202:
+                _, job = publish.call_args.args
+                self.assertEqual(job.job_type, "excel_parsing")
+                now = timezone.now()
+                with transaction.atomic():
+                    self.assertTrue(DjangoAIJobRepository().mark_running(
+                        job.job_id, "qa-tools", now + timedelta(minutes=5), now,
+                    ))
+                job.refresh_from_db()
+                result = handle_tools_job(AIJob(id=job.job_id, type=job.job_type, tenant_id=job.tenant_id,
+                                                claim_locked_at=job.locked_at, payload=job.payload))
+                self.assertEqual(result.status, "DONE", result.error)
+                message = {"job_id": job.job_id, "job_type": job.job_type, "tenant_id": job.tenant_id,
+                           "queue_name": QUEUES["TOOLS"], "message_id": str(uuid4()), "receipt_handle": "qa"}
+                with patch.dict(os.environ, worker):
+                    with self.assertRaises(PermissionError):
+                        record_ack({**message, "queue_name": QUEUES["CPU"]})
+                    with self.assertRaises(PermissionError):
+                        require_acks(seal, [job], wait_seconds=0)
+                    queue = Mock()
+                    queue.delete.return_value = True
+                    self.assertTrue(_delete_with_ack(queue, message, "tools"))
+            return response
+
+        excel = "academy.application.use_cases.ai.pipelines.excel_handler."
+        with (
+            requests.Session() as http,
+            patch.object(requests.Session, "request", loopback),
+            patch("apps.domains.ai.gateway._publish_after_commit") as publish,
+            patch("apps.domains.students.views.student_views.upload_fileobj_to_r2_excel", side_effect=upload),
+            patch("apps.domains.enrollment.views.upload_fileobj_to_r2_excel", side_effect=upload),
+            patch(excel + "R2ObjectStorageAdapter", return_value=adapter),
+            patch(excel + "_record_progress"),
+        ):
+            login(http, tenant, "ymath-qa-teacher", password)
+            jobs = verify_excel_roster(http, tenant, seal, *pair)
+        self.assertEqual(len(set(jobs)), 3)
+        self.assertFalse(storage)
+
     host = "127.0.0.1"
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development", ACADEMY_OPENAI_API_KEY="synthetic",
+                ACADEMY_DEVELOPMENT_RELEASE_ID=f"sha-{'1' * 40}-run-51-1")
+    def test_development_pair_requires_both_answers_and_exact_ack(self):
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review, verify_review_archive
+        from apps.domains.ai.models import AIResultModel
+        from apps.domains.tools.problem_review.worker import handle_problem_review_analysis_job
+        from academy.framework.workers.ai_sqs_worker import _finish_claimed_job
+        from apps.core.services.wrong_note_development_scenario import login
+        from apps.domains.tools.problem_studio.conversion_worker import handle_conversion_job
+
+        password = "qa-conversion-test-password"
+        tenant = setup("qa-ymath-realuse-wn-51-1-123456789abc", "a" * 64, password)
+        seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant)
+        request = requests.Session.request
+        storage = {}
+        worker = {"DJANGO_SETTINGS_MODULE": "apps.api.config.settings.worker", "WORKER_TYPE": "CPU",
+                  "DB_NAME": "academy_api_development", "DB_USER": "academy_api_development_app"}
+
+        def loopback(session, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            response = request(session, method, url.replace("http://127.0.0.1:8000", self.live_server_url, 1), **kwargs)
+            if method == "POST" and response.status_code == 202:
+                delivery, job = publish.call_args.args
+                if job.job_type == "problem_review_analysis":
+                    result = handle_problem_review_analysis_job(delivery)
+                    self.assertEqual(result.status, "DONE", result.error)
+                    self.assertIn(job.payload["source_archive_key"], storage)
+                    delete.assert_not_called()
+                    AIResultModel.objects.create(job=job, payload=result.result)
+                else:
+                    self.assertEqual(handle_conversion_job(delivery).status, "DONE")
+                AIJobModel.objects.filter(pk=job.pk).update(status="DONE", completed_at=timezone.now())
+                message = {"job_id": job.job_id, "job_type": job.job_type, "tenant_id": job.tenant_id,
+                           "queue_name": QUEUES["CPU"], "message_id": str(uuid4())}
+                with patch.dict(os.environ, worker):
+                    if job.job_type == "problem_review_analysis":
+                        self.assertTrue(_finish_claimed_job(job, message, "basic"))
+                        delete.assert_called_once_with(key=job.payload["source_archive_key"])
+                    with self.assertRaises(PermissionError):
+                        record_ack({**message, "queue_name": QUEUES["TOOLS"]})
+                    queue = Mock()
+                    message["receipt_handle"] = "test-receipt"
+                    queue.delete.return_value = False
+                    self.assertFalse(_delete_with_ack(queue, message, "basic"))
+                    with self.assertRaises(PermissionError):
+                        require_acks(seal, [job], wait_seconds=0)
+                    queue.delete.return_value = True
+                    self.assertTrue(_delete_with_ack(queue, message, "basic"))
+            return response
+
+        def upload(*, fileobj, key, **kwargs):
+            storage[key] = fileobj.read()
+
+        def download(*, r2_key, job_id):
+            path = Path(directory) / "asset"
+            path.write_bytes(storage[r2_key])
+            return str(path)
+
+        def proposal(cfg, system, prompt, image, mime, *, thorough):
+            number = json.loads(prompt)["question"]["source_number"]
+            self.assertTrue(image)
+            return {"prompt": "proposal", "choices": [], "answer": str({1: 17, 2: 24}[number]), "explanation": "check"}
+
+        r2 = "apps.infrastructure.storage.r2."
+        downloader = "academy.adapters.ai.storage.downloader."
+        with (
+            TemporaryDirectory() as directory, requests.Session() as http,
+            patch.object(requests.Session, "request", loopback),
+            patch("apps.domains.ai.gateway._publish_after_commit") as publish,
+            patch(r2 + "upload_fileobj_to_r2_storage", side_effect=upload),
+            patch(r2 + "delete_object_r2_storage", side_effect=lambda key: storage.pop(key)) as delete,
+            patch(r2 + "head_object_r2_storage", side_effect=lambda key: (key in storage, len(storage.get(key, b"")))),
+            patch(r2 + "generate_presigned_get_url_storage", return_value="https://storage.example/test"),
+            patch(downloader + "download_r2_key_to_tmp", side_effect=download),
+            patch(downloader + "cleanup_tmp_for_path", side_effect=lambda path: Path(path).unlink(missing_ok=True)),
+            patch("apps.core.services.wrong_note_development_scenario.download_print_file",
+                  side_effect=lambda url, key, label: storage[key]),
+            patch("apps.domains.tools.problem_studio.conversion_ai._ask", side_effect=proposal) as ask,
+            patch("apps.domains.tools.problem_review.worker._record_progress"),
+            patch("academy.adapters.ai.problem.transcriber.transcribe_problem_image", return_value="") as ocr,
+            patch("academy.adapters.ai.problem.reviewer.generate_problem_review_report",
+                  side_effect=lambda **kwargs: kwargs["source_draft"]) as report,
+        ):
+            with self.assertRaises(CommandError):
+                verify_conversion_review(http, tenant, seal)
+            publish.assert_not_called()
+            login(http, tenant, "ymath-qa-teacher", password)
+            receipt = verify_conversion_review(http, tenant, seal)
+            self.assertEqual(receipt, {"reviewed_by_model": 2, "acknowledged_job": publish.call_args.args[0].id,
+                                       "teacher_edit_reloaded": True})
+            ask.side_effect = None
+            ask.return_value = {"prompt": "proposal", "choices": [], "answer": "17", "explanation": "check"}
+            with self.assertRaisesRegex(CommandError, "incorrect conversion proposal"):
+                verify_conversion_review(http, tenant, seal)
+            receipt = verify_review_archive(http, tenant, seal)
+            self.assertEqual(receipt["report_items"], 2)
+            self.assertTrue(receipt["archive_deleted"])
+            report.assert_called_once()
+            ocr.assert_not_called()
+            self.assertTrue(storage)
+            self.assertTrue(all(key.startswith(f"tenants/{tenant.pk}/") for key in storage))
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
     def test_staff_progress_follows_student_qr_and_confirmed_withdrawal(self):
@@ -317,6 +492,16 @@ class WrongNoteQueueAckTests(TestCase):
                "DB_NAME": "academy_api_development", "DB_USER": "academy_api_development_app",
                "ACADEMY_DEVELOPMENT_RELEASE_ID": release, "WORKER_TYPE": "TOOLS"}
         with patch.dict(os.environ, env):
+            # The frontend's pre-existing transcription jobs were never subject
+            # to the backend paired-review ACK contract, including cleanup-only runs.
+            transcription = AIJobModel.objects.create(
+                job_id="unrelated-transcription", job_type="problem_studio_transcription",
+                tenant_id=str(tenant.pk), status="DONE", completed_at=timezone.now(),
+            )
+            with patch.dict(os.environ, {"WORKER_TYPE": "CPU"}):
+                record_ack({**message, "job_type": transcription.job_type, "job_id": transcription.job_id,
+                            "queue_name": QUEUES["CPU"]})
+                require_acks(seal, [transcription], wait_seconds=0)
             queue = Mock()
             queue.delete.return_value = False
             self.assertFalse(_delete_with_ack(queue, message, "tools"))
@@ -331,6 +516,7 @@ class WrongNoteQueueAckTests(TestCase):
             for _ in range(2):
                 self.assertTrue(_delete_with_ack(queue, message, "tools"))
             require_acks(seal, [job], wait_seconds=0)
+            require_acks(seal, [job, transcription], wait_seconds=0)
             scope = Mock(seal=seal)
             running = AIJobModel(job_id=job.job_id, job_type=job.job_type, status="RUNNING")
             with self.assertRaises(PermissionError):

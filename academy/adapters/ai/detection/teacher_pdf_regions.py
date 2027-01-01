@@ -104,6 +104,16 @@ def _append(entry, page, rows, figures, bounds):
     body = [line for line in rows if top <= line.y0 < bottom]
     if not body:
         return
+    # In three-column exercises the first line under the lesson reference
+    # can be the key. Require a unique, aligned label and actual prose below.
+    if (not entry["_regions"] and entry["day"] and not entry["answer"]
+            and len(body) >= 4 and body[0].white and _REFERENCE.fullmatch(body[1].text)):
+        below = body[2]
+        if (not below.white and abs(below.x0 - body[0].x0) <= 6
+                and 0 < below.y0 - body[1].y1 < 12
+                and (match := _CHOICE.fullmatch(below.text))
+                and not any(_CHOICE.match(b.text) for b in body[3:])):
+            entry["answer"] = str(ord(match[1]) - ord("①") + 1)
     x0, y0 = min(b.x0 for b in body), min(b.y0 for b in body)
     x1, y1 = max(b.x1 for b in body), max(b.y1 for b in body)
     for a, b, c, d in figures:
@@ -224,7 +234,7 @@ def detect_teacher_pdf(local_path: str) -> list[dict]:
         key = item["day"], item["section"]
         number = item["question_number"]
         if (number != counts.get(key, 0) + 1 or not item.pop("_has_body", False)
-                or (item["section"] > 1 and item["answer"])):
+                or (item["section"] > 1 and item["answer"] and item["day"] in tables)):
             return []
         counts[key] = number
         table = tables.get(item["day"])

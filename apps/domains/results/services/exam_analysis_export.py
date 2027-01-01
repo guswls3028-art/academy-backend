@@ -338,7 +338,9 @@ def _analysis_workbook(exam, tenant, *, include_answers: bool) -> Workbook:
     workbook = Workbook()
     workbook.properties.title = f"{exam.title} 수업 분석 리포트"
     workbook.properties.subject = "1차 확정 성적과 문항 통계"
-    workbook.properties.creator = "학원플러스"
+    from apps.core.services.jsw_academy import jsw_enabled
+
+    workbook.properties.creator = "정성원영어" if jsw_enabled(tenant) else "학원플러스"
 
     overview = workbook.active
     overview.title = "시험 요약"

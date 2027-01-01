@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from academy.adapters.ai.provider_timing import timed_call
 from academy.adapters.ai.openai_output import completed_chat_text, reasoning_options
 from academy.adapters.ai.openai_credentials import resolve_openai_api_key
 
@@ -67,7 +68,8 @@ Return ONLY valid JSON:
 
     client = OpenAI(api_key=api_key, timeout=60.0, max_retries=2)
     model = os.getenv("EXCEL_SCHEMA_INFER_MODEL") or "gpt-6-luna"
-    response = client.chat.completions.create(
+    response = timed_call(
+        "openai.excel", client.chat.completions.create,
         model=model,
         messages=[{"role": "user", "content": prompt}],
         max_completion_tokens=2048, store=False,

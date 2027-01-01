@@ -1549,6 +1549,11 @@ class ExamResultExcelImportTests(TestCase):
         exported = build_exam_analysis_export(exam=self.exam, tenant=self.tenant)
         workbook = load_workbook(io.BytesIO(exported), data_only=True)
 
+        self.assertEqual(workbook.properties.creator, "학원플러스")
+        with patch("apps.core.services.jsw_academy.jsw_enabled", return_value=True) as enabled:
+            branded = build_exam_analysis_export(exam=self.exam, tenant=self.tenant)
+        enabled.assert_called_with(self.tenant)
+        self.assertEqual(load_workbook(io.BytesIO(branded)).properties.creator, "정성원영어")
         self.assertEqual(
             workbook.sheetnames,
             ["시험 요약", "문항 우선순위", "성적 추이", "학생별 등수", "학생별 답안"],

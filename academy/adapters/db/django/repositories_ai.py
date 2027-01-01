@@ -577,23 +577,26 @@ def job_get_by_idempotency_key(key: str):
     return AIJobModel.objects.get(idempotency_key=key)
 
 
-def job_save_failed(job_model, error_message: str, last_error: str) -> None:
-    """job_model 상태를 FAILED로 저장 (publish 실패 시)."""
+def job_save_failed(job_model, error_message: str, last_error: str) -> bool:
+    """A send timeout may arrive after a worker has already claimed the message."""
     from django.db import transaction
+    from django.utils import timezone
     from apps.domains.ai.models import AIJobModel
 
-    _TERMINAL = {"DONE", "FAILED", "REJECTED_BAD_INPUT"}
     with transaction.atomic():
         locked = AIJobModel.objects.select_for_update().filter(pk=job_model.pk).first()
-        if not locked or locked.status in _TERMINAL:
-            return
+        if (not locked or locked.status != "PENDING" or locked.completed_at or locked.locked_by
+                or locked.locked_at or locked.lease_expires_at):
+            return False
         locked.status = "FAILED"
+        locked.completed_at = timezone.now()
         locked.error_message = error_message
         locked.last_error = last_error
-        update_fields = ["status", "error_message", "last_error", "updated_at"]
+        update_fields = ["status", "completed_at", "error_message", "last_error", "updated_at"]
         if _scrub_terminal_job_payload(locked):
             update_fields.append("payload")
         locked.save(update_fields=update_fields)
+        return True
 
 
 def result_exists_for_job(job_model) -> bool:

@@ -35,6 +35,7 @@ from apps.infrastructure.storage.r2 import (
     generate_presigned_get_url as sign_ai_asset,
     upload_fileobj_to_r2_storage,
     generate_presigned_get_url_storage as generate_presigned_download_url,
+    storage_request,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ class PdfQuestionExtractView(APIView):
     permission_classes = [TenantResolvedAndStaff]
     parser_classes = [MultiPartParser]
 
+    @storage_request()
     def post(self, request):
         tenant = getattr(request, "tenant", None)
         if not tenant:

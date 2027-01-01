@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from academy.adapters.ai.provider_timing import timed_call
 from academy.adapters.ai.openai_output import completed_response_text, reasoning_options
 
 import json
@@ -28,7 +29,8 @@ def _openai_content(*, cfg: AIConfig, system_prompt: str, user_prompt: str) -> s
     except ImportError as exc:
         raise RuntimeError("openai is not installed") from exc
     client = OpenAI(api_key=cfg.OPENAI_API_KEY, timeout=150.0, max_retries=2)
-    response = client.responses.create(
+    response = timed_call(
+        "openai.review", client.responses.create,
         model=cfg.PROBLEM_STUDIO_EXPLANATION_MODEL,
         instructions=system_prompt,
         input=[{"role": "user", "content": user_prompt}],
@@ -50,7 +52,8 @@ def _bedrock_content(*, cfg: AIConfig, system_prompt: str, user_prompt: str) -> 
             retries={"max_attempts": 2, "mode": "standard"},
         ),
     )
-    response = client.converse(
+    response = timed_call(
+        "bedrock.review", client.converse,
         modelId=cfg.PROBLEM_GEN_BEDROCK_MODEL,
         system=[{"text": system_prompt}],
         messages=[{"role": "user", "content": [{"text": user_prompt}]}],

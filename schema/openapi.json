@@ -4981,6 +4981,11 @@
           "session_id": {
             "minimum": 1,
             "type": "integer"
+          },
+          "worksheet_name": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
@@ -29027,6 +29032,106 @@
         ],
         "type": "object"
       },
+      "StudentExcelUploadAccepted": {
+        "properties": {
+          "job_id": {
+            "readOnly": true,
+            "type": "string"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EnrollmentExcelUploadAcceptedStatusEnum"
+              }
+            ],
+            "readOnly": true
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "StudentExcelUploadRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "initial_password": {
+            "oneOf": [
+              {
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ],
+            "writeOnly": true
+          },
+          "initial_password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "parent_initial_password": {
+            "oneOf": [
+              {
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ],
+            "writeOnly": true
+          },
+          "parent_initial_password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "worksheet_name": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
       "StudentFee": {
         "properties": {
           "adjusted_amount": {
@@ -44222,7 +44327,7 @@
     },
     "/api/v1/enrollments/lecture_enroll_from_excel/": {
       "post": {
-        "description": "강의 엑셀 수강등록 — 워커 전담.\nAPI는 파일 수신 → R2 엑셀 버킷 업로드 → SQS EXCEL_PARSING job 등록만 수행하며,\n파싱·등록 로직은 워커에서만 실행됩니다 (구조적으로 API에서 동기 처리 불가).\nPOST: multipart/form-data — file (엑셀), lecture_id, session_id(선택)\n학생 명부에 이미 등록된 학생만 학생번호 exact 우선, 학생번호가 없으면\nexact 이름·정규화 학부모 전화번호로 매칭합니다.\n응답: { \"job_id\": str } → 클라이언트는 excel_job_status 로 폴링.",
+        "description": "강의 엑셀 수강등록 — 워커 전담.\nAPI는 파일 수신 → R2 엑셀 버킷 업로드 → SQS EXCEL_PARSING job 등록만 수행하며,\n파싱·등록 로직은 워커에서만 실행됩니다 (구조적으로 API에서 동기 처리 불가).\nPOST: multipart/form-data — file (엑셀), lecture_id, session_id(선택), worksheet_name(명단 시트)\n학생 명부에 이미 등록된 학생만 학생번호 exact 우선, 학생번호가 없으면\nexact 이름·정규화 학부모 전화번호로 매칭합니다.\n응답: { \"job_id\": str } → 클라이언트는 excel_job_status 로 폴링.",
         "operationId": "enrollments_lecture_enroll_from_excel_create",
         "requestBody": {
           "content": {
@@ -72400,30 +72505,20 @@
         "operationId": "students_bulk_create_from_excel_create",
         "requestBody": {
           "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentDetailRequest"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/StudentDetailRequest"
-              }
-            },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/StudentDetailRequest"
+                "$ref": "#/components/schemas/StudentExcelUploadRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudentDetail"
+                  "$ref": "#/components/schemas/StudentExcelUploadAccepted"
                 }
               }
             },

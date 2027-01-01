@@ -44,9 +44,18 @@ def _plan(exam):
     return key, version, stamp, editable, len(rows), len(previous)
 
 
-def _stage(exam, key, version, jobs):
-    previous = jobs.filter(payload__source_review_version=version).order_by("-pk").first()
-    if previous and previous.status not in ("FAILED", "REJECTED_BAD_INPUT"):
+def _stage(exam, key, version, previous, retry_job):
+    same_plan = previous and previous.payload.get("source_review_version") == version
+    if retry_job is not None:
+        if not same_plan or not retry_job:
+            raise CommandError("The retry must name the latest completed job for this plan.")
+        # A repeated request names the parent, never the new job. Even a fast
+        # completion between two requests must not launch another worker.
+        if previous.payload.get("source_review_retry_of") == retry_job:
+            return previous.job_id
+        if previous.job_id != retry_job or previous.status != "DONE":
+            raise CommandError("The retry must name the latest completed job for this plan.")
+    elif same_plan and previous.status not in ("FAILED", "REJECTED_BAD_INPUT"):
         return previous.job_id
     # Save the worker fact independently. A late or failed delivery cannot
     # change the live exam. Only a guarded publish can replace proposals.
@@ -58,6 +67,7 @@ def _stage(exam, key, version, jobs):
             "tenant_id": str(exam.tenant_id), "exam_id": str(exam.pk),
             "download_url": generate_presigned_get_url_storage(key=key),
             "filename": PurePosixPath(key).name, "source_review_version": version,
+            **({"source_review_retry_of": retry_job} if retry_job else {}),
         },
     )
     if not result or not result.get("ok") or not result.get("job_id"):
@@ -89,17 +99,23 @@ def _candidates(exam, job):
 
 
 @transaction.atomic
-def review_source(*, tenant_id, exam_id, stage=None, inspect_job=None, publish=None,
+def review_source(*, tenant_id, exam_id, stage=None, retry_job=None, inspect_job=None, publish=None,
                   expected_questions=None, expected_explanations=None):
+    if retry_job is not None and (not stage or inspect_job or publish):
+        raise CommandError("--retry-job requires --stage PLAN_VERSION.")
     exam = Exam.objects.select_for_update().filter(
         pk=exam_id, tenant_id=tenant_id, exam_type=Exam.ExamType.REGULAR,
     ).first()
     if not exam:
         raise CommandError("Exam not found in the selected tenant.")
-    jobs = get_exam_ai_job_model().objects.filter(
-        job_type=JOB_TYPE, source_domain=DOMAIN, source_id=str(exam.pk), tenant_id=str(tenant_id),
-    )
-    if publish and jobs.filter(job_id=publish, status="DONE").exists() and (
+    # The exam lock serializes staging and publication, including first use
+    # when no job exists yet. Only the latest attempt may replace proposals.
+    job = None
+    if stage or inspect_job or publish:
+        job = get_exam_ai_job_model().objects.select_for_update().filter(
+            job_type=JOB_TYPE, source_domain=DOMAIN, source_id=str(exam.pk), tenant_id=str(tenant_id),
+        ).order_by("-pk").first()
+    if publish and job and job.job_id == publish and job.status == "DONE" and (
         exam.question_proposals.filter(source_job_id=publish).exists()
         and not exam.question_proposals.exclude(source_job_id=publish).exists()
     ):
@@ -110,12 +126,12 @@ def review_source(*, tenant_id, exam_id, stage=None, inspect_job=None, publish=N
     if stage:
         if stage != version:
             raise CommandError("The source or reviewed data changed. Recheck the plan.")
-        return {**info, "state": "staged", "job": _stage(exam, key, version, jobs)}
+        return {**info, "state": "staged", "job": _stage(exam, key, version, job, retry_job)}
     if not (inspect_job or publish):
         return info
 
-    job = jobs.filter(job_id=inspect_job or publish, payload__source_review_version=version).first()
-    if not job or jobs.filter(pk__gt=job.pk).exists():
+    if (not job or job.job_id != (inspect_job or publish)
+            or job.payload.get("source_review_version") != version):
         raise CommandError("Unknown, changed or superseded source review.")
     info.update(state=job.status, job=job.job_id)
     if job.status != "DONE":
@@ -124,13 +140,26 @@ def review_source(*, tenant_id, exam_id, stage=None, inspect_job=None, publish=N
         return info
     proposals = _candidates(exam, job)
     count = len(proposals)
-    solutions = sum(bool(p.explanation_image_key) for p in proposals)
+    full_pages = {
+        p.number for p in proposals if p.explanation_image_key and (
+            p.region_meta["source_render_mode"] == "source_page_preserved"
+            or p.explanation_image_key.startswith(f"tenants/{tenant_id}/exams/explanation-sources/")
+        )
+    }
+    solutions = sum(bool(p.explanation_image_key) for p in proposals) - len(full_pages)
+    issues = proposals[0].region_meta["source_issues"]
     info.update(questions=count, explanations=solutions,
+                full_page_explanations=sorted(full_pages), source_issues=issues,
                 shared=sum("shared_passage_v1" in p.region_meta for p in proposals),
-                warnings=sum(bool(p.region_meta["quality_flags"]) for p in proposals),
+                warnings=sum(bool(p.region_meta["quality_flags"]) or p.number in full_pages for p in proposals),
                 outside_sheet=[p.number for p in proposals if existing and p.number not in editable])
     if not publish:
         return info
+    if full_pages or any(issue in issues for issue in (
+        "explanation_source_processing_failed", "answer_source_processing_failed",
+        "explanation_source_preserved_manual_review",
+    )):
+        raise CommandError("Source images failed or contain full-page fallbacks. Inspect and retry this job.")
     if (count, solutions) != (expected_questions, expected_explanations):
         raise CommandError("The expected question or solution count differs.")
     if existing:
@@ -157,13 +186,15 @@ class Command(BaseCommand):
         parser.add_argument("--exam-id", required=True, type=int)
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--stage", metavar="PLAN_VERSION")
+        parser.add_argument("--retry-job", metavar="JOB_ID",
+                            help="With --stage, retry the latest completed result for this plan.")
         mode.add_argument("--inspect-job", metavar="JOB_ID")
         mode.add_argument("--publish", metavar="JOB_ID")
         parser.add_argument("--expected-questions", type=int)
         parser.add_argument("--expected-explanations", type=int)
 
     def handle(self, *args, **options):
-        keys = ("tenant_id", "exam_id", "stage", "inspect_job", "publish",
+        keys = ("tenant_id", "exam_id", "stage", "retry_job", "inspect_job", "publish",
                 "expected_questions", "expected_explanations")
         result = review_source(**{k: options[k] for k in keys})
         self.stdout.write(json.dumps(result, sort_keys=True))
