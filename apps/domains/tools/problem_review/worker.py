@@ -207,21 +207,12 @@ def handle_problem_review_analysis_job(job: AIJob) -> AIResult:
         logger.exception("PROBLEM_REVIEW_ANALYSIS_FAILED job_id=%s", job.id)
         return AIResult.failed(job.id, str(exc)[:2000])
     finally:
+        # The remote ZIP is still needed if the claim or result commit fails.
+        # Only the queue consumer can observe the durable terminal transition.
         if archive_path:
             parent = os.path.dirname(archive_path)
             if os.path.basename(parent).startswith("ai-job-"):
                 shutil.rmtree(parent, ignore_errors=True)
-        if archive_key.startswith(expected_prefix):
-            try:
-                from apps.infrastructure.storage.r2 import delete_object_r2_storage
-
-                delete_object_r2_storage(key=archive_key)
-            except Exception:
-                logger.warning(
-                    "PROBLEM_REVIEW_SOURCE_CLEANUP_FAILED job_id=%s",
-                    job.id,
-                    exc_info=True,
-                )
 
 
 def handle_problem_review_export_job(job: AIJob) -> AIResult:

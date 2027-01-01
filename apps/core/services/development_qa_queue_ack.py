@@ -17,6 +17,9 @@ ACTION = "development.qa.sqs.ack"
 # The original three kinds are also the frozen receipt contract for development_1628.
 WORKERS = {"question_segmentation": "CPU", "matchup_index_exam": "CPU", "wrong_note_pdf_generation": "TOOLS"}
 CURRENT_WORKERS = {**WORKERS, "teacher_draft": "CPU"}
+# Existing frontend QA inventories can contain older jobs without receipts.
+_BACKEND_ONLY = {"problem_studio_transcription": "CPU", "problem_review_analysis": "CPU", "excel_parsing": "TOOLS"}
+_BACKEND_WORKERS = {**CURRENT_WORKERS, **_BACKEND_ONLY}
 QUEUES = {"CPU": "academy-v1-development-ai-queue", "TOOLS": "academy-v1-development-tools-queue"}
 RELEASE = re.compile(r"sha-[0-9a-f]{40}-run-[0-9]+-[0-9]+|manual-sha256-[0-9a-f]{64}")
 
@@ -34,7 +37,7 @@ def record_ack(message):
 
 
 def _record_ack(message):
-    worker = CURRENT_WORKERS.get(message.get("job_type"))
+    worker = _BACKEND_WORKERS.get(message.get("job_type"))
     if not worker:
         return
     tenant = str(message.get("tenant_id") or "")
@@ -55,6 +58,8 @@ def _record_ack(message):
     seal = seals[0]
     code = seal["target_tenant__code"]
     namespace = "wn" if seal["action"] == "development.wrong-note.setup" else "fe"
+    if namespace != "wn" and message["job_type"] in _BACKEND_ONLY:
+        return
     schemas = (WRONG_NOTE_SETUP_SCHEMA,) if namespace == "wn" else (STANDARD_SETUP_SCHEMA, MULTIPART_SETUP_SCHEMA)
     release = os.environ.get("ACADEMY_DEVELOPMENT_RELEASE_ID", "")
     if (not re.fullmatch(rf"qa-ymath-realuse-{namespace}-[0-9]+-[0-9]+-[a-f0-9]{{12}}", code)
@@ -78,8 +83,10 @@ def _record_ack(message):
 
 
 def require_acks(seal, jobs, *, wait_seconds=12):
-    expected = {j.job_id: j.job_type for j in jobs if j.job_type in CURRENT_WORKERS}
-    if not any(t in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft") for t in expected.values()):
+    workers = _BACKEND_WORKERS if seal.action == "development.wrong-note.setup" else CURRENT_WORKERS
+    expected = {j.job_id: j.job_type for j in jobs if j.job_type in workers}
+    if not any(t in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft", *_BACKEND_ONLY)
+               for t in expected.values()):
         return
     release = os.environ.get("ACADEMY_DEVELOPMENT_RELEASE_ID", "")
     if not RELEASE.fullmatch(release):
@@ -92,7 +99,7 @@ def require_acks(seal, jobs, *, wait_seconds=12):
         proven = set()
         for job_id, worker, payload in rows:
             kind = expected[job_id]
-            if (worker == CURRENT_WORKERS[kind] and payload.get("job_type") == kind
+            if (worker == workers[kind] and payload.get("job_type") == kind
                     and payload.get("queue") == QUEUES[worker]
                     and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", str(payload.get("message_id")))):
                 proven.add(job_id)

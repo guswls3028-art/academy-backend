@@ -35,9 +35,10 @@
 - 학부모의 실제 로그인 가능한 안내 값 반환
 - 첫 수강 전 학생·학부모 계정 안내값 암호화 staging
 
-학생의 초기 비밀번호를 이 요청에서 직접 설정한 경우, 저장 시 로그인 값과
+학생이나 신규 학부모의 초기 비밀번호를 이 요청에서 직접 설정한 경우, 저장 시 로그인 값과
 일치하는지 검증하고 첫 수강 안내를 준비할 때 계정 잠금 아래에서 다시 확인한다.
-두 단계 사이에 같은 학생의 안내값을 별도로 조회하지 않는다. 가입 신청의 기존
+두 단계 사이에는 검증한 값을 재사용한다. 형제·자매 등록으로 기존 학부모를
+연결할 때는 비밀번호를 바꾸지 않고 기존 안내값을 조회·복구한다. 가입 신청의 기존
 해시나 별도의 안내값이 있는 경로는 기존 검증·복구 절차를 유지한다. 검증에
 실패하면 계정 생성 트랜잭션을 되돌린다. 최초 수강 전에는 안내를 발송하지 않는다.
 `test_account_notice_credentials.py`와 격리 개발 시나리오에서 저장한 안내값으로
@@ -58,7 +59,7 @@
 
 설정 회귀 검증의 진입점은 `apps/domains/students/tests/test_registration_settings.py`다. 실제 DRF 요청으로 저장 전 실패·저장 후 예외 rollback·안전 오류 및 서버 로그·재시도 후 GET과 신규 가입 승인·해제 후 대기·bool/null·역할/테넌트 경계를 검증하며, 기존 SQLite 및 PostgreSQL 전체 CI의 `apps/domains` 수집 경로에 포함된다. 실제 화면 검증은 가입 신청 목록에서 토글 → 저장 결과 → 새로고침 → 합성 신규 가입의 승인/대기 결과를 확인한다. 로컬 API 테스트만으로 이 화면 검증이나 운영 반영을 완료 처리하지 않는다.
 
-학생 등록 Excel/import/JSON bulk row orchestration SSOT는 `import_students_from_rows()`, `resolve_student_import_row()`, `resolve_student_import_conflicts()`다. 이 서비스는 학생 등록 행의 중복/복원/생성 판단, school_level_mode 검증, 계정 그래프 호출, 첫 수강용 계정 안내 staging, delete-and-recreate conflict resolution을 소유한다. R2 업로드, AI job dispatch, HTTP 응답 모양은 여전히 view/worker compatibility boundary다. 강의/차시 Excel 수강등록은 이 생성 경계를 호출하지 않고 `lecture_enroll_from_excel_rows()`가 같은 테넌트의 활성 학생만 조회한다. 학생번호가 있으면 같은 tenant의 exact `ps_number`를 최우선 사용하며, 공란일 때만 exact 이름과 숫자로 정규화한 학부모 전화번호 조합을 사용한다. `김지우a/b/1/2` 같은 이름 suffix는 서로 다른 이름이고, 형제·쌍둥이가 학부모 전화번호만 공유하는 것은 중복이 아니다. 정성원영어를 제외하면 학생 전화번호는 이 매칭 조건에 사용하지 않는다. 후보 행을 잠근 상태에서 정확히 한 명일 때만 등록하며 같은 fallback 식별자의 활성 학생이 복수이면 임의 선택하지 않는다. 학생-only Excel과 강의/차시 Excel 파일은 dispatch 직전에 tenant별 R2 Excel key로 업로드한다. Dispatch가 동기적으로 거절되거나 예외로 끝나면 각 view는 자신이 방금 업로드한 exact key를 즉시 삭제하고, cleanup 자체가 실패해도 원래 dispatch 실패를 성공으로 바꾸지 않는다. DB commit 뒤 SQS publish가 거절되어 최초 HTTP 응답이 이미 수락된 경우에도 gateway가 `source_domain=enrollment`, 일치하는 tenant/bucket, `excel/<tenant>/<32자 hex>.xlsx` 생성 규칙을 모두 만족하는 exact key만 삭제한다. 다른 Excel job이나 임의 key는 이 보상을 적용하지 않는다. 정상 publish가 수락된 파일의 후속 삭제는 worker lifecycle이 계속 소유한다.
+학생 등록 Excel/import/JSON bulk row orchestration SSOT는 `import_students_from_rows()`, `resolve_student_import_row()`, `resolve_student_import_conflicts()`다. 이 서비스는 학생 등록 행의 중복/복원/생성 판단, school_level_mode 검증, 계정 그래프 호출, 첫 수강용 계정 안내 staging, delete-and-recreate conflict resolution을 소유한다. R2 업로드, AI job dispatch, HTTP 응답 모양은 여전히 view/worker compatibility boundary다. 강의/차시 Excel 수강등록은 이 생성 경계를 호출하지 않고 `lecture_enroll_from_excel_rows()`가 같은 테넌트의 활성 학생만 조회한다. 학생번호가 있으면 같은 tenant의 exact `ps_number`를 최우선 사용하며, 공란일 때만 exact 이름과 숫자로 정규화한 학부모 전화번호 조합을 사용한다. `김지우a/b/1/2` 같은 이름 suffix는 서로 다른 이름이고, 형제·쌍둥이가 학부모 전화번호만 공유하는 것은 중복이 아니다. 정성원영어를 제외하면 학생 전화번호는 이 매칭 조건에 사용하지 않는다. 후보 행을 잠근 상태에서 정확히 한 명일 때만 등록하며 같은 fallback 식별자의 활성 학생이 복수이면 임의 선택하지 않는다. 학생-only Excel과 강의/차시 Excel 파일은 dispatch 직전에 tenant별 R2 Excel key로 업로드한다. Dispatch가 동기적으로 거절되거나 예외로 끝나면 각 view는 자신이 방금 업로드한 exact key를 즉시 삭제하고, cleanup 자체가 실패해도 원래 dispatch 실패를 성공으로 바꾸지 않는다. DB 커밋 후 큐 게시가 거절되면 작업자가 인수하지 않은 대기 작업의 실패가 확정된 경우에만 해당 업로드를 삭제한다. 수강 등록과 학생 명단 등록 모두 학원·저장 버킷과 `excel/<tenant>/<32자 hex>.xlsx` 형식이 일치해야 한다. 학생 명단은 추가로 강의·차시·원본 ID가 없고 저장된 작업 ID·학원·`students` 출처·요청 내용·`excel:<파일 키>`가 모두 일치해야 한다. 인수가 끝난 작업, 재실행한 학생 명단, 실패 기록을 확인할 수 없는 작업의 원본은 보존한다. 접수 뒤 실패한 작업은 상태 조회에서 실패를 확인하고 파일을 다시 올릴 수 있다. 기존 저장 파일에 소급 적용하지 않는다. 회귀 검사는 `apps/domains/ai/tests/test_dispatch_job_contract.py`에서 수행한다. 정상 publish가 수락된 파일의 후속 삭제는 worker lifecycle이 계속 소유한다.
 
 강의 엑셀에서 차시를 생략하면 일반 등록은 첫 차시를 사용하고, 첫 차시 출결이 퇴원이면 강의만 등록한다. 교직원이 차시를 지정하면 해당 차시의 기존 퇴원 출결을 미입력으로 복구한다. 다른 차시의 출결과 교사 메모는 보존한다. 잘못된 차시 번호는 업로드 접수 전에 거절한다. 처리 결과의 `enrolled_count`는 강의 등록 수, `session_enrolled_count`는 차시에 등록된 수, `withdrawn_session_preserved_count`는 기존 차시 퇴원을 유지한 수다. 마지막 경우에는 해당 행의 `session_registration`이 `withdrawal_preserved`다. [차시 퇴원과 복구 정책](attendance.md)
 
@@ -114,16 +115,22 @@ Excel은 목록 내보내기 형식인 `1학년`과 전각 숫자도 정수로 �
 
 학생-only Excel 등록은 구조 오류(파일 손상, 헤더 없음)는 작업 전체를 실패시키되, 학생 행의 전화번호·학교/학년·맞춤 컬럼·중복 충돌 같은 행 단위 오류는 `failed[]`에 실제 Excel 행 번호와 사유를 기록하고 정상 행을 계속 처리한다. 작업 결과의 `total`은 정상 처리 대상과 행 단위 실패를 모두 포함한다. 강의/차시 Excel 수강등록은 명부에서 찾지 못한 행을 생성·복원하지 않고 건너뛰며 `not_found_students_count`로, 같은 식별자의 활성 학생이 복수인 행은 `ambiguous_students_count`로 반환한다. 매칭된 학생이 하나도 없으면 학생 선등록 또는 중복 명부 정리를 안내하고 작업 전체를 실패시킨다. 일부 행만 제외되면 작업박스가 등록·명부 없음·명부 중복 수를 구분해 경고한다.
 
-Excel 파서는 active sheet에 고정하지 않고 표지/안내 시트를 건너뛰어 학생
-헤더와 실제 전화번호 행이 가장 강한 worksheet를 선택한다. 학생/보호자
-연락처 의미 표식을 일반 `연락처` 별칭보다 먼저 적용하며, 학생 번호만 있는
+학생 등록과 기존 학생 강의·차시 수강 등록에서 교직원이 확인한 명단 시트명은
+원본 파일과 함께 `worksheet_name`으로 접수해 해당 학원 작업에 보존한다.
+Tools 워커는 표시된 시트 중 이름이 정확히 일치하는 시트만 읽는다.
+없거나 숨겨진 시트인 경우 학생·수강을 저장하기 전에 전체 작업을 중단한다.
+기존 요청처럼 시트명을 생략하면 표시된 시트에서 명단이 하나일 때만 자동으로
+선택한다. 여러 명단이면 시트 선택 후 다시 요청한다. 활성 탭이나 전화번호 열,
+행 수에 따른 추정은 이전 명단을 잘못 등록할 수 있어 중단했다. 기존 자료는 유지한다.
+
+학생/보호자 연락처 의미 표식을 일반 `연락처` 별칭보다 먼저 적용하며, 학생 번호만 있는
 열을 학부모 번호로 승격하지 않는다. 한 명짜리 명단도 유효한 010 번호가
 하나뿐이고 학생 번호로 표시되지 않았을 때는 학부모 연락처로 처리한다.
 복수의 일반 전화 열처럼 규칙만으로 모호한 경우에만 마스킹된 샘플을 AI에
 보내고, 신뢰도 0.8 미만 또는 AI 장애 시 추측하지 않고 구조 오류로 실패한다.
-동일한 품질의 명단 시트가 여러 개면 활성 시트를 명시적으로 선택한 경우만
-그 시트를 사용한다. 표지 시트가 활성 상태라 어느 명단이 대상인지 알 수 없으면
-시트 이름을 포함한 구조 오류로 실패해 일부 명단을 조용히 누락하지 않는다.
+전화번호 열에서 헤더나 그 아래에 병합된 셀이 있으면 시트명과 위치를 알리고
+전체 등록을 중단한다. 학생별 번호를 확인해 병합을 풀고 필요한 행마다 직접
+입력한 뒤 재업로드한다. 헤더 위에 있는 제목과 안내문 병합은 허용한다.
 
 테넌트 맞춤 학생 컬럼은 `StudentCustomFieldDefinition`의 안정적인 `key`와
 `Student.custom_fields` JSON 값으로 저장한다. Excel 파서는 기존 핵심 헤더를
@@ -199,10 +206,10 @@ on-commit 큐 작업을 롤백하고 암호화된 대기를 유지한다. 모든
 
 ## 4. Frontend 계약
 
-- 파일 미리보기와 서버는 표지 뒤 명단을 포함한 모든 시트를 같은 순서로 평가한다.
-  이름·보호자 전화 헤더, 실제 전화번호가 있는 행과 컬럼을 비교하고 동률이면 활성
-  명단 시트를 선택한다. 활성 시트가 표지인 동률 명단은 임의로 등록하지 않고
-  Excel에서 사용할 명단을 활성화한 뒤 다시 업로드하도록 안내한다.
+- [명단 미리보기](../../../frontend/docs/EXCEL-WORKFLOWS.md)는 숨김 시트를 제외한다.
+  학생 우선 학원에서 학부모 번호가 있는 행과 없는 행이 섞이면 학부모 번호가
+  있는 행에서 새로 만드는 학부모 계정에만 선택한 초기 비밀번호 방식을 적용한다.
+  학교급은 학교명 끝의 초·중·고 또는 정식 명칭을 우선하며 그 외에는 학교유형 열을 사용한다.
 - 영문 `Student Name/Student Mobile/Guardian Phone`과 기존 한글 헤더를 지원한다.
   `Guardian Name`·`학부모성명`은 학생 이름이나 전화 컬럼으로 추정하지 않는다.
   학생 이름이 없는 파일은 오류이며 보호자 이름으로 학생을 만들지 않는다.
@@ -234,8 +241,9 @@ on-commit 큐 작업을 롤백하고 암호화된 대기를 유지한다. 모든
 - `pnpm guard:legacy-api`
 
 Excel 파서 변경은 표지+명단 다중 시트, 영문/한글 헤더, 한 명짜리 명단,
-학생/보호자 전화 분리, 학생 전화만 있는 파일과 복수 명단 ambiguity의
-fail-closed 회귀를 포함한다.
+학생/보호자 전화 분리, 숨김·복수 명단 선택, 병합 위치와 수정 후 재시도를 확인한다.
+`tests/test_jsw_contacts.py`에서 혼합 명단의 학부모 비밀번호를,
+`tests/test_tools_excel_roster.py`에서 선택한 시트의 수강 등록과 재시도를 검증한다.
 
 운영 QA는 최소 하나의 disposable 학생을 명부에 생성해 알림톡이 발송되지 않음을 확인하고, 첫 ACTIVE 수강 확정 후 계정 안내 알림톡 발송과 로그인을 확인해야 한다. 이어서 수강·강의와 학생을 cleanup(soft delete + permanent delete)하고 잔여 데이터가 없는지 확인한다.
 

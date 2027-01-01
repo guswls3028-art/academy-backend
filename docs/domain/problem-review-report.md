@@ -100,8 +100,13 @@ staff 역할만 사용할 수 있다.
   한다.
 - 분석 입력의 전화번호 형태는 외부 분석 prompt 전에 마스킹한다. 사용자는
   업로드 전에 불필요한 개인정보를 직접 가려야 한다.
-- 임시 원본 ZIP은 worker terminal cleanup에서 정확한 tenant/report prefix만
-  삭제한다. PDF/PPTX 산출물은 tenant/report/job별 immutable key에 둔다.
+- 결과 저장에 실패하거나 작업 소유권이 바뀌면 다음 워커가 읽을 수 있도록 임시 원본
+  ZIP을 남긴다. 작업 종료가 DB에 기록되면 워커가 저장된 학원·리포트 ID와 일치하는
+  임시 `sources.zip`만 삭제한다. 첫 삭제가 실패하면 한 번 더 시도하고 두 번 모두
+  실패하면 경고를 남긴다. 저장 직후 중단된 워커의 메시지가 다시 도착하면 기존 결과를
+  사용해 정리를 재시도한다. PDF/PPTX 산출물은 tenant/report/job별 immutable key에 둔다.
+- 격리 개발 검증은 합성 2문항 PDF로 분석 초안을 다시 읽고 원문을 대조한다.
+  전사 대체 여부, CPU 큐 삭제 기록과 전체 정리 전 원본 ZIP의 부재를 확인한다.
 - 공개 스냅샷은 `source_excerpt`, `review_note`, `validity`, `confidence`,
   `warnings`를 제외한 허용 목록만 저장한다. 공개 PDF도 이 정제된 스냅샷으로
   다시 조판하므로 내부 메모가 빈 핵심 포인트를 대신해 노출되지 않는다. 난도

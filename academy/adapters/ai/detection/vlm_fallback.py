@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
+from academy.adapters.ai.provider_timing import timed_call
+
 logger = logging.getLogger(__name__)
 
 
@@ -322,7 +324,8 @@ def _openai_request(
         except Exception:
             logger.warning("matchup_vlm quota tracking unavailable")
         try:
-            resp = requests.post(
+            resp = timed_call(
+                "openai.vlm", requests.post,
                 "https://api.openai.com/v1/responses", json=payload,
                 timeout=_OPENAI_TIMEOUT,
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},

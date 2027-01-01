@@ -41,6 +41,15 @@ Extraction reuses the source renderer/structural analyzer. Successful image
 transcriptions are checkpointed by SHA-256. After question extraction, retry reuses
 saved questions and completed per-question analysis. Missing OCR coverage or
 structural truncation fails rather than presenting partial output as complete.
+
+Initial OpenAI answer and explanation review without redraw runs up to two
+independent requests at a time. Each keeps its original page resolution, prompt,
+model, reasoning settings, token limit and quota charge. Only the most recent
+verified page is reused within the same job. The worker owns quota checks and
+version-fenced saves. A successful sibling is checkpointed even if the other
+request fails. Further pairs wait for both outcomes and resume skips completed
+or manually corrected questions. Redraw and single-question actions remain serial.
+
 Unreadable/no-question sources retain the original and show safe guidance to start
 a new conversion with a clearer/smaller source. Provider/internal failures expose
 only the generic resume guidance, never raw provider diagnostics.
@@ -133,3 +142,12 @@ runtime identity. Preserve existing production continuity and paired release gat
 The isolated real-use gate follows the configured OpenAI route when its approved
 key is present. The no-key Nova 2 Lite route retains the development host's sealed
 transcription grant; see [development runtime](../operations/persistent-development-runtime.md).
+
+The backend wrong-note smoke also uploads one synthetic two-question PDF through
+the teacher API with explanations enabled. It verifies both source items, their
+separate unapproved answers and explanations, a readable HWPX draft, and the
+exact AI CPU queue acknowledgement in the sealed development release. A teacher
+edit must survive reload, invalidate stale downloads and reject a stale update
+without changing the other answer. The smoke reuses the disposable tenant and
+its job, cache and storage cleanup. The additional acknowledgement applies only
+to backend smoke tenants, preserving cleanup of existing frontend sessions.

@@ -376,6 +376,52 @@ class ConversionJourneyTests(TestCase):
         self.assertEqual(row.document["questions"][0]["answer"], "teacher answer")
         self.assertEqual(row.document["questions"][0]["explanation"], "teacher solution")
 
+    def test_failed_review_pair_checkpoints_success_and_resume_only_reviews_missing_question(self):
+        import os
+        import threading
+        from apps.domains.tools.problem_studio import conversion_ai
+
+        row = self.create()
+        row.options["level"] = "explanations"
+        row.options["redraw"] = False
+        row.save(update_fields=["options"])
+        parent = threading.get_ident()
+        barrier = threading.Barrier(2, timeout=5)
+        charges = []
+        attempts = []
+
+        def ask(cfg, system, prompt, image, mime, *, thorough):
+            number = json.loads(prompt)["question"]["source_number"]
+            attempts.append(number)
+            if len(attempts) <= 2:
+                self.assertNotEqual(threading.get_ident(), parent)
+                barrier.wait()
+                if number == 1:
+                    raise RuntimeError("synthetic failed response")
+            return {"prompt": "proposal", "choices": [], "answer": str({1: 5, 2: 8}[number]), "explanation": "check"}
+
+        with patch.dict(os.environ, ACADEMY_OPENAI_API_KEY="synthetic"), patch.object(
+            conversion_ai, "_ask", side_effect=ask
+        ), patch.object(conversion_ai, "consume_tools_ai_quota", side_effect=lambda **kw: charges.append(threading.get_ident())):
+            self.assertEqual(handle_conversion_job(self.jobs[-1]).status, "FAILED")
+            row.refresh_from_db()
+            self.assertEqual(row.status, "FAILED")
+            first, second = row.document["questions"]
+            self.assertFalse(first.get("analysis_complete"))
+            self.assertTrue(second["analysis_complete"])
+            self.assertEqual(second["answer"], "8")
+            self.assertNotEqual(second["prompt"], "proposal")
+            with self.captureOnCommitCallbacks(execute=True):
+                response = ConversionActionView.as_view()(
+                    self.request("post", {"version": row.version, "action": "resume"}), conversion_id=row.id,
+                )
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(handle_conversion_job(self.jobs[-1]).status, "DONE")
+        row.refresh_from_db()
+        self.assertEqual([q["answer"] for q in row.document["questions"]], ["5", "8"])
+        self.assertEqual(sorted(attempts), [1, 1, 2])
+        self.assertEqual(charges, [parent] * 3)
+
     def test_downloads_are_not_resigned_for_stale_versions(self):
         row = self.create()
         self.assertEqual(handle_conversion_job(self.jobs[-1]).status, "DONE")

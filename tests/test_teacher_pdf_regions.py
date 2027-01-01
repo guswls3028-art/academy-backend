@@ -173,3 +173,24 @@ def test_last_solution_can_continue_onto_page_without_a_heading(tmp_path):
     assert [part[0] for part in second["_regions"]] == [0, 1]
     assert "Final paragraph" in second["text"] and "footer" not in second["text"]
     assert "Final paragraph" not in first["text"]
+
+
+def test_workbook_choice_below_reference_keeps_section_geometry(tmp_path):
+    doc = fitz.open()
+    page = _sheet(doc)
+    _text(page, 40, 30, "DAY 02")
+    _text(page, 105, 50, "정답 해설")
+    for x, y, n, body in (
+        (46, 130, 1, "Work through the sentence."),
+        (220, 120, 2, "정답 ①②"),
+        (220, 405, 1, "정답 ③"),
+        (394, 120, 2, "정답 ⑤"),
+    ):
+        _tab(page, x, y, n, f"{n + 6}강")
+        _text(page, x - 4, y + 17, body)
+        _text(page, x, y + 38, "정답 ④" if y == 130 else "Explanation.")
+    entries = _read(doc, tmp_path)
+    assert [(e["section"], e["question_number"], e["answer"]) for e in entries] == [
+        (1, 1, ""), (1, 2, ""), (2, 1, "3"), (2, 2, "5"),
+    ]
+    assert entries[2]["_regions"][0][3] < 380

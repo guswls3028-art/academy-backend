@@ -4,6 +4,7 @@ from django.db import connection, connections, transaction
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import check_password
 from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
@@ -47,8 +48,10 @@ class AccountNoticeCredentialTests(TestCase):
         self.assertEqual(_decrypt(result.student.pending_account_notice_student_password_ciphertext), "9901")
         self.assertEqual(_decrypt(result.student.pending_account_notice_parent_password_ciphertext), "5566")
 
-    def test_direct_creation_verifies_student_notice_at_staging_without_an_earlier_lookup(self):
+    def test_direct_creation_verifies_both_notices_at_storage_and_locked_staging_only(self):
         with (
+            patch("apps.core.services.account_credentials.check_password",
+                  wraps=check_password) as verify,
             patch("apps.domains.students.services.creation.account_notice_password",
                   wraps=account_notice_password) as prior,
             patch("apps.domains.students.services.account_notice.account_notice_password",
@@ -56,7 +59,16 @@ class AccountNoticeCredentialTests(TestCase):
         ):
             result = self.create(password_mode="random")
         self.assertEqual(prior.call_count, 0)
-        self.assertEqual(sum(c.args[0].pk == result.user.pk for c in staging.call_args_list), 1)
+        self.assertCountEqual(
+            [c.args[0].pk for c in staging.call_args_list],
+            [result.user.pk, result.parent.user_id],
+        )
+        for user in (result.user, result.parent.user):
+            self.assertEqual(sum(c.args[1] == user.password for c in verify.call_args_list), 2)
+        result.student.refresh_from_db()
+        parent_notice = _decrypt(result.student.pending_account_notice_parent_password_ciphertext)
+        self.assertEqual(result.parent_password_for_notice, parent_notice)
+        self.assertTrue(result.parent.user.check_password(parent_notice))
         self.assertTrue(result.user.check_password(
             _decrypt(result.student.pending_account_notice_student_password_ciphertext),
         ))
@@ -132,6 +144,23 @@ class AccountNoticeCredentialTests(TestCase):
         values = send.call_args.kwargs["replacements"]
         self.usable(second.student.user, values["학생비밀번호"])
         self.usable(second.parent.user, values["학부모비밀번호"])
+
+    def test_sibling_creation_recovers_a_legacy_parent_notice_without_replacing_the_login(self):
+        first = self.create(parent_password="original-parent")
+        parent_user = first.parent.user
+        original_hash = parent_user.password
+        parent_user.account_notice_password_ciphertext = ""
+        parent_user.save(update_fields=["account_notice_password_ciphertext"])
+
+        second = self.create("02", parent_password="must-not-replace")
+        self.assertFalse(second.parent_credentials_initialized)
+        self.assertEqual(second.parent.user_id, parent_user.pk)
+        parent_user.refresh_from_db()
+        self.assertEqual(parent_user.password, original_hash)
+        second.student.refresh_from_db()
+        staged = _decrypt(second.student.pending_account_notice_parent_password_ciphertext)
+        self.assertEqual(second.parent_password_for_notice, staged)
+        self.assertTrue(pending_password_reset_matches(parent_user, staged))
 
     def test_legacy_unknown_password_notice_preserves_old_login_and_reuses_pending_credential(self):
         result = self.create(password="old1234")

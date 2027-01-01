@@ -9,14 +9,41 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+import logging
 from typing import Callable
 from urllib.parse import quote
 
 import boto3
 from django.conf import settings
 
+from apps.infrastructure.storage.image_uploads import storage_upload_client
+
+
+_request_clients = ContextVar("r2_request_clients", default=None)
+
+
+@contextmanager
+def storage_request():
+    """Reuse the transport for one synchronous request, never URLs or object data."""
+    clients = []
+    token = _request_clients.set(clients)
+    try:
+        yield
+    finally:
+        _request_clients.reset(token)
+        for client in clients:
+            try:
+                client.close()
+            except Exception:
+                logging.getLogger(__name__).warning("R2_REQUEST_CLIENT_CLOSE_FAILED")
+
 
 def _get_s3_client(*, timeout_seconds: int | None = None):
+    clients = _request_clients.get() if timeout_seconds is None else None
+    if clients:
+        return clients[0]
     kwargs = {}
     if timeout_seconds is not None:
         from botocore.config import Config
@@ -26,7 +53,7 @@ def _get_s3_client(*, timeout_seconds: int | None = None):
             read_timeout=timeout_seconds,
             retries={"max_attempts": 2, "mode": "standard"},
         )
-    return boto3.client(
+    client = boto3.client(
         "s3",
         endpoint_url=settings.R2_ENDPOINT or None,
         aws_access_key_id=settings.R2_ACCESS_KEY or None,
@@ -34,6 +61,9 @@ def _get_s3_client(*, timeout_seconds: int | None = None):
         region_name=getattr(settings, "R2_REGION", "auto"),
         **kwargs,
     )
+    if clients is not None:
+        clients.append(client)
+    return client
 
 
 # ---------------------------------------------------------------------
@@ -201,7 +231,7 @@ def upload_fileobj_to_r2_storage(
     timeout_seconds: int | None = None,
 ) -> None:
     """Django UploadedFile -> R2 Storage 버킷 업로드."""
-    s3 = _get_s3_client(timeout_seconds=timeout_seconds)
+    s3 = storage_upload_client(_get_s3_client, content_type=content_type, timeout_seconds=timeout_seconds)
     resolved_type = content_type or _guess_content_type(key)
     s3.upload_fileobj(
         Fileobj=fileobj,

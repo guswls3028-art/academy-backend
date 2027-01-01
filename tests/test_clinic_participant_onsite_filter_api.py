@@ -1,4 +1,5 @@
 import datetime
+from unittest.mock import patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -49,6 +50,47 @@ class ClinicParticipantOnsiteFilterAPITest(APITestCase, ClinicAPITestMixin):
             update_fields=["checked_in_at", *updates.keys(), "updated_at"]
         )
         return participant
+
+    def test_contact_preview_omits_identifier_and_placeholder_phones(self):
+        session = self.data["clinic_session"]
+        self._attended(session, checked_in_at=self._checked_in_at(10))
+        for identifier, phone, parent, roles in [
+            (True, "01012345678", "01022221111", ["parent"]),
+            (False, "01012345678", "01000000000", ["student"]),
+            (False, "01012345678", "01022221111", ["student", "parent"]),
+        ]:
+            with self.subTest(roles=roles):
+                type(self.student).objects.filter(pk=self.student.pk).update(
+                    uses_identifier=identifier, phone=phone, parent_phone=parent,
+                )
+                response = self._get(f"session={session.pk}")
+                self.assertEqual(response.status_code, 200)
+                contacts = response.data["results"][0]["recipient_contacts"]
+                self.assertEqual([contact["role"] for contact in contacts], roles)
+                self.assertTrue(all("student_fallback" not in contact for contact in contacts))
+
+    def test_contact_preview_marks_only_permitted_student_fallback(self):
+        session = self.data["clinic_session"]
+        for _ in range(2):
+            self._attended(session, checked_in_at=self._checked_in_at(10))
+        for identifier, phone, expected in [
+            (True, "01012345678", "parent"),
+            (False, "", "parent"),
+            (False, "01000000000", None),
+            (False, "01012345678", None),
+        ]:
+            with self.subTest(identifier=identifier, phone=phone):
+                type(self.student).objects.filter(pk=self.student.pk).update(
+                    uses_identifier=identifier, phone=phone, parent_phone="01022221111",
+                )
+                with patch("apps.core.services.jsw_academy.jsw_enabled", return_value=True) as enabled:
+                    response = self._get(f"session={session.pk}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(len(response.data["results"]), 2)
+                for row in response.data["results"]:
+                    contact = next(c for c in row["recipient_contacts"] if c["role"] == "parent")
+                    self.assertEqual(contact.get("student_fallback"), expected)
+                self.assertLessEqual(enabled.call_count, 1)
 
     def test_participant_role_is_checked_once_per_page_without_leaking_staff_fields(self):
         session = self.data["clinic_session"]

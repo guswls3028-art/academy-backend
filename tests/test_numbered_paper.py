@@ -1,6 +1,7 @@
 """Native numbered layouts and exact scoped matching through the worker and callback boundary."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import cv2
 import fitz
@@ -25,13 +26,16 @@ def run(doc, tmp_path, monkeypatch, *, fail=None):
     doc.close()
     stored = {}
 
-    def upload(*, fileobj, key, **kw):
-        if fail and fail in key:
+    def upload(*, Fileobj, Key, **kw):
+        if fail and fail in Key:
             raise OSError("Storage unavailable")
-        stored[key] = cv2.imdecode(np.frombuffer(fileobj.read(), np.uint8), 1)
+        stored[Key] = cv2.imdecode(np.frombuffer(Fileobj.read(), np.uint8), 1)
 
-    monkeypatch.setattr("apps.infrastructure.storage.r2.upload_fileobj_to_r2_storage", upload)
+    client = Mock()
+    client.upload_fileobj.side_effect = upload
+    monkeypatch.setattr("apps.infrastructure.storage.exam_images._get_s3_client", lambda: client)
     result = numbered.numbered_pdf_result(str(path), "problem", "7", "10", "123", lambda *a: None)
+    client.close.assert_called_once_with()
     return result, stored
 
 
@@ -211,6 +215,51 @@ def test_independent_teacher_storage_failure_keeps_other_image_and_warns(
         assert e["image_key"] in saved and not e.get("source_attachment_image_key")
         assert e["source_render_mode"] == expected_mode
     assert len({e["image_key"] for e in review["explanations"]}) == (1 if fail == "/explanations/" else 5)
+
+
+def test_numbered_upload_failure_hides_only_missing_image_and_retries_same_bytes(tmp_path, monkeypatch):
+    from apps.core.services.wrong_note_development_scenario import synthetic_paper
+
+    paper = synthetic_paper(5, numbered_paper=True)
+    failed, saved = run(fitz.open(stream=paper, filetype="pdf"), tmp_path, monkeypatch, fail="q003.png")
+    assert set(failed["question_image_keys"]) == {1, 2, 4, 5}
+    third = failed["questions"][2]
+    assert third["quality_flags"] == ["image_missing"] and "shared_passage_v1" not in third
+    assert failed["explanations"][2]["source_render_mode"] == "source_page_preserved"
+    assert failed["explanations"][2]["image_key"] in saved
+    retry, retried = run(fitz.open(stream=paper, filetype="pdf"), tmp_path, monkeypatch)
+    assert len(retry["question_image_keys"]) == 5 and set(saved) < set(retried)
+    assert all(np.array_equal(saved[key], retried[key]) for key in saved)
+
+
+def test_separate_teacher_pdf_proposes_choices_without_second_upload(tmp_path, monkeypatch):
+    from academy.application.use_cases.ai.pipelines import paired_source_pipeline as paired
+    from apps.core.services.wrong_note_development_scenario import synthetic_paper
+    from apps.shared.contracts.ai_job import AIJob
+
+    with fitz.open(stream=synthetic_paper(5, numbered_paper=True), filetype="pdf") as combined:
+        for index in (0, 1):
+            with fitz.open() as part:
+                part.insert_pdf(combined, from_page=index, to_page=index)
+                part.save(tmp_path / f"{index}.pdf")
+    client = Mock()
+    monkeypatch.setattr("apps.infrastructure.storage.exam_images._get_s3_client", lambda: client)
+    download = Mock(return_value=str(tmp_path / "1.pdf"))
+    monkeypatch.setattr(paired, "download_to_tmp", download)
+    monkeypatch.setattr(paired, "cleanup_tmp_for_path", Mock())
+    payload = dict(exam_id="10", explanation_filename="teacher.pdf", explanation_source_requested=True,
+                   explanation_download_url="offline")
+    job = AIJob.new(type="question_segmentation", payload=payload)
+    ctx = dict(job=job, tenant_id="7", record_progress=Mock(), payload=payload)
+    primary = paired.run_pdf_question_pipeline(local_path=str(tmp_path / "0.pdf"), **ctx)
+    result = paired.attach_paired_source_results(primary_result=primary, **ctx).result
+    download.assert_called_once()
+    assert result["paired_source_status"] == "complete" and result["answer_source_requested"]
+    assert [a["answer"] for a in result["answers"]] == list("12345")
+    assert len(result["explanations"]) == 5
+    original = {e["source_attachment_image_key"] for e in result["explanations"]}
+    assert len(original) == 1 and {a["source_image_key"] for a in result["answers"]} == original
+    assert client.upload_fileobj.call_count == 11
 
 
 def test_right_column_leading_choices_stay_with_previous_question(tmp_path, monkeypatch):
