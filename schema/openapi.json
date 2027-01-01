@@ -21399,9 +21399,6 @@
       },
       "ReviewChatContact": {
         "properties": {
-          "can_send": {
-            "type": "boolean"
-          },
           "member_id": {
             "type": "integer"
           },
@@ -21620,48 +21617,6 @@
       },
       "ReviewChatSettings": {
         "properties": {
-          "additional_member_ids": {
-            "items": {
-              "format": "int64",
-              "maximum": 9223372036854775807,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "type": "array"
-          },
-          "allow_group_messages": {
-            "type": "boolean"
-          },
-          "staff": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewChatSettingsStaff"
-            },
-            "type": "array"
-          },
-          "version": {
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "additional_member_ids",
-          "allow_group_messages",
-          "staff",
-          "version"
-        ],
-        "type": "object"
-      },
-      "ReviewChatSettingsInputRequest": {
-        "properties": {
-          "additional_member_ids": {
-            "items": {
-              "format": "int64",
-              "maximum": 9223372036854775807,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "type": "array"
-          },
           "allow_group_messages": {
             "type": "boolean"
           },
@@ -21671,39 +21626,26 @@
           }
         },
         "required": [
-          "additional_member_ids",
           "allow_group_messages",
           "version"
         ],
         "type": "object"
       },
-      "ReviewChatSettingsStaff": {
+      "ReviewChatSettingsRequest": {
         "properties": {
-          "member_id": {
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
             "type": "integer"
-          },
-          "name": {
-            "type": "string"
-          },
-          "role": {
-            "$ref": "#/components/schemas/ReviewChatSettingsStaffRoleEnum"
           }
         },
         "required": [
-          "member_id",
-          "name",
-          "role"
+          "allow_group_messages",
+          "version"
         ],
         "type": "object"
-      },
-      "ReviewChatSettingsStaffRoleEnum": {
-        "description": "* `teacher` - teacher\n* `staff` - staff\n* `admin` - admin",
-        "enum": [
-          "teacher",
-          "staff",
-          "admin"
-        ],
-        "type": "string"
       },
       "ReviewExamReport": {
         "properties": {
@@ -41719,17 +41661,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReviewChatSettingsInputRequest"
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
               }
             },
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/ReviewChatSettingsInputRequest"
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/ReviewChatSettingsInputRequest"
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
               }
             }
           },

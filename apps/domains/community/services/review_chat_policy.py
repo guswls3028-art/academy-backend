@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from django.db import transaction
 from django.http import Http404
-from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied
 
 from apps.core.models import Tenant, TenantMembership
 from apps.core.services.jsw_academy import jsw_enabled
@@ -16,7 +16,7 @@ class ChatSettingsConflict(APIException):
 
 @dataclass(frozen=True)
 class StudentPermissions:
-    direct_ids: frozenset[int] = frozenset()
+    owner_id: int | None = None
     allow_groups: bool = False
 
 
@@ -26,16 +26,6 @@ def _sole_owner(tenant, *, lock):
         owners = owners.select_for_update()
     ids = list(owners.values_list("pk", flat=True)[:2])
     return ids[0] if len(ids) == 1 else None
-
-
-def _candidates(tenant, *, lock):
-    members = TenantMembership.objects.filter(
-        tenant=tenant, is_active=True, role__in=("admin", "teacher", "staff"), user__is_active=True,
-        user__staff_profile__tenant=tenant, user__staff_profile__is_active=True,
-    ).order_by("pk")
-    if lock:
-        members = members.select_for_update()
-    return members
 
 
 def _current(tenant, *, lock):
@@ -49,37 +39,19 @@ def _current(tenant, *, lock):
     return row
 
 
-def _policy(tenant, owner_id):
-    stored = tenant.student_message_policy
-    if not isinstance(stored, dict) or stored.get("owner_id") != owner_id:
-        return {}
-    return stored
-
-
-def _selected(policy):
-    # Match both identities. Replacing a staff link must not transfer the old permission.
-    pairs = policy.get("staff_links")
-    return pairs if isinstance(pairs, dict) else {}
+def _groups_allowed(tenant, owner_id):
+    policy = tenant.student_message_policy
+    return bool(owner_id and isinstance(policy, dict) and policy.get("owner_id") == owner_id
+                and policy.get("allow_group_messages") is True)
 
 
 def student_permissions(me, *, lock=False):
-    """None preserves the common policy. Ambiguous ownership denies all student writes."""
+    """The sole active owner is always the only direct recipient. Groups are opt-in."""
     if me.role != "student" or not jsw_enabled(me.tenant):
         return None
     tenant = _current(me.tenant, lock=lock)
     owner_id = _sole_owner(tenant, lock=lock)
-    if not owner_id:
-        return StudentPermissions()
-    policy = _policy(tenant, owner_id)
-    allowed = {owner_id}
-    links = _selected(policy)
-    if links:
-        staff_ids = [pk for pk in links.values() if type(pk) is int and 0 < pk < 2**63]
-        candidates = _candidates(tenant, lock=lock).filter(
-            user__staff_profile__pk__in=staff_ids,
-        ).values_list("pk", "user__staff_profile__pk")
-        allowed.update(pk for pk, staff_id in candidates if links.get(str(pk)) == staff_id)
-    return StudentPermissions(frozenset(allowed), policy.get("allow_group_messages") is True)
+    return StudentPermissions(owner_id, _groups_allowed(tenant, owner_id))
 
 
 def require_settings_owner(me):
@@ -100,26 +72,14 @@ def chat_settings(me, change=None):
     version = raw.get("version", 0) if isinstance(raw, dict) else None
     if type(version) is not int or version < 0 or (writing and change["version"] != version):
         raise ChatSettingsConflict()
-    policy = _policy(tenant, me.pk)
-    candidates = list(_candidates(tenant, lock=writing).values_list(
-        "pk", "role", "user__staff_profile__pk", "user__staff_profile__name", "user__name",
-    ))
+    allowed = _groups_allowed(tenant, me.pk)
     if writing:
-        requested = set(change["additional_member_ids"])
-        links = {str(pk): staff_id for pk, _, staff_id, _, _ in candidates if pk in requested}
-        if len(links) != len(requested):
-            raise ValidationError({"additional_member_ids": "선택한 교직원을 다시 확인해 주세요."})
-        groups = change["allow_group_messages"]
-        if links != _selected(policy) or groups != (policy.get("allow_group_messages") is True):
+        requested = change["allow_group_messages"]
+        policy = {"version": version, "owner_id": me.pk, "allow_group_messages": requested}
+        if requested != allowed or (raw and raw != policy):
             version += 1
-            policy = {"version": version, "owner_id": me.pk, "staff_links": links, "allow_group_messages": groups}
+            policy["version"] = version
             tenant.student_message_policy = policy
             tenant.save(update_fields=["student_message_policy"])
-    selected = _selected(policy)
-    return {
-        "version": version,
-        "additional_member_ids": [pk for pk, _, staff_id, _, _ in candidates if selected.get(str(pk)) == staff_id],
-        "allow_group_messages": policy.get("allow_group_messages") is True,
-        "staff": [{"member_id": pk, "role": role, "name": name or fallback or "교직원"}
-                  for pk, role, _, name, fallback in candidates],
-    }
+        allowed = requested
+    return {"version": version, "allow_group_messages": allowed}

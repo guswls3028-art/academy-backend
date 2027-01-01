@@ -6,7 +6,6 @@ from django.contrib.auth import get_user_model
 from django.db.models.deletion import RestrictedError
 from django.db import close_old_connections, connection
 from django.test import TestCase, TransactionTestCase
-from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from apps.core.models import Tenant, TenantDomain, TenantMembership
@@ -236,160 +235,117 @@ class ReviewChatTests(TestCase):
         self.assertIs(self.rooms(self.student)[room]["can_send"], False)
         self.assertEqual(ReviewChatMessage.objects.count(), 2)
 
-    def enable_student_chat_settings(self):
-        self.tenant.program.feature_flags = {"jsw_academy": True}
-        self.tenant.program.save(update_fields=["feature_flags"])
-        return apps.get_model("staffs", "Staff").objects.create(
-            tenant=self.tenant, user=self.assistant.user, name="QA assistant")
-
-    def save_settings(self, *members, version=0, groups=False, actor=None):
-        return self.api(actor or self.owner, "put", "settings/", {
-            "version": version, "allow_group_messages": groups, "additional_member_ids": [m.pk for m in members],
-        })
+    @staticmethod
+    def enable_student_chat_settings(tenant):
+        tenant.program.feature_flags = {"jsw_academy": True}
+        tenant.program.save(update_fields=["feature_flags"])
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
-    def test_jsw_owner_changes_student_contacts_and_groups_independently(self):
+    def test_jsw_owner_toggles_only_enrolled_student_groups(self):
         self.assertEqual(self.api(self.owner, "get", "settings/").status_code, 404)
-        self.assertEqual(self.save_settings(groups=True).status_code, 404)
-        self.assertTrue(all("can_send" not in item for item in self.api(
-            self.student, "get", "contacts/").json()["contacts"]))
-        self.enable_student_chat_settings()
+        self.enable_student_chat_settings(self.tenant)
         initial = self.api(self.owner, "get", "settings/").json()
-        self.assertEqual(initial, {
-            "version": 0, "allow_group_messages": False, "additional_member_ids": [],
-            "staff": [{"member_id": self.assistant.pk, "role": "staff", "name": "QA assistant"}],
-        })
-        direct = self.open(self.assistant, self.student).json()["rooms"][0]["id"]
-        self.assertFalse(self.rooms(self.student)[direct]["can_send"])
-        changed = self.save_settings(self.assistant)
-        self.assertEqual(changed.status_code, 200, changed.content)
-        self.assertEqual(changed.json(), {**initial, "version": 1, "additional_member_ids": [self.assistant.pk]})
-        self.assertEqual(self.api(self.owner, "get", "settings/").json(), changed.json())
-        self.assertEqual(self.save_settings(self.assistant, version=1).json(), changed.json())
-        self.assertEqual(self.save_settings(groups=True).status_code, 409)
-        self.assertEqual(self.api(self.owner, "get", "settings/").json(), changed.json())
-        contacts = self.api(self.student, "get", "contacts/").json()["contacts"]
-        self.assertEqual({r["member_id"] for r in contacts}, {self.owner.pk, self.assistant.pk})
-        self.assertTrue(all(r["can_send"] for r in contacts))
-        self.assertEqual(self.open(self.student, self.assistant).json()["rooms"][0]["id"], direct)
-        self.assertEqual(self.open(self.student, self.teacher).status_code, 404)
-        self.assertTrue(self.rooms(self.student)[direct]["can_send"])
-        sent = self.send(self.student, direct)
-        self.assertEqual(sent.status_code, 201)
-        self.assertEqual(self.rooms(self.assistant)[direct]["last_message"]["id"], sent.json()["id"])
+        self.assertEqual(initial, {"version": 0, "allow_group_messages": False})
+        update = {**initial, "allow_group_messages": True}
+        saved = self.api(self.owner, "put", "settings/", update)
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(saved.json(), {"version": 1, "allow_group_messages": True})
+        self.assertEqual(self.api(self.owner, "put", "settings/", saved.json()).json(), saved.json())
+        self.assertEqual(self.api(self.owner, "put", "settings/", initial).status_code, 409)
+        self.assertEqual(self.api(self.owner, "get", "settings/").json(), saved.json())
         section, lecture = f"section-{self.section.pk}", f"lecture-{self.lecture.pk}"
-        self.assertEqual(self.send(self.student, section).status_code, 403)
-        self.assertEqual(self.save_settings(version=1, groups=True).json(), {
-            **initial, "version": 2, "allow_group_messages": True})
-        self.assertFalse(self.rooms(self.student)[direct]["can_send"])
-        self.assertEqual(self.send(self.student, direct).status_code, 403)
-        self.assertEqual(self.open(self.student, self.assistant).status_code, 404)
-        self.assertEqual(self.rooms(self.student)[direct]["last_message"]["id"], sent.json()["id"])
         for group in (section, lecture):
             self.assertTrue(self.rooms(self.student)[group]["can_send"])
-            self.assertEqual(self.send(self.student, group).status_code, 201)
+            sent = self.send(self.student, group)
+            self.assertEqual(sent.status_code, 201)
+            self.assertEqual(self.rooms(self.teacher)[group]["last_message"]["id"], sent.json()["id"])
         self.assertEqual(self.send(self.peer, section).status_code, 404)
         self.assertEqual(self.send(self.third, lecture).status_code, 404)
-        self.assertEqual(self.save_settings(version=2).json(), {**initial, "version": 3})
-        self.assertEqual(self.send(self.student, section).status_code, 403)
+        self.assertEqual(self.send(self.student, "staff").status_code, 404)
+        self.assertEqual(self.open(self.student, self.teacher).status_code, 404)
+        self.assertEqual(self.open(self.student, self.owner).status_code, 200)
+        block = apps.get_model("community", "CommunityUserBlock").objects.create(
+            tenant=self.tenant, user=self.student.user, blocked_by=self.owner.user)
+        self.assertFalse(self.rooms(self.student)[section]["can_send"])
         self.assertEqual(self.send(self.student, lecture).status_code, 403)
+        block.delete()
+        restored = self.api(self.owner, "put", "settings/", {**saved.json(), "allow_group_messages": False})
+        self.assertEqual(restored.json(), {"version": 2, "allow_group_messages": False})
+        for group in (section, lecture):
+            row = self.rooms(self.student)[group]
+            self.assertFalse(row["can_send"])
+            self.assertTrue(row["last_message"]["mine"])
+            self.assertEqual(self.send(self.student, group).status_code, 403)
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
-    def test_jsw_settings_protect_scope_and_private_values(self):
-        staff = self.enable_student_chat_settings()
-        manager = self.person("admin", "09")
+    def test_jsw_group_setting_is_private_scoped_and_strict(self):
+        update = {"version": 0, "allow_group_messages": True}
+        self.assertEqual(self.api(self.owner, "put", "settings/", update).status_code, 404)
+        self.enable_student_chat_settings(self.tenant)
         other_owner = self.person("owner", "10", self.other)
-        self.assertEqual(self.api(other_owner, "get", "settings/", host="qa-chat.example.test").status_code, 404)
-        for outsider in (self.student, self.assistant, self.teacher, manager, other_owner):
+        self.enable_student_chat_settings(self.other)
+        for outsider in (self.student, self.assistant, self.teacher, self.person("admin", "09"), other_owner):
             self.assertEqual(self.api(outsider, "get", "settings/").status_code, 403)
-            self.assertEqual(self.save_settings(groups=True, actor=outsider).status_code, 403)
-        for invalid in (self.owner, self.foreign, self.peer, self.teacher):
-            self.assertEqual(self.save_settings(self.assistant, invalid).status_code, 400)
-        self.assertEqual(self.save_settings(self.assistant, self.assistant).status_code, 400)
-        valid = {"version": 0, "additional_member_ids": [], "allow_group_messages": False}
-        for malformed in ({"version": True}, {"allow_group_messages": "true"}, {"additional_member_ids": [True]},
-                          {"staff": []}, {"additional_member_ids": [0]}):
-            self.assertEqual(self.api(self.owner, "put", "settings/", {**valid, **malformed}).status_code, 400)
-        saved = self.save_settings(self.assistant, groups=True).json()
-        self.assertEqual(saved["version"], 1)
-        public = APIClient()
+            self.assertEqual(self.api(outsider, "put", "settings/", update).status_code, 403)
+        for extra in ({"version": True}, {"allow_group_messages": "true"}, {"additional_member_ids": []},
+                      {"additional_member_ids": [self.assistant.pk]}, {"staff": []}, {"owner_id": self.teacher.pk}):
+            self.assertEqual(self.api(self.owner, "put", "settings/", {**update, **extra}).status_code, 400)
+        self.assertEqual(self.api(self.owner, "put", "settings/", {"version": 0}).status_code, 400)
+        self.assertEqual(self.api(self.owner, "put", "settings/", update).status_code, 200)
+        self.assertEqual(self.api(other_owner, "get", "settings/", host="qa-chat.example.test").json(),
+                         {"version": 0, "allow_group_messages": False})
+        client = APIClient()
         path = "/api/v1/core/program/"
-        before = public.get(path, secure=True, HTTP_HOST=HOST)
-        self.assertEqual(before.status_code, 200)
-        for key in ("student_message_policy", "staff_links", "additional_member_ids", "allow_group_messages"):
-            self.assertNotIn(key, before.content.decode())
-        public.force_authenticate(self.assistant.user)
-        self.assertEqual(public.patch(path, {"student_message_policy": {}}, format="json",
+        public = client.get(path, secure=True, HTTP_HOST=HOST)
+        self.assertEqual(public.status_code, 200)
+        for key in ("student_message_policy", "allow_group_messages"):
+            self.assertNotIn(key, public.content.decode())
+        client.force_authenticate(self.assistant.user)
+        self.assertEqual(client.patch(path, {"student_message_policy": {}}, format="json",
                                       secure=True, HTTP_HOST=HOST).status_code, 200)
-        self.assertEqual(self.api(self.owner, "get", "settings/").json(), saved)
-        staff.is_active = False
-        staff.save(update_fields=["is_active"])
-        self.assertEqual(self.api(self.owner, "get", "settings/").json()["staff"], [])
-        self.assertEqual(self.save_settings(self.assistant, version=1).status_code, 400)
+        self.assertTrue(self.api(self.owner, "get", "settings/").json()["allow_group_messages"])
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
-    def test_jsw_revoked_staff_link_and_ambiguous_owner_close_writes_immediately(self):
-        staff = self.enable_student_chat_settings()
-        self.assertEqual(self.save_settings(self.assistant, groups=True).status_code, 200)
-        room = self.open(self.student, self.assistant).json()["rooms"][0]["id"]
-        self.assertEqual(self.send(self.student, room).status_code, 201)
-        self.assistant.is_active = False
-        self.assistant.save(update_fields=["is_active"])
-        self.assertEqual(self.send(self.student, room).status_code, 404)
-        self.assistant.is_active = True
-        self.assistant.save(update_fields=["is_active"])
-        staff.is_active = False
-        staff.save(update_fields=["is_active"])
+    def test_jsw_legacy_recipient_fields_never_grant_direct_access_or_survive_save(self):
+        self.enable_student_chat_settings(self.tenant)
+        staff = apps.get_model("staffs", "Staff").objects.create(
+            tenant=self.tenant, user=self.assistant.user, name="QA assistant")
+        self.tenant.student_message_policy = {
+            "version": 3, "allow_group_messages": True, "owner_id": self.owner.pk,
+            "staff_links": {str(self.assistant.pk): staff.pk}, "additional_member_ids": [self.assistant.pk],
+        }
+        self.tenant.save(update_fields=["student_message_policy"])
+        settings = self.api(self.owner, "get", "settings/").json()
+        self.assertEqual(settings, {"version": 3, "allow_group_messages": True})
+        rows = self.api(self.student, "get", "contacts/").json()["contacts"]
+        self.assertEqual([row["member_id"] for row in rows], [self.owner.pk])
+        self.assertEqual(set(rows[0]), {"member_id", "role", "name"})
+        room = self.open(self.assistant, self.student).json()["rooms"][0]["id"]
+        self.assertFalse(self.rooms(self.student)[room]["can_send"])
+        self.assertEqual(self.open(self.student, self.assistant).status_code, 404)
         self.assertEqual(self.send(self.student, room).status_code, 403)
-        staff.user = None
-        staff.save(update_fields=["user"])
-        apps.get_model("staffs", "Staff").objects.create(
-            tenant=self.tenant, user=self.assistant.user, name="QA new staff link")
-        self.assertEqual(self.send(self.student, room).status_code, 403)
-        self.assertEqual(self.api(self.owner, "get", "settings/").json()["additional_member_ids"], [])
-        self.assertEqual(self.save_settings(self.assistant, version=1, groups=True).status_code, 200)
+        self.assertEqual(self.api(self.owner, "put", "settings/", settings).status_code, 200)
+        self.tenant.refresh_from_db()
+        self.assertEqual(self.tenant.student_message_policy, {
+            "version": 4, "owner_id": self.owner.pk, "allow_group_messages": True,
+        })
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_jsw_ambiguous_or_replaced_owner_disables_group_writes(self):
+        self.enable_student_chat_settings(self.tenant)
+        update = {"version": 0, "allow_group_messages": True}
+        self.assertEqual(self.api(self.owner, "put", "settings/", update).status_code, 200)
         another = self.person("owner", "12")
         self.assertEqual(self.api(self.owner, "get", "settings/").status_code, 403)
-        self.assertEqual(self.save_settings(version=2, actor=another).status_code, 403)
-        self.assertEqual(self.send(self.student, room).status_code, 403)
-        self.assertEqual(self.send(self.student, f"lecture-{self.lecture.pk}").status_code, 403)
+        self.assertEqual(self.api(another, "put", "settings/", update).status_code, 403)
+        group = f"lecture-{self.lecture.pk}"
+        self.assertEqual(self.send(self.student, group).status_code, 403)
         self.owner.role = "admin"
         self.owner.save(update_fields=["role"])
-        settings = self.api(another, "get", "settings/").json()
-        self.assertFalse(settings["allow_group_messages"])
-        self.assertEqual(settings["additional_member_ids"], [])
-        self.assertEqual(self.send(self.student, room).status_code, 403)
+        self.assertEqual(self.api(another, "get", "settings/").json(), {"version": 1, "allow_group_messages": False})
+        self.assertEqual(self.send(self.student, group).status_code, 403)
+        self.assertEqual(self.open(self.student, self.owner).status_code, 404)
         self.assertEqual(self.open(self.student, another).status_code, 200)
-
-    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
-    def test_jsw_staff_and_student_policy_queries_do_not_grow_per_selected_member(self):
-        from apps.domains.community.services.review_chat import contacts, list_rooms
-        from apps.domains.community.services.review_chat_policy import chat_settings
-
-        self.enable_student_chat_settings()
-
-        def read_counts(members):
-            with CaptureQueriesContext(connection) as admin:
-                settings = chat_settings(self.owner)
-            with CaptureQueriesContext(connection) as student:
-                rows = contacts(self.student, {})["contacts"]
-                rooms = list_rooms(self.student)
-            self.assertEqual(len(settings["additional_member_ids"]), len(members))
-            self.assertEqual(len(rows), len(members) + 1)
-            self.assertEqual(sum(room["can_send"] for room in rooms), len(members))
-            return len(admin), len(student)
-
-        members = [self.assistant]
-        self.assertEqual(self.save_settings(*members).status_code, 200)
-        self.assertEqual(self.open(self.student, *members).status_code, 200)
-        initial = read_counts(members)
-        for number in range(20, 40):
-            peer = self.person("staff", str(number))
-            apps.get_model("staffs", "Staff").objects.create(tenant=self.tenant, user=peer.user, name=peer.user.name)
-            members.append(peer)
-        self.assertEqual(self.save_settings(*members, version=1).status_code, 200)
-        self.assertEqual(self.open(self.student, *members).status_code, 200)
-        self.assertEqual(read_counts(members), initial)
 
     def test_private_round_trip_unread_idempotency_and_staff_privacy(self):
         response = self.open(self.student, self.teacher)
@@ -579,20 +535,15 @@ class ChatSettingsConcurrencyTests(TransactionTestCase):
         tenant.program.feature_flags = {"jsw_academy": True}
         tenant.program.save(update_fields=["feature_flags"])
         owner = ReviewChatTests.person("owner", "70", tenant)
-        assistant = ReviewChatTests.person("staff", "71", tenant)
-        apps.get_model("staffs", "Staff").objects.create(tenant=tenant, user=assistant.user, name="QA staff")
         barrier = threading.Barrier(2, timeout=10)
         outcomes = []
 
-        def write(groups):
+        def write():
             close_old_connections()
             try:
                 actor = TenantMembership.objects.select_related("tenant").get(pk=owner.pk)
                 barrier.wait()
-                saved = chat_settings(actor, {
-                    "version": 0, "allow_group_messages": groups,
-                    "additional_member_ids": [] if groups else [assistant.pk],
-                })
+                saved = chat_settings(actor, {"version": 0, "allow_group_messages": True})
                 outcomes.append(saved)
             except ChatSettingsConflict:
                 outcomes.append("conflict")
@@ -601,7 +552,7 @@ class ChatSettingsConcurrencyTests(TransactionTestCase):
             finally:
                 close_old_connections()
 
-        threads = [threading.Thread(target=write, args=(groups,)) for groups in (True, False)]
+        threads = [threading.Thread(target=write) for _ in range(2)]
         for thread in threads:
             thread.start()
         for thread in threads:

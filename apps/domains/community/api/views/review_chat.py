@@ -36,7 +36,6 @@ class ReviewChatRoomList(serializers.Serializer):
 
 
 class ReviewChatContact(serializers.Serializer):
-    can_send = serializers.BooleanField(required=False)
     member_id = serializers.IntegerField()
     name = serializers.CharField()
     role = serializers.CharField()
@@ -54,30 +53,16 @@ class ReviewChatContactQuery(serializers.Serializer):
     offset = serializers.IntegerField(min_value=0, max_value=2**31 - 1, required=False)
 
 
-class ReviewChatSettingsInput(serializers.Serializer):
+class ReviewChatSettings(serializers.Serializer):
     version = serializers.IntegerField(min_value=0)
-    additional_member_ids = serializers.ListField(child=serializers.IntegerField(min_value=1, max_value=MAX_PK))
     allow_group_messages = serializers.BooleanField()
 
     def to_internal_value(self, data):
         if not isinstance(data, dict) or data.keys() != self.fields.keys():
-            raise serializers.ValidationError({"detail": "메시지 설정과 저장 기준을 확인해 주세요."})
-        ids = data["additional_member_ids"]
+            raise serializers.ValidationError({"detail": "단체방 발신 여부와 설정 버전만 보내 주세요."})
         if type(data["version"]) is not int or type(data["allow_group_messages"]) is not bool:
             raise serializers.ValidationError({"detail": "설정 버전과 단체방 발신 여부를 확인해 주세요."})
-        if not isinstance(ids, list) or any(type(pk) is not int for pk in ids) or len(ids) != len(set(ids)):
-            raise serializers.ValidationError({"additional_member_ids": "교직원을 중복 없이 선택해 주세요."})
         return super().to_internal_value(data)
-
-
-class ReviewChatSettingsStaff(serializers.Serializer):
-    member_id = serializers.IntegerField()
-    role = serializers.ChoiceField(choices=["teacher", "staff", "admin"])
-    name = serializers.CharField()
-
-
-class ReviewChatSettings(ReviewChatSettingsInput):
-    staff = ReviewChatSettingsStaff(many=True)
 
 
 class ReviewChatDirectInput(serializers.Serializer):
@@ -127,10 +112,10 @@ class ReviewChatSettingsView(ChatView):
     def get(self, request):
         return Response(chat_settings(self.member))
 
-    @extend_schema(request=ReviewChatSettingsInput, responses=ReviewChatSettings)
+    @extend_schema(request=ReviewChatSettings, responses=ReviewChatSettings)
     def put(self, request):
         require_settings_owner(self.member)
-        return Response(chat_settings(self.member, validated(ReviewChatSettingsInput, request.data)))
+        return Response(chat_settings(self.member, validated(ReviewChatSettings, request.data)))
 
 
 class ReviewChatRoomsView(ChatView):

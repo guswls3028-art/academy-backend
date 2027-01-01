@@ -66,7 +66,7 @@ def readable_peers(me):
 def contact_members(me, permissions):
     qs = readable_peers(me)
     if permissions is not None:
-        return qs.filter(pk__in=permissions.direct_ids)
+        return qs.filter(role="owner", pk=permissions.owner_id)
     return qs
 
 
@@ -78,8 +78,7 @@ def visible_permissions(me):
 
 
 def contacts(me, query):
-    permissions = visible_permissions(me)
-    qs = contact_members(me, permissions)
+    qs = contact_members(me, student_permissions(me))
     audience = query.get("audience")
     if audience == "staff":
         qs = qs.filter(role__in=STAFF_ROLES)
@@ -100,11 +99,8 @@ def contacts(me, query):
         )
     offset = query.get("offset", 0)
     rows = list(with_people(qs).order_by("pk")[offset:offset + PAGE_SIZE + 1])
-    result = [{"member_id": m.pk, "role": m.role, "name": name_of(m)} for m in rows[:PAGE_SIZE]]
-    if permissions is not None:
-        for row in result:
-            row["can_send"] = True
-    return {"contacts": result, "has_more": len(rows) > PAGE_SIZE}
+    return {"contacts": [{"member_id": m.pk, "role": m.role, "name": name_of(m)} for m in rows[:PAGE_SIZE]],
+            "has_more": len(rows) > PAGE_SIZE}
 
 
 @dataclass(frozen=True)
@@ -203,7 +199,7 @@ def summaries(me, targets, rooms, permissions):
              "peer_role": t.peer_role, "last_message": latest.get(t.key), "unread_count": counts.get(t.key, 0)}
             for t in targets]
     if permissions is not None:
-        writable = {r.key for r in rooms if r.first_id and peer_id(me, r) in permissions.direct_ids}
+        writable = {r.key for r in rooms if r.first_id and peer_id(me, r) == permissions.owner_id}
         for row in rows:
             row["can_send"] = row["id"] in writable or (
                 row["kind"] in {"lecture", "section"} and permissions.allow_groups
@@ -277,9 +273,10 @@ def send(me, key, client_id, body):
     permissions = student_permissions(me, lock=True)
     room = room_lookup(me, key, create=True)
     if permissions is not None:
-        allowed = peer_id(me, room) in permissions.direct_ids if room.first_id else permissions.allow_groups
+        allowed = peer_id(me, room) == permissions.owner_id if room.first_id else permissions.allow_groups
         if not allowed:
-            raise PermissionDenied("이 대화방에는 메시지를 보낼 수 없습니다. 대화 목록을 다시 확인해 주세요.")
+            raise PermissionDenied("개인 메시지는 정성원 선생님께만 보낼 수 있습니다." if room.first_id
+                                   else "이 단체방에는 메시지를 보낼 수 없습니다. 대화 목록을 다시 확인해 주세요.")
     message, created = ReviewChatMessage.objects.get_or_create(
         room=room, sender=me, client_id=client_id, defaults={"body": body},
     )
