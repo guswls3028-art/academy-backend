@@ -57,6 +57,30 @@ def remember_account_password(user, password: str, *, pending: bool = False) -> 
     user.save(update_fields=["account_notice_password_ciphertext"])
 
 
+def current_notice_pair_matches(*, tenant_id, student, student_password, parent, parent_password) -> bool:
+    """Check two current logins on already locked rows. Recovery stays on the caller's DB thread."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not student or not parent or student.pk == parent.pk:
+        return False
+    for account, supplied in ((student, student_password), (parent, parent_password)):
+        if not supplied or not account.is_active or account.tenant_id != tenant_id:
+            return False
+        # The ordinary resolver repairs missing encrypted notices, even on a valid login.
+        if not recover_password(account.account_notice_password_ciphertext, context=_context(account)):
+            return False
+
+    # Only immutable inputs cross the thread boundary. No models, DB work or password setters.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            check_student = pool.submit(check_password, student_password, student.password)
+        except RuntimeError:
+            return False  # Thread unavailable. Use the ordinary locked resolver.
+        parent_matches = check_password(parent_password, parent.password)
+        student_matches = check_student.result()
+    return student_matches and parent_matches
+
+
 @transaction.atomic
 def account_notice_password(user, supplied: str | None = None, *, tenant_id: int | None = None) -> str:
     """Return a verified credential; never replace a password with prose.
