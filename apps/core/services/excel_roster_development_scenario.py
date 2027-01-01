@@ -10,7 +10,7 @@ from apps.domains.lectures.models import Session
 from apps.domains.students.models import Student
 
 
-def _workbook(current, previous=None, *, unnamed_style=False, additional=None):
+def _workbook(current, previous=None, *, unnamed_style=False, extra=()):
     from openpyxl import Workbook
 
     workbook = Workbook()
@@ -21,8 +21,9 @@ def _workbook(current, previous=None, *, unnamed_style=False, additional=None):
         sheet = workbook.create_sheet(title)
         sheet.append(["이름", "학생전화번호", "학부모전화번호"])
         sheet.append(row)
-        if title == "현재" and additional:
-            sheet.append(additional)
+        if title == "현재":
+            for item in extra:
+                sheet.append(item)
     stream = io.BytesIO()
     workbook.save(stream)
     if not unnamed_style:
@@ -96,7 +97,7 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
     before = set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True))
     result = upload("students/bulk_create_from_excel/", "students",
                     _workbook([name, "01000009764", None], ["보관학생", "01000009765", None], unnamed_style=True,
-                              additional=[paired_name, "01000009891", "01000009892"]),
+                              extra=([paired_name, "01000009891", "01000009892"],)),
                     {**selected, "password_mode": "random", "parent_initial_password_mode": "random"})
     require(result["total"] == result["created"] == len(result["created_rows"]) == 2
             and not result["failed"] and not result["duplicates"] and not result["restored"],
