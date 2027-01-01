@@ -10,7 +10,7 @@ from apps.domains.lectures.models import Session
 from apps.domains.students.models import Student
 
 
-def _workbook(current, previous=None, *, unnamed_style=False):
+def _workbook(current, previous=None, *, unnamed_style=False, additional=None):
     from openpyxl import Workbook
 
     workbook = Workbook()
@@ -21,6 +21,8 @@ def _workbook(current, previous=None, *, unnamed_style=False):
         sheet = workbook.create_sheet(title)
         sheet.append(["이름", "학생전화번호", "학부모전화번호"])
         sheet.append(row)
+        if title == "현재" and additional:
+            sheet.append(additional)
     stream = io.BytesIO()
     workbook.save(stream)
     if not unnamed_style:
@@ -40,7 +42,24 @@ def _workbook(current, previous=None, *, unnamed_style=False):
     return payload.getvalue()
 
 
+def _verify_imported_pair(tenant, student_id, job_id):
+    from apps.domains.students.services.account_notice import _decrypt
+
+    paired = Student.objects.select_related("user", "parent__user").get(tenant=tenant, pk=student_id)
+    require(paired.parent_id and paired.parent.tenant_id == tenant.pk
+            and paired.user.tenant_id == paired.parent.user.tenant_id == tenant.pk
+            and paired.user.is_active and paired.parent.user.is_active
+            and paired.user_id != paired.parent.user_id and paired.pending_account_notice_origin_type == "excel_import"
+            and paired.pending_account_notice_origin_id == str(job_id), "Excel account scope mismatch")
+    require(paired.user.check_password(_decrypt(paired.pending_account_notice_student_password_ciphertext))
+            and paired.parent.user.check_password(_decrypt(paired.pending_account_notice_parent_password_ciphertext)),
+            "Excel account notice does not match both logins")
+
+
 def verify_excel_roster(http, tenant, seal, enrollment, peer):
+    from django.db.models import Q
+    from apps.domains.messaging.models import NotificationLog, ScheduledNotification
+
     require_learning_scenario(tenant, seal)
     require(jsw_enabled(tenant) and enrollment.tenant_id == peer.tenant_id == tenant.pk
             and enrollment.lecture_id == peer.lecture_id and enrollment.student_id != peer.student_id,
@@ -65,21 +84,32 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
         receipts.append(job_id)
         return reply["result"]
 
-    # A student-only phone is valid in this academy. Leave the new account unenrolled
-    # so this check never requests an initial account notice.
+    # Keep both new students unenrolled. No initial account notices should be sent.
+    def deliveries():
+        return (NotificationLog.objects.filter(Q(tenant=tenant) | Q(source_tenant=tenant)).count(),
+                ScheduledNotification.objects.filter(tenant=tenant).count())
+
+    initial_deliveries = deliveries()
     selected = {"worksheet_name": "현재"}
     name = "합성명단학생"
+    paired_name = "합성가족학생"
     before = set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True))
     result = upload("students/bulk_create_from_excel/", "students",
-                    _workbook([name, "01000009764", None], ["보관학생", "01000009765", None], unnamed_style=True),
-                    {**selected, "password_mode": "random"})
-    require(result["total"] == result["created"] == len(result["created_rows"]) == 1
+                    _workbook([name, "01000009764", None], ["보관학생", "01000009765", None], unnamed_style=True,
+                              additional=[paired_name, "01000009891", "01000009892"]),
+                    {**selected, "password_mode": "random", "parent_initial_password_mode": "random"})
+    require(result["total"] == result["created"] == len(result["created_rows"]) == 2
             and not result["failed"] and not result["duplicates"] and not result["restored"],
             "Unexpected Excel student import")
-    student_id = result["created_rows"][0]["student_id"]
-    require(student_id not in before and api(http, "GET", f"students/{student_id}/")["name"] == name
-            and set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True)) == before | {student_id},
+    student_id, paired_id = [item["student_id"] for item in result["created_rows"]]
+    require(student_id != paired_id and not before.intersection({student_id, paired_id})
+            and api(http, "GET", f"students/{student_id}/")["name"] == name
+            and api(http, "GET", f"students/{paired_id}/")["name"] == paired_name
+            and Student.objects.filter(tenant=tenant, pk=student_id, parent__isnull=True).exists()
+            and set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True)) == before | {student_id, paired_id},
             "Selected student did not persist in isolation")
+    _verify_imported_pair(tenant, paired_id, receipts[-1])
+    require(deliveries() == initial_deliveries, "Excel import unexpectedly requested a notice")
 
     # Two enrolled fixtures have no pending notices. Replay via the original single-sheet
     # contract to prove both callers converge on the same session membership.

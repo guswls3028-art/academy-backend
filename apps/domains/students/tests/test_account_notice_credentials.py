@@ -73,6 +73,102 @@ class AccountNoticeCredentialTests(TestCase):
             _decrypt(result.student.pending_account_notice_student_password_ciphertext),
         ))
 
+    def test_excel_pair_checks_overlap_on_locked_values_and_retain_both_storage_checks(self):
+        from threading import Barrier, get_ident
+        from apps.domains.students.services.account_notice import stage_pending_account_notice
+
+        origin = {"account_notice_origin_type": "excel_import", "account_notice_origin_id": "synthetic"}
+        with patch("apps.core.services.account_credentials.check_password", wraps=check_password) as verify:
+            result = self.create(password="student-one", parent_password="family-one", **origin)
+        for user in (result.user, result.parent.user):
+            self.assertEqual(sum(c.args[1] == user.password for c in verify.call_args_list), 2)
+        barrier = Barrier(2, timeout=10)
+        threads = set()
+
+        def simultaneous(raw, encoded):
+            threads.add(get_ident())
+            barrier.wait()
+            return check_password(raw, encoded)
+
+        with patch("apps.core.services.account_credentials.check_password", side_effect=simultaneous):
+            stage_pending_account_notice(
+                student=result.student, student_password="student-one", parent_password="family-one",
+                origin_type="excel_import", origin_id="synthetic",
+            )
+        self.assertEqual(len(threads), 2)
+        self.assertIn(get_ident(), threads)
+        result.student.refresh_from_db()
+        self.usable(result.user, _decrypt(result.student.pending_account_notice_student_password_ciphertext))
+        self.usable(result.parent.user, _decrypt(result.student.pending_account_notice_parent_password_ciphertext))
+
+    def test_excel_pair_recovers_stale_input_missing_notice_and_unavailable_thread(self):
+        from apps.domains.students.services.account_notice import stage_pending_account_notice
+
+        result = self.create(password="student-one", parent_password="family-one")
+        args = dict(student=result.student, student_password="student-one", parent_password="family-one",
+                    origin_type="excel_import", origin_id="synthetic")
+        with patch("concurrent.futures.ThreadPoolExecutor.submit", side_effect=RuntimeError("unavailable")):
+            stage_pending_account_notice(**args)
+        stage_pending_account_notice(**{**args, "parent_password": "stale"})
+        result.student.refresh_from_db()
+        self.assertEqual(_decrypt(result.student.pending_account_notice_parent_password_ciphertext), "family-one")
+        get_user_model().objects.filter(pk=result.user.pk).update(account_notice_password_ciphertext="")
+        stage_pending_account_notice(**args)
+        result.user.refresh_from_db()
+        self.assertTrue(result.user.account_notice_password_ciphertext)
+        self.assertFalse(PendingPasswordReset.objects.filter(tenant=self.tenant).exists())
+
+    def test_excel_pair_preserves_pending_notice_and_falls_back_after_expiry(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from apps.domains.students.services.account_notice import stage_pending_account_notice
+
+        result = self.create(password="student-one", parent_password="family-one")
+        create_pending_password_reset(result.user, "temporary-student")
+        args = dict(student=result.student, student_password="temporary-student", parent_password="family-one",
+                    origin_type="excel_import", origin_id="synthetic")
+        stage_pending_account_notice(**args)
+        self.assertEqual(_decrypt(result.student.pending_account_notice_student_password_ciphertext), "temporary-student")
+        PendingPasswordReset.objects.filter(user=result.user).update(expires_at=timezone.now() - timedelta(minutes=1))
+        stage_pending_account_notice(**args)
+        self.assertEqual(_decrypt(result.student.pending_account_notice_student_password_ciphertext), "student-one")
+        result.user.refresh_from_db()
+        self.assertTrue(result.user.check_password("student-one"))
+
+    def test_excel_pair_refuses_inactive_locked_user_and_foreign_tenant(self):
+        from apps.core.services.account_credentials import current_notice_pair_matches
+        from apps.domains.students.services.account_notice import stage_pending_account_notice
+
+        result = self.create(password="student-one", parent_password="family-one")
+        self.assertFalse(current_notice_pair_matches(
+            tenant_id=self.tenant.pk + 1, student=result.user, student_password="student-one",
+            parent=result.parent.user, parent_password="family-one",
+        ))
+        get_user_model().objects.filter(pk=result.user.pk).update(is_active=False)
+        with self.assertRaises(ValueError):
+            stage_pending_account_notice(student=result.student, student_password="student-one",
+                                         parent_password="family-one", origin_type="excel_import", origin_id="refused")
+        result.student.refresh_from_db()
+        self.assertNotEqual(result.student.pending_account_notice_origin_id, "refused")
+
+    def test_excel_pair_error_aborts_the_new_accounts(self):
+        from threading import get_ident
+
+        caller = get_ident()
+
+        def verify(raw, encoded):
+            if get_ident() != caller:
+                raise RuntimeError("verification failed")
+            return check_password(raw, encoded)
+
+        accounts = get_user_model().objects.filter(tenant=self.tenant)
+        before = set(accounts.values_list("pk", flat=True))
+        with patch("apps.core.services.account_credentials.check_password", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "verification failed"):
+                self.create(password="student-one", parent_password="family-one",
+                            account_notice_origin_type="excel_import", account_notice_origin_id="synthetic")
+        self.assertEqual(set(accounts.values_list("pk", flat=True)), before)
+
     def test_single_registration_accepts_independent_explicit_passwords_without_trimming(self):
         request = self.factory.post("/api/v1/students/", {"name": "단건학생", "phone": "01077889901", "parent_phone": "01033445566", "initial_password": " student1234 ", "parent_initial_password": " parent5678 ", "school_type": "HIGH", "grade": 1}, format="json")
         request.tenant = self.tenant
@@ -281,6 +377,45 @@ class AccountNoticeCredentialTests(TestCase):
 
 @skipUnless(connection.vendor == "postgresql", "requires PostgreSQL row locks")
 class AccountNoticeLockOrderTests(TransactionTestCase):
+    def test_excel_pair_holds_both_users_and_student_during_verification(self):
+        from django.db import OperationalError
+        from apps.domains.students.models import Student
+        from apps.domains.students.services.account_notice import stage_pending_account_notice
+        from apps.core.services.account_credentials import current_notice_pair_matches
+
+        tenant = Tenant.objects.create(name="동시 등록 QA", code="excel-pair-lock-qa")
+        result = create_student_account(tenant=tenant, password="student-one", parent_password="family-one",
+                                        student_data={"name": "동시등록", "ps_number": "LOCK-PAIR",
+                                                      "phone": "01070001112", "parent_phone": "01080002223"})
+        rows = [(get_user_model(), result.user.pk), (get_user_model(), result.parent.user_id),
+                (Student, result.student.pk)]
+        blocked = []
+
+        def try_other_writer():
+            try:
+                for model, pk in rows:
+                    try:
+                        with transaction.atomic():
+                            model.objects.select_for_update(nowait=True).get(pk=pk)
+                    except OperationalError as exc:
+                        cause = exc.__cause__
+                        blocked.append(getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None))
+            finally:
+                connections.close_all()
+
+        def verify(**kwargs):
+            writer = Thread(target=try_other_writer)
+            writer.start()
+            writer.join(timeout=10)
+            self.assertFalse(writer.is_alive())
+            self.assertEqual(blocked, ["55P03"] * 3)
+            return current_notice_pair_matches(**kwargs)
+
+        with patch("apps.domains.students.services.account_notice.current_notice_pair_matches", side_effect=verify):
+            stage_pending_account_notice(student=result.student, student_password="student-one",
+                                         parent_password="family-one", origin_type="excel_import", origin_id="test")
+        self.assertEqual(len(blocked), 3)
+
     def test_parent_notice_preserves_user_before_student_lock_order(self):
         tenant = Tenant.objects.create(name="계정 잠금 QA", code="password-lock-qa")
         result = create_student_account(tenant=tenant, password_mode="random", parent_password_mode="random", student_data={
