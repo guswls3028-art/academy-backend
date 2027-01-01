@@ -75,8 +75,8 @@ INSTALLED_APPS = [
     "apps.shared",
 ]
 
-if os.environ.get("WORKER_TYPE", "").upper() == "TOOLS":
-    # Explicit Excel session restoration reactivates the existing enrollment fee.
+if os.environ.get("WORKER_TYPE", "").upper() in {"TOOLS", "MESSAGING"}:
+    # Excel restores enrollment fees. Messaging rechecks the original payment before delivery.
     INSTALLED_APPS.append("apps.domains.fees")
 
 # ==================================================

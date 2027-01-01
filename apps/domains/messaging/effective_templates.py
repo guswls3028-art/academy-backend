@@ -63,6 +63,11 @@ def resolve_effective_template_status(config) -> EffectiveTemplateStatus:
         )
     unified_template_type = get_template_type(config.trigger) or ""
     unified_template_id = (get_solapi_template_id(config.trigger) or "").strip()
+    if config.trigger == "payment_complete":
+        from .jsw_receipt import RECEIPT_TEMPLATE_ID, receipt_template_ready
+
+        if receipt_template_ready(config):
+            return EffectiveTemplateStatus(RECEIPT_TEMPLATE_ID, "APPROVED", "unified", unified_template_type)
     if unified_template_id:
         return EffectiveTemplateStatus(
             solapi_template_id=unified_template_id,

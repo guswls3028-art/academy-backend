@@ -7,7 +7,7 @@ from .views.resources import (
     ResourceOpenView, ResourceReadView, ResourceSettingsView,
 )
 from .views.review_chat import (
-    ReviewChatRoomsView, ReviewChatContactsView, ReviewChatDirectView, ReviewChatMessagesView, ReviewChatReadView,
+    ReviewChatSettingsView, ReviewChatRoomsView, ReviewChatContactsView, ReviewChatDirectView, ReviewChatMessagesView, ReviewChatReadView,
 )
 from .views import (
     PostViewSet, AdminPostViewSet, AdminReportsViewSet, CommunityStatsView, CommunityUserBlockView, ScopeNodeViewSet, PostTemplateViewSet,
@@ -40,6 +40,7 @@ urlpatterns = [
     path("posts/<int:post_id>/attachments/<int:att_id>/activity/", ResourceActivityView.as_view(), name="community-resource-activity"),
     path("qna-lectures/", QnaStudentLecturesView.as_view(), name="community-qna-lectures"),
     path("admin/qna-assignments/", QnaAssignmentDirectoryView.as_view(), name="community-qna-assignments"),
+    path("review-chat/settings/", ReviewChatSettingsView.as_view(), name="review-chat-settings"),
     path("review-chat/rooms/", ReviewChatRoomsView.as_view(), name="review-chat-rooms"),
     path("review-chat/contacts/", ReviewChatContactsView.as_view(), name="review-chat-contacts"),
     path("review-chat/direct/", ReviewChatDirectView.as_view(), name="review-chat-direct"),

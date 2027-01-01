@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.domains.community.services import review_chat as chat
+from apps.domains.community.services.review_chat_policy import chat_settings, require_settings_owner
 
 
 MAX_PK = 2**63 - 1
@@ -52,6 +53,18 @@ class ReviewChatContactQuery(serializers.Serializer):
     offset = serializers.IntegerField(min_value=0, max_value=2**31 - 1, required=False)
 
 
+class ReviewChatSettings(serializers.Serializer):
+    version = serializers.IntegerField(min_value=0)
+    allow_group_messages = serializers.BooleanField()
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict) or data.keys() != self.fields.keys():
+            raise serializers.ValidationError({"detail": "단체방 발신 여부와 설정 버전만 보내 주세요."})
+        if type(data["version"]) is not int or type(data["allow_group_messages"]) is not bool:
+            raise serializers.ValidationError({"detail": "설정 버전과 단체방 발신 여부를 확인해 주세요."})
+        return super().to_internal_value(data)
+
+
 class ReviewChatDirectInput(serializers.Serializer):
     member_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1, max_value=MAX_PK), min_length=1, max_length=50,
@@ -92,6 +105,17 @@ class ChatView(APIView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         self.member = chat.actor(request)
+
+
+class ReviewChatSettingsView(ChatView):
+    @extend_schema(responses=ReviewChatSettings)
+    def get(self, request):
+        return Response(chat_settings(self.member))
+
+    @extend_schema(request=ReviewChatSettings, responses=ReviewChatSettings)
+    def put(self, request):
+        require_settings_owner(self.member)
+        return Response(chat_settings(self.member, validated(ReviewChatSettings, request.data)))
 
 
 class ReviewChatRoomsView(ChatView):
