@@ -123,6 +123,45 @@ def test_developer_mail_smoke_uses_verified_api_before_promotion() -> None:
     assert deploy.index("$mailReceipt.Count -ne 1") < deploy.index("run-api-development-smoke.ps1")
 
 
+def test_homework_progress_uses_verified_api_and_requires_one_clean_receipt() -> None:
+    deploy = DEPLOY.read_text(encoding="utf-8-sig")
+    start = deploy.index("docker exec -i academy-api python - <<'PROGRESS_PY'")
+    assert deploy.index("\nMAIL_PY\n") < start < deploy.index("echo DEVELOPMENT_RUNTIME_PASS")
+    program = deploy[start:].split("\n", 1)[1].split("\nPROGRESS_PY", 1)[0]
+    compile(program, "homework-progress-smoke", "exec")
+    assert 'release.endswith("-run-0-0") and find_spec("apps.domains.progress.services.homework_recovery") is None' in program
+    assert "from apps.core.services.homework_progress_development_scenario import run" in program
+    assert 'run(release=release, production_database="__PRODUCTION_DATABASE__")' in program
+    success = "DEVELOPMENT_HOMEWORK_PROGRESS_PASS failures=3 recovered=1 remaining=0"
+    legacy = "DEVELOPMENT_HOMEWORK_PROGRESS_LEGACY_BOOTSTRAP"
+    assert program.index("run(release=") < program.index(success)
+    check = deploy.index("$progressReceipt =")
+    assert deploy.index("$mailReceipt.Count -ne 1") < check < deploy.index("run-api-development-smoke.ps1")
+    # Exercise the real PowerShell predicate without invoking the deployment script or AWS.
+    predicate = deploy[check:deploy.index("Write-Host $progressReceipt[0]", check)]
+    cases = [
+        ("-run-1-1", success, True), ("-run-0-0", legacy, True), ("-run-1-1", legacy, False),
+        ("-run-1-1", "", False), ("-run-1-1", success + "\n" + success, False),
+        ("-run-1-1", success.replace("remaining=0", "remaining=1"), False),
+        ("-run-0-0", success + "\n" + legacy, False),
+    ]
+    command = """
+    $ErrorActionPreference = 'Stop'
+    foreach ($case in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) {
+        $ExpectedReleaseId = 'sha-' + ('a' * 40) + $case[0]
+        $invocation = @{StandardOutputContent = $case[1]}
+        $accepted = $true
+        try {
+    """ + predicate + """
+        } catch { $accepted = $false }
+        if ($accepted -ne $case[2]) { throw 'Unexpected homework receipt decision' }
+    }
+    """
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                            input=json.dumps(cases), encoding="utf-8", errors="replace", capture_output=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_login_uat_cleanup_reuses_exact_owned_development_instance_and_requires_zero_residue() -> None:
     source = LOGIN_UAT_CLEANUP.read_text(encoding="utf-8-sig")
     contract = LOGIN_UAT_CLEANUP_CONTRACT.read_text(encoding="utf-8-sig")
