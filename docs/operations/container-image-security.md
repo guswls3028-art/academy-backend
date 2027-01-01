@@ -5,6 +5,39 @@
 `.github/workflows/v1-build-and-push-latest.yml`과
 `scripts/v1/ecr-critical-scan-gate.py`다.
 
+## 2027-01-01 glibc u6 High 두 건의 한시 수용
+
+2027-01-01 사용자는 환경 설정과 문자 변환에 따른 메모리 손상·코드 실행 위험,
+대상과 기한, 나머지 차단 유지 및 수정 시 회수 조건을 확인하고
+**“두 건만 위 범위·기한으로 허용하고 배포 진행”**이라고 승인했다.
+근거는 같은 날 작업 지침 조정 대화 `01a2cf45-4cef-7653-904a-b924560da43d`의
+해당 문답이다. [High 정책](../ssot/ecr-high-risk-baseline.json)은 공통 기반,
+API, 영상·메시징·AI CPU·Tools 워커 여섯 저장소에서만 아래 두 High를
+정확히 `glibc / 2.41-12+deb13u6`에 한해 수용한다. 저장소별 상한은 2다.
+**2027-01-08 09:00 KST부터 만료**된다. UTC 기준 `expiresOn`은
+`2027-01-07`이며 자동으로 연장하지 않는다.
+
+- [CVE-2026-146837](https://security-tracker.debian.org/tracker/CVE-2026-146837)의
+  경우 언어 설정과 메시지 카탈로그에 대한 제어가 겹치면 서비스 장애나 코드
+  실행 위험이 있다. #1010의 개발자 메일 변경은 언어 환경을 설정하지 않는다.
+- [CVE-2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838)의
+  경우 특정 문자 변환에서 메모리 손상 위험이 있다. 기본 로케일은 해당 조건에
+  해당하지 않으나 문서·미디어 처리 등 네이티브 변환 전체의 비도달성은 미확인이다.
+
+1월 1일 12:31~12:32 KST에 [실패한 #1010 후보](https://github.com/guswls3028-art/academy-backend/actions/runs/52872147227)의
+서비스 다섯 개와 직전 성공 manifest `0a1284260b`의 서비스 다섯 개, 재사용
+기반 `sha256:06445a0b796a5ae2fee515f46bac5e340f79966b968adc5ade98b54f8d4726dd`를
+digest로 재검사했다. 11개 모두 COMPLETE, 위 두 High와 Critical 0건이었다.
+ARM64 이미지 설정은 모두 `appuser`, `LANG=C.UTF-8`이었다. 실행 시 환경
+재설정이나 하위 프로세스까지 강제하는 통제는 아니므로 잔여 위험이 있다.
+
+다른 CVE·패키지·버전, Critical 차단과 glibc 교체·취약 입력 재현 보류는
+유지한다. 새 후보 여섯 digest의 신선한 검사, 격리 개발 실사용과 정리,
+사전 운영 및 임시 인스턴스 종료, 운영 승인·순차 교체·실제 반영 검증은 그대로
+수행한다. 공식 수정판을 적용하는 변경에서 즉시 두 항목을 삭제하고 상한을
+0으로 복원한다. 기반과 다섯 서비스를 다시 빌드해 여섯 검사 결과를 확인한다.
+수정판 적용 전 만료되면 기존 게이트가 배포를 차단한다.
+
 ### OCR 런타임의 ICU 76 의존성 제거
 
 2026-12-26 [후보 검사](https://github.com/guswls3028-art/academy-backend/actions/runs/51908955810)에서
