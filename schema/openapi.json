@@ -21399,6 +21399,9 @@
       },
       "ReviewChatContact": {
         "properties": {
+          "can_send": {
+            "type": "boolean"
+          },
           "member_id": {
             "type": "integer"
           },
@@ -21614,6 +21617,93 @@
           "rooms"
         ],
         "type": "object"
+      },
+      "ReviewChatSettings": {
+        "properties": {
+          "additional_member_ids": {
+            "items": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "staff": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChatSettingsStaff"
+            },
+            "type": "array"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "additional_member_ids",
+          "allow_group_messages",
+          "staff",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReviewChatSettingsInputRequest": {
+        "properties": {
+          "additional_member_ids": {
+            "items": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "additional_member_ids",
+          "allow_group_messages",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReviewChatSettingsStaff": {
+        "properties": {
+          "member_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ReviewChatSettingsStaffRoleEnum"
+          }
+        },
+        "required": [
+          "member_id",
+          "name",
+          "role"
+        ],
+        "type": "object"
+      },
+      "ReviewChatSettingsStaffRoleEnum": {
+        "description": "* `teacher` - teacher\n* `staff` - staff\n* `admin` - admin",
+        "enum": [
+          "teacher",
+          "staff",
+          "admin"
+        ],
+        "type": "string"
       },
       "ReviewExamReport": {
         "properties": {
@@ -41577,6 +41667,80 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewChatReadResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/settings/": {
+      "get": {
+        "operationId": "community_review_chat_settings_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "put": {
+        "operationId": "community_review_chat_settings_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsInputRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsInputRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatSettings"
                 }
               }
             },
