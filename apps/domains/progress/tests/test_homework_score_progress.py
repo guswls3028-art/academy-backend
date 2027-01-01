@@ -240,6 +240,37 @@ class HomeworkScoreProgressTests(TestCase):
         PendingHomeworkProgress.objects.update(due_at=timezone.now() - timedelta(seconds=1))
         call_command("recover_homework_progress", stdout=StringIO())
 
+    def test_second_scan_cannot_bypass_backoff_after_first_attempt_fails(self):
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
+            self._patch(value=90)
+
+        def run_after_competing_attempt(**scope):
+            # Both scans saw the same due revision. The first committed a later retry time.
+            with patch.object(ProgressPipelineService, "apply", side_effect=RuntimeError("interrupted")):
+                self.assertFalse(refresh_pending(**scope))
+            waiting = PendingHomeworkProgress.objects.get()
+            self.assertEqual(waiting.failures, 1)
+            self.assertGreater(waiting.due_at, timezone.now())
+            self.assertFalse(refresh_pending(**scope))
+            self.assertEqual(PendingHomeworkProgress.objects.get().due_at, waiting.due_at)
+            return False
+
+        with patch("apps.domains.progress.management.commands.recover_homework_progress.refresh_pending",
+                   side_effect=run_after_competing_attempt) as competing:
+            self._retry()
+        competing.assert_called_once()
+        self.assertEqual(PendingHomeworkProgress.objects.get().failures, 1)
+        self._retry()
+        self._assert_progress(True)
+
+    def test_new_grade_does_not_wait_for_an_older_revision_backoff(self):
+        with patch.object(ProgressPipelineService, "apply", side_effect=RuntimeError("interrupted")):
+            self._patch(value=0)
+        self.assertGreater(PendingHomeworkProgress.objects.get().due_at, timezone.now())
+        self._patch(value=90)
+        self.assertFalse(PendingHomeworkProgress.objects.exists())
+        self._assert_progress(True)
+
     def test_commit_without_callback_and_out_of_order_edit(self):
         self._patch(value=90)
         with patch("apps.domains.progress.services.homework_recovery.refresh_pending") as stopped:

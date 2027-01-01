@@ -64,7 +64,9 @@ def refresh_pending(*, tenant_id: int, enrollment_id: int, session_id: int, revi
         row = claimable_revisions().filter(
             tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id, revision=revision,
         ).first()
-        if row is None:
+        # A competing attempt can defer the same revision after the scan releases
+        # its locks. A new grade sets a new revision and is immediately due.
+        if row is None or row.due_at > timezone.now():
             return False
         try:
             # A nested transaction keeps partial projections and notification
