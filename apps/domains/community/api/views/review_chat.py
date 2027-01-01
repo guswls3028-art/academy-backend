@@ -25,6 +25,7 @@ class ReviewChatRoomData(serializers.Serializer):
     title = serializers.CharField()
     lecture_id = serializers.IntegerField(allow_null=True)
     peer_role = serializers.CharField(allow_null=True)
+    can_send = serializers.BooleanField(required=False)
     last_message = ReviewChatMessageData(allow_null=True)
     unread_count = serializers.IntegerField()
 

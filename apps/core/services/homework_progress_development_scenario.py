@@ -7,9 +7,9 @@ from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import transaction
+from django.db.models.functions import Now
 from django.test import TestCase
 from django.urls import resolve
-from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.core.management.commands.verify_development_wrong_notes import check_boundary
@@ -91,7 +91,7 @@ class _Grade:
     def retry(self, *, recovered=0, alert=False):
         # The cron normally scans every tenant. Restrict BOTH selection and its aggregate
         # to the disposable scope in this one-off process, including repeated retries.
-        self.pending.update(due_at=timezone.now())
+        self.pending.update(due_at=Now())
         output = StringIO()
         with (patch.object(PendingHomeworkProgress.objects, "get_queryset", return_value=self.pending),
               TestCase.captureOnCommitCallbacks(execute=True)):

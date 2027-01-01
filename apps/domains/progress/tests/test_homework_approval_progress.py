@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.db import connection, transaction
+from django.db.models.functions import Now
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -485,6 +486,8 @@ class HomeworkApprovalProgressTests(TestCase):
         with patch("apps.domains.progress.services.clinic_resolution_service._send_resolution_notification") as notice:
             with self.captureOnCommitCallbacks(execute=True):
                 self.assertFalse(refresh_pending(**first))
+                self.assertFalse(refresh_pending(**{**first, "revision": pending.revision}))
+                PendingHomeworkProgress.objects.filter(pk=pending.pk).update(due_at=Now())
                 self.assertTrue(refresh_pending(**{**first, "revision": pending.revision}))
                 self.assertFalse(refresh_pending(**{**first, "revision": pending.revision}))
             notice.assert_not_called()

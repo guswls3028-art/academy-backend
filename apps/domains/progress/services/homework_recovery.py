@@ -8,6 +8,7 @@ from typing import Iterable
 
 from django.db import connection, transaction
 from django.db.models import F, Q
+from django.db.models.functions import Now
 from django.http import Http404
 from django.utils import timezone
 
@@ -42,7 +43,7 @@ def record_pending(*, tenant_id: int, enrollment_ids: Iterable[int], session_id:
     if not ids:
         return
     scope = dict(tenant_id=tenant_id, session_id=session_id)
-    rows = [PendingHomeworkProgress(**scope, enrollment_id=pk) for pk in ids]
+    rows = [PendingHomeworkProgress(**scope, enrollment_id=pk, due_at=Now()) for pk in ids]
     # Keep the oldest pending timestamp and failure count on replacement.
     PendingHomeworkProgress.objects.bulk_create(
         rows, batch_size=500, update_conflicts=True,
@@ -70,8 +71,11 @@ def refresh_pending(*, tenant_id: int, enrollment_id: int, session_id: int, revi
     with transaction.atomic():
         # Acquire both locks without waiting behind a concurrent grade, clinic
         # decision or worker. A skipped revision remains visible to the next scan.
+        # A competing attempt can defer the same revision after the scan releases
+        # its locks. Use the database clock for both writers and both claim paths.
         row = claimable_revisions().filter(
             tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id, revision=revision,
+            due_at__lte=Now(),
         ).first()
         if row is None:
             return False
@@ -99,6 +103,6 @@ def refresh_pending(*, tenant_id: int, enrollment_id: int, session_id: int, revi
                 tenant_id, enrollment_id, session_id, revision,
             )
             delay = min(300, 15 * 2 ** min(row.failures, 5))
-            pending.update(failures=F("failures") + 1, due_at=timezone.now() + timedelta(seconds=delay))
+            pending.update(failures=F("failures") + 1, due_at=Now() + timedelta(seconds=delay))
             return False
     return True
