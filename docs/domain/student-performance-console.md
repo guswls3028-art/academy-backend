@@ -24,9 +24,30 @@
   여러 차시에 연결된 시험은 유형만 유지하고, 특정 차시 ID·제목·순서·날짜는
   하나를 임의 선택하지 않고 `null`로 반환한다.
 
-현재 `Result`는 차시 외래키를 직접 갖지 않으므로 `(시험, 결과 수강 강의)`의 차시
-연결이 분류 근거다. 한 시험을 두 유형에 함께 연결해야 한다면 결과 단위 차시를 저장하는
-별도 데이터 계약을 먼저 도입해야 한다.
+현재 `Result`는 차시 외래키를 직접 갖지 않으므로 `(시험, 결과 수강 강의)`의 **현재**
+연결이 분류 근거다. 연결을 옮기면 과거 점수의 표시도 달라질 수 있다. 정규와 보강에
+공유한 88점 한 건은 전체 1건, 정규 0건, 보강 0건, 구분 필요 1건이다.
+
+### 시험 공유와 응시가 확정되는 시점
+
+시험·수강별 대표 응시는 최대 하나이고 대표 결과도 하나다. 재시험이나 대표 변경이
+가능하므로 실제 실시 근거를 보존할 단위는 개별 `ExamAttempt`다. 아래는 현재 저장
+경계다. 어느 경로에서도 화면을 연 사실만으로 실시 차시를 확정하지 않는다.
+
+| 경로 | 응시와 성적이 저장되는 시점 | 현재 확인할 수 있는 범위 |
+|---|---|---|
+| 시험 공유 | `ExamLectureAssignmentView.post`에서 차시 연결과 응시 대상을 추가한다. 배정만으로 응시나 성적은 생기지 않는다. | 같은 시험지를 여러 차시에 배정할 수 있다. 동시에 실시했는지는 알 수 없다. |
+| 일반 재시험 | `ExamAttemptService.create_for_submission`에서 응시 제한을 확인하고 새 대표를 정한다. 채점 동기화에서 완료 상태와 `Result.attempt_id`를 저장한다. | 최초 응시와 재응시는 별개다. 기존 응시로 대표를 다시 바꿀 수도 있다. |
+| 클리닉 재응시 | `ClinicRemediationService.submit_exam_retake`에서 직접 점수를 저장하면 제출 없는 비대표 응시가 생긴다. 대표 점수는 그대로다. | 클리닉 사유의 차시와 재응시 차시는 다를 수 있다. 클리닉 연결도 삭제될 수 있다. |
+| OMR | `grade_omr_submission_if_ready`에서 학생·답안·채점 준비를 검사한다. 수동 검토 중에는 확정하지 않는다. 채점 동기화에서 해당 제출과 호환되는 응시를 재사용하거나 생성한다. | `OmrUploadBatchItem`으로 추적할 수 있는 `batch.session_id`는 선택적 업로드 차시다. |
+| 수동 채점·엑셀 | 총점 수정, `apply_manual_grading`, `apply_exam_result_import`가 기존 응시를 사용하거나 제출 ID 0인 응시를 생성한다. 비대표 최초 점수의 수정과 대표 변경은 별개다. | 편집 범위와 실시 차시를 구별한다. 미응시도 완료 행을 가질 수 있다. |
+| 온라인 제출 | `create_online_exam_submission`이 접수하고 채점 후 `sync_result_from_exam_submission`이 결과를 반영한다. 중복 요청은 기존 제출을 사용한다. | `Submission.meta.student_entry_session_id`는 확인된 진입 차시다. 생략될 수 있고 성적 수강과 다를 수 있다. |
+
+제출 화면의 `submission_exam_contexts`가 찾는 진입·업로드 근거와 성적 콘솔의
+유형 분류를 구별한다. 현재 연결이나 대표 변경만으로 과거 개별 응시에 차시를 소급해
+기록하지 않는다. 검증은 `apps/domains/results/tests/`의 `test_student_performance_console.py`,
+`test_online_submission_idempotency.py`, `test_manual_score_assignment_guard.py`와
+클리닉·OMR·엑셀의 재응시 및 미응시 회귀 테스트를 함께 사용한다.
 
 ## API 계약
 
@@ -74,6 +95,14 @@ JOIN하지만 잠금 대상에는 넣지 않는다. 따라서 PostgreSQL의 null
   - 390px에서는 기존 반응형 라우팅에 따라 선생 모바일 학생 상세 추이 검증
 
 ## Generic progress write boundary
+
+강의의 진도 정책이 없으면 첫 계산에서 정책을 만든다. 관리자 화면에서 새 정책을
+직접 추가할 때도 동일하게 시험과 과제의 기본 시작은 정규 1차시다. 진도 계산은
+다른 시작값을 명시한 정책이나 기존 2차시 시작 정책을 덮어쓰지 않는다. 보강은
+정규 차시 순서에 넣지 않는다. 이 변경으로 기존 점수·진도를 다시 계산하지 않는다.
+시작값이 달라 보이면 먼저 저장된 강의별 정책을 확인한다. 일괄 보정 명령으로
+기존 2차시 설정을 바꾸지 않는다. 첫 차시 시험 미응시와 기존 정책 보존은
+`apps/domains/progress/tests/test_drift_and_resolution.py`에서 확인한다.
 
 `ProgressPolicy`, `SessionProgress`, `LectureProgress`, `RiskLog`의 일반 API는
 tenant 안의 현재 상태를 조회하는 용도다. 정책 적용·수업 진행·위험 판정은 각 owning

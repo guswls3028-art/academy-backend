@@ -49,6 +49,50 @@ class SharedExamTargetScopeTest(TestCase, ClinicTestMixin):
         self.lec_session = self.data["lec_session"]
         self.lecture = self.data["lecture"]
 
+    def test_new_policy_starts_match_first_calculation(self):
+        automatic = SessionProgressCalculator._get_or_create_policy(self.lec_session)
+        self.assertEqual((automatic.exam_start_session_order, automatic.homework_start_session_order), (1, 1))
+        # The admin add form uses the model defaults, even before a first calculation.
+        new_lecture = self.make_lecture(self.tenant, title="New")
+        new_session = self.make_lecture_session(new_lecture)
+        new_policy = ProgressPolicy.objects.create(lecture=new_lecture)
+        new_policy.refresh_from_db()
+        self.assertEqual((new_policy.exam_start_session_order, new_policy.homework_start_session_order), (1, 1))
+        self.assertEqual(SessionProgressCalculator._get_or_create_policy(new_session).pk, new_policy.pk)
+        self.assertTrue(SessionProgressCalculator.homework_in_range(new_session, new_policy))
+        self.assertEqual((automatic.video_required_rate, automatic.exam_pass_score,
+                          automatic.exam_aggregate_strategy, automatic.exam_pass_source,
+                          automatic.homework_pass_type), (90, 60.0, "MAX", "EXAM", "TEACHER_APPROVAL"))
+        exam = Exam.objects.create(tenant=self.tenant, title="First", pass_score=60, max_score=100)
+        exam.sessions.add(self.lec_session)
+        ExamEnrollment.objects.create(exam=exam, enrollment=self.target_enrollment)
+        first = SessionProgressCalculator.calculate(
+            enrollment_id=self.target_enrollment.pk, session=self.lec_session,
+            attendance_type="offline", homework_submitted=False,
+        )
+        first.refresh_from_db()
+        self.assertFalse(first.exam_passed)
+
+    def test_saved_second_session_start_is_not_reset_by_first_calculation(self):
+        saved = ProgressPolicy.objects.create(
+            lecture=self.lecture, exam_start_session_order=2, homework_start_session_order=2,
+            homework_pass_type=ProgressPolicy.HomeworkPassType.SUBMIT,
+        )
+        before = ProgressPolicy.objects.values().get(pk=saved.pk)
+        exam = Exam.objects.create(tenant=self.tenant, title="First", pass_score=60, max_score=100)
+        exam.sessions.add(self.lec_session)
+        ExamEnrollment.objects.create(exam=exam, enrollment=self.target_enrollment)
+        row = SessionProgressCalculator.calculate(
+            enrollment_id=self.target_enrollment.pk, session=self.lec_session,
+            attendance_type="offline", homework_submitted=False,
+        )
+        row.refresh_from_db()
+        self.assertTrue(row.exam_passed)
+        self.assertTrue(row.homework_passed)
+        second = self.make_lecture_session(self.lecture, order=2, title="Second")
+        self.assertTrue(SessionProgressCalculator.homework_in_range(second, saved))
+        self.assertEqual(ProgressPolicy.objects.values().get(pk=saved.pk), before)
+
     def test_non_target_exam_does_not_fail_progress_or_create_clinic(self):
         target_exam = Exam.objects.create(
             tenant=self.tenant,
