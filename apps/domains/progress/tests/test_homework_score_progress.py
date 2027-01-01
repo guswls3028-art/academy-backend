@@ -251,7 +251,9 @@ class HomeworkScoreProgressTests(TestCase):
             waiting = PendingHomeworkProgress.objects.get()
             self.assertEqual(waiting.failures, 1)
             self.assertGreater(waiting.due_at, timezone.now())
-            self.assertFalse(refresh_pending(**scope))
+            with patch("apps.domains.progress.services.homework_recovery.timezone") as other_host:
+                other_host.now.return_value = waiting.due_at + timedelta(minutes=1)
+                self.assertFalse(refresh_pending(**scope))
             self.assertEqual(PendingHomeworkProgress.objects.get().due_at, waiting.due_at)
             return False
 

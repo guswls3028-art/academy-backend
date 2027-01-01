@@ -5,6 +5,7 @@ from time import monotonic
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, transaction
 from django.db.models import Count, Max, Min
+from django.db.models.functions import Now
 from django.utils import timezone
 
 from apps.domains.progress.models import PendingHomeworkProgress
@@ -22,7 +23,7 @@ class Command(BaseCommand):
         # Don't let a locked first page starve other tenants. Release the scan
         # locks immediately, then recheck each revision in its own transaction.
         with transaction.atomic():
-            batch = list(claimable_revisions().filter(due_at__lte=timezone.now()).order_by(
+            batch = list(claimable_revisions().filter(due_at__lte=Now()).order_by(
                 "due_at", "pk",
             ).only("tenant_id", "session_id", "revision", "enrollment__id")[:50])
         recovered = errors = 0

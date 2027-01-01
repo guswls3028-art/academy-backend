@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from django.db import connection, transaction
 from django.db.models import F, Q
+from django.db.models.functions import Now
 from django.http import Http404
 from django.utils import timezone
 
@@ -40,7 +41,7 @@ def record_pending(*, tenant_id: int, enrollment_id: int, session_id: int) -> No
     revision = uuid4()
     scope = dict(tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id)
     PendingHomeworkProgress.objects.update_or_create(
-        **scope, defaults={"revision": revision, "due_at": timezone.now()},
+        **scope, defaults={"revision": revision, "due_at": Now()},
     )
     if not _consistent_scope(**scope):
         raise Http404
@@ -61,12 +62,13 @@ def refresh_pending(*, tenant_id: int, enrollment_id: int, session_id: int, revi
     with transaction.atomic():
         # Acquire both locks without waiting behind a concurrent grade, clinic
         # decision or worker. A skipped revision remains visible to the next scan.
+        # A competing attempt can defer the same revision after the scan releases
+        # its locks. Use the database clock for both writers and both claim paths.
         row = claimable_revisions().filter(
             tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id, revision=revision,
+            due_at__lte=Now(),
         ).first()
-        # A competing attempt can defer the same revision after the scan releases
-        # its locks. A new grade sets a new revision and is immediately due.
-        if row is None or row.due_at > timezone.now():
+        if row is None:
             return False
         try:
             # A nested transaction keeps partial projections and notification
@@ -92,6 +94,6 @@ def refresh_pending(*, tenant_id: int, enrollment_id: int, session_id: int, revi
                 tenant_id, enrollment_id, session_id, revision,
             )
             delay = min(300, 15 * 2 ** min(row.failures, 5))
-            pending.update(failures=F("failures") + 1, due_at=timezone.now() + timedelta(seconds=delay))
+            pending.update(failures=F("failures") + 1, due_at=Now() + timedelta(seconds=delay))
             return False
     return True
