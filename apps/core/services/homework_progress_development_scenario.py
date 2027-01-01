@@ -1,8 +1,9 @@
-"""Exercise quick grades and the production retry command on a rollback-only QA scope."""
+"""Exercise homework writes and the production retry command on a rollback-only QA scope."""
 from io import StringIO
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import transaction
@@ -18,7 +19,9 @@ from apps.domains.homework.models import HomeworkAssignment
 from apps.domains.homework_results.models import Homework, HomeworkScore
 from apps.domains.lectures.models import Lecture, Session
 from apps.domains.parents.models import Parent
-from apps.domains.progress.models import ClinicLink, LectureProgress, PendingHomeworkProgress, ProgressPolicy, SessionProgress
+from apps.domains.progress.models import (
+    AssessmentCorrection, ClinicLink, LectureProgress, PendingHomeworkProgress, ProgressPolicy, SessionProgress,
+)
 from apps.domains.progress.services import clinic_resolution_service, homework_recovery, progress_pipeline
 from apps.domains.results.models import ScoreEditDraft
 from apps.domains.students.models import Student
@@ -142,6 +145,77 @@ class _Grade:
                      "student or selected parent view drift")
         return saved.pk, saved.updated_at, targets
 
+    def interrupted_edit(self, path, payload, *, passed):
+        with (patch.object(progress_pipeline.ProgressPipelineService, "apply",
+                           side_effect=RuntimeError("QA interrupted projection")) as apply,
+              patch.object(homework_recovery.logger, "exception"), TestCase.captureOnCommitCallbacks(execute=True)):
+            self.request("patch", path, self.teacher, payload, HTTP_X_SCORE_EDITOR_CLIENT=self.tenant.code,
+                         HTTP_X_SCORE_SESSION_ID=str(self.session.pk))
+        _require(apply.call_count == 1 and self.pending.get().failures == 1, "edit did not record one failure")
+
+        def originals():
+            return (
+                list(HomeworkScore.objects.filter(homework=self.homework, enrollment=self.enrollment).values()),
+                list(AssessmentCorrection.objects.filter(**self.scope).values()),
+            )
+
+        before = originals()
+        self.retry(recovered=1)
+        self.retry()
+        progress = SessionProgress.objects.get(enrollment=self.enrollment, session=self.session)
+        aggregate = LectureProgress.objects.get(enrollment=self.enrollment)
+        _require(before == originals() and not self.pending.exists(), "retry replayed a teacher edit")
+        _require(progress.homework_passed == passed and progress.completed == passed
+                 and aggregate.completed_sessions == int(passed) and not progress.homework_submitted,
+                 "retry did not project the latest paper decision")
+        return before
+
+    def exercise_edits(self, send):
+        # Separate savepoints let each real PATCH start with an independent original.
+        with transaction.atomic():
+            ProgressPolicy.objects.filter(lecture=self.session.lecture).update(
+                homework_pass_type=ProgressPolicy.HomeworkPassType.TEACHER_APPROVAL,
+            )
+            expected = None
+            for completed in (True, False):
+                scores, decisions = self.interrupted_edit(
+                    f"/api/v1/results/admin/sessions/{self.session.pk}/score-correction/",
+                    {"enrollment_id": self.enrollment.pk, "source_type": "homework", "source_id": self.homework.pk,
+                     "completed": completed, "note": "QA paper", "expected_updated_at": expected},
+                    passed=completed,
+                )
+                _require(not scores and len(decisions) == 1 and decisions[0]["completed"] == completed,
+                         "teacher decision created a grade or lost its value")
+                # Only the original approval resolves a clinic link. Revocation and retries must not notify.
+                _require(send.call_count == 1 and send.call_args.kwargs["enrollment_id"] == self.enrollment.pk,
+                         "missing or repeated teacher resolution notice")
+                if completed:
+                    _require(ClinicLink.objects.filter(
+                        **self.scope, pk=send.call_args.kwargs["link_id"], source_type="homework",
+                        source_id=self.homework.pk, resolved_at__isnull=False,
+                    ).exists(), "teacher notice refers to a different clinic link")
+                expected = decisions[0]["updated_at"].isoformat()
+                submissions = apps.get_model("submissions", "Submission").objects.filter(enrollment=self.enrollment)
+                _require(not submissions.exists(), "teacher decision created a submission")
+            transaction.set_rollback(True)
+        send.reset_mock()
+        with transaction.atomic():
+            self.save(90)
+            score_id, _, _ = self.verify(90)
+            policy = f"/api/v1/homeworks/{self.homework.pk}/"
+            for path, payload in (
+                (f"/api/v1/homework/scores/{score_id}/", {"score": 0}),
+                (policy, {"cutline_value": 95}),
+                (policy, {"max_score": 200}),
+            ):
+                with transaction.atomic():
+                    scores, _ = self.interrupted_edit(path, payload, passed=False)
+                    _require(len(scores) == 1 and scores[0]["score"] == payload.get("score", 90)
+                             and not scores[0]["passed"], "unexpected grade after edit")
+                    self.compare()
+                    transaction.set_rollback(True)
+            transaction.set_rollback(True)
+
     def exercise(self):
         with patch.object(homework_recovery, "refresh_pending", wraps=homework_recovery.refresh_pending) as first:
             self.save(90)
@@ -176,7 +250,9 @@ def run(*, release, production_database):
         with (transaction.atomic(), patch.object(clinic_resolution_service, "send_clinic_resolution_notification") as send):
             tenant = Tenant.objects.create(code=code, name="QA Homework")
             tenant_id = tenant.pk
-            _Grade(tenant).exercise()
+            grade = _Grade(tenant)
+            grade.exercise_edits(send)
+            grade.exercise()
             _require(not send.called, "unexpected notification")
             transaction.set_rollback(True)
     finally:
@@ -184,6 +260,7 @@ def run(*, release, production_database):
             Tenant.objects.filter(code=code).exists() or User.objects.filter(tenant_id=tenant_id).exists()
             or Student.objects.filter(tenant_id=tenant_id).exists() or Lecture.objects.filter(tenant_id=tenant_id).exists()
             or HomeworkScore.objects.filter(homework__tenant_id=tenant_id).exists()
+            or AssessmentCorrection.objects.filter(tenant_id=tenant_id).exists()
             or PendingHomeworkProgress.objects.filter(tenant_id=tenant_id).exists()
             or ClinicLink.objects.filter(tenant_id=tenant_id).exists()
         ):

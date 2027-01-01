@@ -6,7 +6,7 @@ from django.test import TestCase
 from apps.core.models import Tenant, User
 from apps.core.services import homework_progress_development_scenario as scenario
 from apps.domains.homework_results.models import HomeworkScore
-from apps.domains.progress.models import ClinicLink, LectureProgress, PendingHomeworkProgress, SessionProgress
+from apps.domains.progress.models import AssessmentCorrection, ClinicLink, LectureProgress, PendingHomeworkProgress, SessionProgress
 
 
 class HomeworkProgressDevelopmentTests(TestCase):
@@ -29,7 +29,21 @@ class HomeworkProgressDevelopmentTests(TestCase):
         self.assertEqual(Tenant.objects.get().pk, tenant.pk)
         self.assertEqual(SessionProgress.objects.get().enrollment_id, other.enrollment.pk)
         self.assertFalse(User.objects.exclude(tenant=tenant).exists())
-        for model in (HomeworkScore, ClinicLink, LectureProgress):
+        for model in (HomeworkScore, AssessmentCorrection, ClinicLink, LectureProgress):
+            self.assertFalse(model.objects.exists())
+
+    def test_replayed_resolution_notice_fails_and_rolls_back_unscored_decision(self):
+        notify = scenario.clinic_resolution_service._send_resolution_notification
+
+        def duplicate(*args):
+            notify(*args)
+            notify(*args)
+
+        with (patch.object(scenario, "check_boundary"),
+              patch.object(scenario.clinic_resolution_service, "_send_resolution_notification", side_effect=duplicate),
+              self.assertRaisesRegex(CommandError, "repeated teacher resolution notice")):
+            scenario.run(**self.options)
+        for model in (Tenant, User, HomeworkScore, AssessmentCorrection, ClinicLink, PendingHomeworkProgress):
             self.assertFalse(model.objects.exists())
 
     def test_missing_alert_aborts_and_rolls_back_entire_scenario(self):
