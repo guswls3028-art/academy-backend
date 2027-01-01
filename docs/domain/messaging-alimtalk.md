@@ -25,11 +25,11 @@
 | **clinic_info** | `[클리닉 안내]` | 학원이름/학생이름/장소/날짜/시간 | `#{선생님메모}` |
 | **clinic_change** | `[일정 변경 안내]` | 학원이름/학생이름/기존일정/변동사항/수정자 | `#{선생님메모}` |
 | NONE notice_withdrawal | `[HakwonPlus] 퇴원 처리 완료` | 학원명/학생이름2 | **없음** (시스템 안내) |
-| NONE notice_payment | `[HakwonPlus] 결제 완료 안내` | 학원명/학생이름2/사이트링크 | **없음** (시스템 안내) |
+| NONE notice_payment | `학원 수납 결제 완료 안내` (정성원영어 신규 완납) | 학원명/학생이름2/사이트링크 | **없음** (시스템 안내) |
 
 성적 관련 안내 → score 봉투. 클리닉 관련 → clinic_info 봉투. 출석·시험 일정·과제 안내 → attendance 봉투. 클리닉 일정 변경/취소 → clinic_change 봉투. **ITEM_LIST의 편지(`#{선생님메모}`)는 자유 입력하며 치환 후 알림톡 전체 길이 제한이 적용된다.** NONE 봉투는 카카오 승인 본문 고정이라 편지 영역이 없다.
 
-2026-07-08 Solapi 실등록 감사 기준 `notice_payment` 기존 SID는 provider 목록에 없어 현재 fail-closed다. 논리 매핑은 유지하지만 실제 승인 SID가 복구되기 전까지 결제 알림톡은 발송하지 않는다.
+일반 `notice_payment`의 기존 SID는 폐기 상태로 유지한다. [정성원영어 신규 완납 안내](../ssot/messaging-policy.md#정성원영어-신규-완납-안내)는 별도 승인한 공용 채널 양식을 사용한다. 수동 발송·납부 예정·타 학원에는 노출하지 않는다.
 
 ### 영구 금지 패턴 (응답/제안/백로그에 떠오르면 즉시 멈춤)
 
@@ -234,7 +234,7 @@
 | `exam_score_published` | score | manual (정책: 저장≠발송) | "[성적표 안내]" prefix 의미 일치 |
 | `monthly_report_generated` | score | manual | ⚠️ 월간 집계를 강의명/차시명 단일 변수에 매핑 — 의미 약함 |
 | `withdrawal_complete` | notice_withdrawal | manual | NONE 고정 본문 시스템 안내 |
-| `payment_complete` | notice_payment | manual | NONE 고정 본문 시스템 안내. 2026-07-08 현재 provider SID 누락으로 fail-closed |
+| `payment_complete` | notice_payment | 정성원영어 자동 전용 | 신규 완납에만 승인한 NONE 고정 본문 |
 | `payment_due_days_before` | notice_payment | manual | NONE 고정 본문 시스템 안내. 2026-07-08 현재 provider SID 누락으로 fail-closed |
 
 ### 의도적으로 매핑 제외된 트리거 (`alimtalk_content_builders.py` 주석)

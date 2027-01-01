@@ -198,6 +198,15 @@ class ProgramUpdateSerializer(serializers.ModelSerializer):
         locked = Program.objects.select_for_update().get(
             pk=instance.pk, tenant_id=instance.tenant_id,
         )
+        if "feature_flags" in validated_data:
+            # Operational cutover is never writable via a branding/preferences update.
+            flags = validated_data["feature_flags"]
+            current = locked.feature_flags if isinstance(locked.feature_flags, dict) else {}
+            key = "jsw_receipt_enabled_since"
+            if key in flags and (key not in current or flags[key] != current[key]):
+                raise serializers.ValidationError({"feature_flags": "수납 안내 시작 시각은 변경할 수 없습니다."})
+            if key in current:
+                flags[key] = current[key]
         if "ui_config" in validated_data:
             from apps.core.services.student_home import HOME_KEY
 

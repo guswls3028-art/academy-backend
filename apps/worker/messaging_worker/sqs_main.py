@@ -117,6 +117,7 @@ _NON_RETRYABLE_SEND_FAILURES = (
     "clinic_booking_closed",
     "grade_homework_review_changed",
     "weekly_guide_recipient_changed",
+    "payment_receipt_changed",
     "class_attendance_recipient_changed",
     "recipient_contact_changed",
     "observer_delivery_changed",
@@ -212,7 +213,7 @@ def _worker_tenant_binding_error(data: dict) -> str:
             if expected_key != str(data.get("business_idempotency_key") or ""):
                 return "invalid_business_idempotency_key"
         return ""
-    if bool(getattr(settings, "MESSAGING_TENANT_BINDING_ENFORCED", False)):
+    if data.get("event_type") == "payment_complete" or bool(getattr(settings, "MESSAGING_TENANT_BINDING_ENFORCED", False)):
         return "missing_tenant_binding_signature"
     return ""
 
@@ -372,6 +373,11 @@ def _allowed_common_template_ids(event_type: str) -> set[str]:
     }
     if trigger == "manual_send" or trigger.startswith("manual_"):
         return unified_ids
+
+    if trigger == "payment_complete":
+        from apps.domains.messaging.jsw_receipt import RECEIPT_TEMPLATE_ID
+
+        return {RECEIPT_TEMPLATE_ID}
 
     unified_type = get_template_type(trigger)
     if unified_type:
@@ -1421,6 +1427,13 @@ def main() -> int:
                         from apps.support.messaging.student_dependencies import assert_current_delivery_contact
                         from apps.domains.messaging.observers import assert_current_observer_delivery
 
+                        from apps.domains.messaging.jsw_receipt import RECEIPT_TEMPLATE_ID, assert_current_receipt
+
+                        if event_type_msg == "payment_complete" or template_id == RECEIPT_TEMPLATE_ID or template_id_msg == RECEIPT_TEMPLATE_ID:
+                            assert_current_receipt(
+                                data, business_tenant_id, business_key, channel_source=channel_source,
+                                pf_id=pf_id, template_id=template_id,
+                            )
                         assert_current_observer_delivery(data, tenant_id=business_tenant_id, business_key=business_key)
                         assert_current_delivery_contact(data, business_tenant_id=business_tenant_id)
                         if data.get("event_type") == "clinic_reservation_created":
