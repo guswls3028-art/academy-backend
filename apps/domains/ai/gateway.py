@@ -35,11 +35,11 @@ def _publish_after_commit(job: AIJob, job_model) -> None:
         except Exception:
             logger.exception("AI_PUBLISH_FAILURE_STATE_UNCONFIRMED | job_id=%s", job.id)
             return
-        _cleanup_publish_failure_artifact(job)
+        _cleanup_publish_failure_artifact(job, job_model=job_model)
         _propagate_publish_failure(job_model, str(e))
 
 
-def _cleanup_publish_failure_artifact(job: AIJob) -> None:
+def _cleanup_publish_failure_artifact(job: AIJob, *, job_model=None) -> None:
     """Delete narrowly owned uploads when a job never reaches a worker."""
     job_type = (job.type or "").strip().lower()
     payload = job.payload if isinstance(job.payload, dict) else {}
@@ -68,7 +68,7 @@ def _cleanup_publish_failure_artifact(job: AIJob) -> None:
             )
         return
 
-    if job_type != "excel_parsing" or job.source_domain != "enrollment":
+    if job_type != "excel_parsing" or job.source_domain not in ("enrollment", "students"):
         return
 
     file_key = str(payload.get("file_key") or "").strip()
@@ -80,6 +80,18 @@ def _cleanup_publish_failure_artifact(job: AIJob) -> None:
             rf"excel/{re.escape(tenant_id)}/[0-9a-f]{{32}}\.xlsx",
             file_key,
         )
+    ):
+        return
+
+    # A student import owns only the fresh, source-less upload bound to this
+    # committed job. Other student jobs and reruns must retain their inputs.
+    if job.source_domain == "students" and not (
+        job.source_id is None and "lecture_id" not in payload and "session_id" not in payload
+        and getattr(job_model, "job_id", None) == job.id
+        and getattr(job_model, "source_domain", None) == job.source_domain
+        and job_model.source_id is None and job_model.tenant_id == tenant_id
+        and job_model.idempotency_key == f"excel:{file_key}"
+        and job_model.payload == payload
     ):
         return
 
@@ -95,7 +107,7 @@ def _cleanup_publish_failure_artifact(job: AIJob) -> None:
         delete_object_r2_excel(key=file_key)
     except Exception:
         logger.warning(
-            "Enrollment Excel cleanup failed after publish failure: job_id=%s",
+            "Excel cleanup failed after publish failure: job_id=%s",
             job.id,
             exc_info=True,
         )

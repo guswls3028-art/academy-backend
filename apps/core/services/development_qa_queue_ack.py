@@ -18,7 +18,7 @@ ACTION = "development.qa.sqs.ack"
 WORKERS = {"question_segmentation": "CPU", "matchup_index_exam": "CPU", "wrong_note_pdf_generation": "TOOLS"}
 CURRENT_WORKERS = {**WORKERS, "teacher_draft": "CPU"}
 # Existing frontend QA inventories can contain older jobs without receipts.
-_BACKEND_ONLY = {"problem_studio_transcription": "CPU", "problem_review_analysis": "CPU"}
+_BACKEND_ONLY = {"problem_studio_transcription": "CPU", "problem_review_analysis": "CPU", "excel_parsing": "TOOLS"}
 _BACKEND_WORKERS = {**CURRENT_WORKERS, **_BACKEND_ONLY}
 QUEUES = {"CPU": "academy-v1-development-ai-queue", "TOOLS": "academy-v1-development-tools-queue"}
 RELEASE = re.compile(r"sha-[0-9a-f]{40}-run-[0-9]+-[0-9]+|manual-sha256-[0-9a-f]{64}")

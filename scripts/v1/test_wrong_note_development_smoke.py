@@ -54,6 +54,7 @@ class WrongNoteDevelopmentReleaseContract(unittest.TestCase):
     def test_both_hwpx_form_modes_and_journal_require_four_distinct_receipts(self):
         controller = (self.root / "scripts/v1/run-wrong-note-development-smoke.ps1").read_text(encoding="utf-8")
         self.assertIn("@($receipt.jsw.acknowledged_form_jobs | Sort-Object -Unique).Count -ne 4", controller)
+        self.assertIn("@($receipt.jsw.acknowledged_excel_roster | Where-Object { $_ } | Sort-Object -Unique).Count -ne 3", controller)
 
     def test_recovery_is_independent_of_candidate_promotion(self):
         controller = (self.root / "scripts/v1/run-wrong-note-development-smoke.ps1").read_text(encoding="utf-8")

@@ -113,6 +113,35 @@ class EnrollmentExcelPublishFailureCleanupTests(TestCase):
         self.assertEqual(job.status, "FAILED")
         self.assertIsNotNone(job.completed_at)
 
+    @patch("apps.infrastructure.storage.r2.delete_object_r2_excel")
+    @patch("apps.domains.ai.gateway.publish_job", return_value=False)
+    def test_student_roster_rejection_requires_its_exact_upload_identity(self, publish, delete):
+        key = "excel/17/0123456789abcdef0123456789abcdef.xlsx"
+        payload = {"tenant_id": 17, "file_key": key, "bucket": "test-excel", "password_mode": "random"}
+        for reason, changes, owner in [
+            ("no ownership", {}, None),
+            ("another upload", {}, f"excel:{key[:-6]}1.xlsx"),
+            ("wrong bucket", {"bucket": "test-other", "file_key": key.replace("0123", "0213")}, None),
+            ("different tenant", {"file_key": key.replace("/17/", "/18/")}, None),
+            ("not a student roster", {"lecture_id": 23, "file_key": key.replace("0123", "0312")}, None),
+            ("student roster", {}, f"excel:{key}"),
+        ]:
+            with self.subTest(reason=reason):
+                data = {**payload, **changes}
+                if changes:
+                    owner = f"excel:{data['file_key']}"
+                with self.captureOnCommitCallbacks(execute=True):
+                    result = dispatch_job(job_type="excel_parsing", payload=data, tenant_id="17",
+                                          source_domain="students", source_id=None, tier="basic",
+                                          idempotency_key=owner)
+                self.assertTrue(result["ok"])
+                self.assertTrue(AIJobModel.objects.filter(job_id=result["job_id"], status="FAILED",
+                                                         completed_at__isnull=False).exists())
+                if reason == "student roster":
+                    delete.assert_called_once_with(key=key)
+                else:
+                    delete.assert_not_called()
+
     @patch("apps.domains.ai.gateway._propagate_publish_failure")
     @patch("apps.domains.ai.gateway._cleanup_publish_failure_artifact")
     @patch("apps.domains.ai.gateway.publish_job", side_effect=TimeoutError("late send timeout"))

@@ -33,7 +33,7 @@ def verify_workbooks():
 
     from academy.adapters.db.django.repositories_ai import DjangoAIJobRepository, job_create
     from academy.application.use_cases.tools.worker_dispatcher import handle_tools_job
-    from apps.core.models import Tenant, User
+    from apps.core.models import Program, Tenant, User
     from apps.domains.ai.models import AIResultModel
     from apps.domains.attendance.models import Attendance
     from apps.domains.enrollment.models import Enrollment, SessionEnrollment
@@ -61,9 +61,12 @@ def verify_workbooks():
     workbook.active.append(["학생번호", "이름", "학부모전화번호"])
     workbook.active.append([student.ps_number, student.name, student.parent_phone])
 
-    def dispatch(label, session=None):
+    def dispatch(label, session=None, *, student_only=False):
         key = f"excel/{tenant.pk}/{label}.xlsx"
         payload = {"tenant_id": tenant.pk, "lecture_id": lecture.pk, "file_key": key}
+        if student_only:
+            payload.pop("lecture_id")
+            payload.update(worksheet_name="현재", password_mode="random")
         if session is not None:
             payload["session_id"] = session.pk
             payload["worksheet_name"] = workbook.worksheets[0].title
@@ -123,6 +126,19 @@ def verify_workbooks():
         memberships.append(member.pk)
         check_state(["SECESSION", "SECESSION", "UNSET"], True)
     assert memberships[0] == memberships[1] and AIResultModel.objects.count() == 3
+
+    # Importing a new account exercises the worker-only Django registry and student-first policy.
+    Program.objects.update_or_create(tenant=tenant, defaults={"is_active": True, "feature_flags": {"jsw_academy": True}})
+    sheet = workbook.create_sheet("현재")
+    sheet.append(["이름", "학생전화번호", "학부모전화번호"])
+    sheet.append(["합성명단학생", "01000009764", None])
+    with patch.dict(os.environ, ACADEMY_RUNTIME_ENV="development"):
+        job, result = dispatch("student-only", student_only=True)
+    assert job.status == result.status == "DONE" and result.result["created"] == 1
+    assert not result.result["failed"] and not result.result["duplicates"]
+    saved = Student.objects.get(tenant=tenant, name="합성명단학생")
+    assert saved.phone == "01000009764" and not saved.parent_id
+    assert Student.objects.filter(tenant=tenant).count() == 2
 
 
 if __name__ == "__main__":

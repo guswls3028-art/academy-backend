@@ -524,7 +524,7 @@ def verify_numbered_paper(http, tenant, seal):
     require_learning_scenario(tenant, seal)
     exam = Exam.objects.create(tenant=tenant, title="합성 번호형 시험", exam_type="regular",
                                grading_mode="choice", choice_question_count=5, max_score=100)
-    job_id, _ = segment_and_approve(http, exam, 5, numbered_paper=True)
+    job_id, combined_ms = segment_and_approve(http, exam, 5, numbered_paper=True)
     jobs = AIJobModel.objects.filter(tenant_id=str(tenant.pk), job_id=job_id, job_type="question_segmentation",
                                      source_domain="exams", source_id=str(exam.pk))
     job = poll(jobs.get, lambda row: row.status == "DONE" and row.completed_at is not None,
@@ -554,7 +554,7 @@ def verify_numbered_paper(http, tenant, seal):
     require(len(crops) == 5, "Numbered explanation crops are missing or duplicated")
     separate = Exam.objects.create(tenant=tenant, title="합성 별첨 해설", exam_type="regular",
                                    grading_mode="choice", choice_question_count=5, max_score=100)
-    separate_id, _ = segment_and_approve(http, separate, 5, numbered_paper=True, separate_teacher=True)
+    separate_id, separate_ms = segment_and_approve(http, separate, 5, numbered_paper=True, separate_teacher=True)
     separate_job = AIJobModel.objects.get(tenant_id=str(tenant.pk), job_id=separate_id,
                                           job_type="question_segmentation", source_domain="exams",
                                           source_id=str(separate.pk))
@@ -563,6 +563,7 @@ def verify_numbered_paper(http, tenant, seal):
     require_acks(seal, [separate_job])
     return {"acknowledged_job": job_id, "explanation_crops": len(crops),
             "acknowledged_teacher_key_job": separate_id,
+            "upload_to_review_ms": {"combined": combined_ms, "separate": separate_ms},
             "acknowledged_source_review": verify_reanalysis(http, exam, seal)}
 
 
@@ -1623,6 +1624,8 @@ def run(tenant, password):
         verify_mixed_review(http, exam)
         custom["numbered_paper"] = verify_numbered_paper(http, tenant, seal)
         custom["acknowledged_hwpx_review"] = verify_hwpx_paper(http, tenant, seal)
+        from apps.core.services.excel_roster_development_scenario import verify_excel_roster
+        custom["acknowledged_excel_roster"] = verify_excel_roster(http, tenant, seal, *enrollments)
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)

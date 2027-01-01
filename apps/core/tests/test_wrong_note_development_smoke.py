@@ -103,6 +103,78 @@ class WrongNoteSegmentationRetryTests(TestCase):
 
 @override_settings(TENANT_HEADER_CODE_ALLOWED_HOSTS=("127.0.0.1",))
 class WrongNoteStudentReadbackTests(LiveServerTestCase):
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development",
+                ACADEMY_DEVELOPMENT_RELEASE_ID=f"sha-{'1' * 40}-run-57-1")
+    def test_excel_roster_selected_sheet_and_legacy_retry_require_tools_ack(self):
+        from datetime import timedelta
+        from django.db import transaction
+        from academy.adapters.db.django.repositories_ai import DjangoAIJobRepository
+        from academy.application.use_cases.tools.worker_dispatcher import handle_tools_job
+        from apps.core.management.commands.verify_development_wrong_notes import setup
+        from apps.core.services.excel_roster_development_scenario import verify_excel_roster
+        from apps.core.services.wrong_note_development_scenario import enable_jsw_scenario, login
+        from apps.domains.enrollment.models import Enrollment
+        from apps.shared.contracts.ai_job import AIJob
+
+        password = "qa-excel-test-password"
+        tenant = setup("qa-ymath-realuse-wn-57-1-123456789abc", "a" * 64, password)
+        seal = OpsAuditLog.objects.get(action="development.wrong-note.setup", target_tenant=tenant)
+        enable_jsw_scenario(tenant, seal)
+        lecture_id = Enrollment.objects.filter(tenant=tenant).order_by("lecture_id").first().lecture_id
+        pair = list(Enrollment.objects.filter(tenant=tenant, lecture_id=lecture_id).order_by("pk"))
+        request = requests.Session.request
+        storage = {}
+        adapter = Mock()
+        adapter.download_to_path.side_effect = lambda bucket, key, path: Path(path).write_bytes(storage[key])
+        adapter.delete_object.side_effect = lambda bucket, key: storage.pop(key)
+        worker = {"DJANGO_SETTINGS_MODULE": "apps.api.config.settings.worker", "WORKER_TYPE": "TOOLS",
+                  "DB_NAME": "academy_api_development", "DB_USER": "academy_api_development_app"}
+
+        def upload(*, fileobj, key, **kwargs):
+            storage[key] = fileobj.read()
+
+        def loopback(session, method, url, **kwargs):
+            self.assertTrue(url.startswith("http://127.0.0.1:8000/api/v1/"))
+            response = request(session, method, url.replace("http://127.0.0.1:8000", self.live_server_url, 1), **kwargs)
+            if method == "POST" and response.status_code == 202:
+                _, job = publish.call_args.args
+                self.assertEqual(job.job_type, "excel_parsing")
+                now = timezone.now()
+                with transaction.atomic():
+                    self.assertTrue(DjangoAIJobRepository().mark_running(
+                        job.job_id, "qa-tools", now + timedelta(minutes=5), now,
+                    ))
+                job.refresh_from_db()
+                result = handle_tools_job(AIJob(id=job.job_id, type=job.job_type, tenant_id=job.tenant_id,
+                                                claim_locked_at=job.locked_at, payload=job.payload))
+                self.assertEqual(result.status, "DONE", result.error)
+                message = {"job_id": job.job_id, "job_type": job.job_type, "tenant_id": job.tenant_id,
+                           "queue_name": QUEUES["TOOLS"], "message_id": str(uuid4()), "receipt_handle": "qa"}
+                with patch.dict(os.environ, worker):
+                    with self.assertRaises(PermissionError):
+                        record_ack({**message, "queue_name": QUEUES["CPU"]})
+                    with self.assertRaises(PermissionError):
+                        require_acks(seal, [job], wait_seconds=0)
+                    queue = Mock()
+                    queue.delete.return_value = True
+                    self.assertTrue(_delete_with_ack(queue, message, "tools"))
+            return response
+
+        excel = "academy.application.use_cases.ai.pipelines.excel_handler."
+        with (
+            requests.Session() as http,
+            patch.object(requests.Session, "request", loopback),
+            patch("apps.domains.ai.gateway._publish_after_commit") as publish,
+            patch("apps.domains.students.views.student_views.upload_fileobj_to_r2_excel", side_effect=upload),
+            patch("apps.domains.enrollment.views.upload_fileobj_to_r2_excel", side_effect=upload),
+            patch(excel + "R2ObjectStorageAdapter", return_value=adapter),
+            patch(excel + "_record_progress"),
+        ):
+            login(http, tenant, "ymath-qa-teacher", password)
+            jobs = verify_excel_roster(http, tenant, seal, *pair)
+        self.assertEqual(len(set(jobs)), 3)
+        self.assertFalse(storage)
+
     host = "127.0.0.1"
 
     @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development", ACADEMY_OPENAI_API_KEY="synthetic",
