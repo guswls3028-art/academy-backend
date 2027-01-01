@@ -7,6 +7,7 @@ Academy 전체의 실행 순서는 [실행 계획](../PLAN.md)이 소유한다.
 
 | 파일 | 상태 | 내용 |
 |------|------|------|
+| [academy-preservation-plan.md](academy-preservation-plan.md) | active · 실행계획 SSOT | PLAN-20261231-PRESERVE의 작업 순서·변경 한계·검증 및 복구 기준 |
 | [domain-quality-map.md](domain-quality-map.md) | active scope / scoped fixes released, remaining flows tracked | 22개 도메인·145개 소스 영역·49개 라우팅 파일의 점검 지도. 하위 동선별 재현·수정·실사용·운영 증거와 미검증 범위를 구별 |
 | [structure-reform/REFACTOR_ROADMAP.md](structure-reform/REFACTOR_ROADMAP.md) | design backlog / historical slices | 구조 설계 후보·과거 구현 기록; 전체 실행 순서는 `../PLAN.md` |
 | [structure-reform/STRUCTURE_AUDIT.md](structure-reform/STRUCTURE_AUDIT.md) | verified | 학생 중심 duplicate root 및 경계 감사 |
