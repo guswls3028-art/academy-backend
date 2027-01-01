@@ -21,6 +21,18 @@ Self-contained instructions for the backend Git root.
 - Do not substitute inquiry emails, support handoffs or requests for platform
   approval for a working flow. Use supported, already-authorized alternatives;
   preserve mandatory platform controls and report a genuine blocker honestly.
+- Never end a task by promising to wait for a security update, new dependency,
+  approval or another session. Recheck inherited holds against current evidence.
+  Isolate the exact blocked step and immediately try to deliver the requested
+  outcome using the verified runtime, existing APIs, a compatible implementation
+  or a supported fix. Verify equivalent behavior and keep the required checks.
+  Pursue any applicable review for the specific finding. Never infer approval.
+- Finish independent changes in parallel, splitting releases where safe. Check
+  shared dependencies, workflow triggers and revision requirements first. Keep
+  one release executor. Follow running checks to a result and resolve failures.
+  Only after exhausting feasible paths, record the blocked step, failed attempts,
+  owner and verifiable resumption condition. A date, scheduled check or handoff
+  alone never completes the task. Respect explicit user pauses.
 
 ## Sources and context
 

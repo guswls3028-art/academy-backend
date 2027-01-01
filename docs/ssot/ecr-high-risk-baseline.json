@@ -1,12 +1,45 @@
 {
   "schemaVersion": 3,
   "maximumHighFindings": {
-    "academy-base": 0,
-    "academy-api": 0,
-    "academy-video-worker": 0,
-    "academy-messaging-worker": 0,
-    "academy-ai-worker-cpu": 0,
-    "academy-tools-worker": 0
+    "academy-base": 2,
+    "academy-api": 2,
+    "academy-video-worker": 2,
+    "academy-messaging-worker": 2,
+    "academy-ai-worker-cpu": 2,
+    "academy-tools-worker": 2
   },
-  "acceptedHighFindings": []
+  "acceptedHighFindings": [
+    {
+      "cve": "CVE-2026-146837",
+      "packageName": "glibc",
+      "packageVersion": "2.41-12+deb13u6",
+      "repositories": [
+        "academy-base",
+        "academy-api",
+        "academy-video-worker",
+        "academy-messaging-worker",
+        "academy-ai-worker-cpu",
+        "academy-tools-worker"
+      ],
+      "expiresOn": "2027-01-07",
+      "vendorTracker": "https://security-tracker.debian.org/tracker/CVE-2026-146837",
+      "rationale": "The five ARM64 services default to appuser and LANG=C.UTF-8. The #1010 mail alert changes do not set locale variables. Runtime environment overrides, catalog access and native child processes are not proven unreachable. The owner temporarily accepts residual service failure and code execution risk only for this exact finding. Remove on official fix, no automatic renewal."
+    },
+    {
+      "cve": "CVE-2026-146838",
+      "packageName": "glibc",
+      "packageVersion": "2.41-12+deb13u6",
+      "repositories": [
+        "academy-base",
+        "academy-api",
+        "academy-video-worker",
+        "academy-messaging-worker",
+        "academy-ai-worker-cpu",
+        "academy-tools-worker"
+      ],
+      "expiresOn": "2027-01-07",
+      "vendorTracker": "https://security-tracker.debian.org/tracker/CVE-2026-146838",
+      "rationale": "The five ARM64 services default to LANG=C.UTF-8. The #1010 mail alert changes introduce no locale selection. Native document and media processing may still perform character conversions, and runtime overrides are not excluded. The owner temporarily accepts residual memory corruption risk only for this exact finding. Remove on official fix, no automatic renewal."
+    }
+  ]
 }

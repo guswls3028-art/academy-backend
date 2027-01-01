@@ -74,6 +74,33 @@ def _high_policy_document(*entries: dict[str, object]) -> dict[str, object]:
     }
 
 
+def test_trixie_u6_high_acceptance_has_a_hard_deadline() -> None:
+    policy = Path(__file__).parents[1] / "docs/ssot/ecr-high-risk-baseline.json"
+    baselines, known = gate.load_high_baselines(policy, date(2027, 1, 7))
+    cves = ("CVE-2026-146837", "CVE-2026-146838")
+    version = "2.41-12+deb13u6"
+    assert baselines == dict.fromkeys(gate.REPOSITORIES, 2)
+    assert known == {
+        (repo, cve, "glibc", version) for repo in gate.REPOSITORIES for cve in cves
+    }
+    entries = json.loads(policy.read_text(encoding="utf-8"))["acceptedHighFindings"]
+    assert len(entries) == 2
+    assert all(entry["expiresOn"] == "2027-01-07" for entry in entries)
+    with pytest.raises(gate.GateError, match="High risk acceptance expired"):
+        gate.load_high_baselines(policy, date(2027, 1, 8))
+    for repo in gate.REPOSITORIES:
+        pair = [_finding(cve, "glibc", version, "HIGH") for cve in cves]
+        assert gate.evaluate_high_budget(repo, _scan(*pair), baselines, known) == 2
+        for cve in cves:
+            with pytest.raises(gate.GateError, match="unaccepted critical"):
+                gate.evaluate_findings(repo, _scan(_finding(cve, "glibc", version)), {})
+            for pkg, other_version in (("glibc", "2.41-12+deb13u7"), ("other", version)):
+                with pytest.raises(gate.GateError, match="unreviewed High"):
+                    gate.evaluate_high_budget(
+                        repo, _scan(_finding(cve, pkg, other_version, "HIGH")), baselines, known
+                    )
+
+
 @pytest.mark.parametrize("repository", gate.REPOSITORIES)
 def test_current_candidate_rejects_retired_high_exceptions(repository: str) -> None:
     policy_dir = Path(__file__).parents[1] / "docs" / "ssot"
@@ -81,30 +108,28 @@ def test_current_candidate_rejects_retired_high_exceptions(repository: str) -> N
         policy_dir / "ecr-critical-risk-acceptance.json", datetime.now(timezone.utc).date()
     )
     baselines, known = gate.load_high_baselines(
-        policy_dir / "ecr-high-risk-baseline.json", date(2026, 11, 25)
+        policy_dir / "ecr-high-risk-baseline.json", date(2027, 1, 1)
     )
     assert not acceptances
-    assert not known
-    assert baselines[repository] == 0
     assert gate.evaluate_findings(repository, _scan(), acceptances) == []
     assert gate.evaluate_high_budget(repository, _scan(), baselines, known) == 0
     gcc = _scan(
         _finding("CVE-2026-102010", "gcc-14", "14.2.0-19", "HIGH"),
         _finding("CVE-2026-95619", "gcc-14", "14.2.0-19", "HIGH"),
     )
-    with pytest.raises(gate.GateError, match="High reviewed policy exceeded|unreviewed High"):
+    with pytest.raises(gate.GateError, match="unreviewed High"):
         gate.evaluate_high_budget(repository, gcc, baselines, known)
     reviewed = _scan(
         _finding("CVE-2026-19499", "glibc", "2.41-12+deb13u4", "HIGH"),
         _finding("CVE-2026-5435", "glibc", "2.41-12+deb13u4", "HIGH"),
     )
-    with pytest.raises(gate.GateError, match="High reviewed policy exceeded"):
+    with pytest.raises(gate.GateError, match="unreviewed High"):
         gate.evaluate_high_budget(repository, reviewed, baselines, known)
     cyrus = _finding("CVE-2026-107161", "cyrus-sasl2", "2.1.28+dfsg1-9", "HIGH")
     combined = _scan(*reviewed["imageScanFindings"]["findings"], cyrus)
     with pytest.raises(gate.GateError, match="High reviewed policy exceeded"):
         gate.evaluate_high_budget(repository, combined, baselines, known)
-    with pytest.raises(gate.GateError, match="High reviewed policy exceeded"):
+    with pytest.raises(gate.GateError, match="unreviewed High"):
         gate.evaluate_high_budget(repository, _scan(cyrus), baselines, known)
     for finding in [
         _finding("CVE-2026-19499", "glibc", "2.41-12+deb13u4", "HIGH"),
@@ -122,7 +147,7 @@ def test_current_candidate_rejects_retired_high_exceptions(repository: str) -> N
         _finding("CVE-2026-119586", "sqlite3", "3.54.1-1+academy1", "HIGH"),
         _finding("CVE-2026-119586", "another-package", "3.46.1-7+deb13u2", "HIGH"),
     ]:
-        with pytest.raises(gate.GateError, match="High reviewed policy exceeded"):
+        with pytest.raises(gate.GateError, match="unreviewed High"):
             gate.evaluate_high_budget(repository, _scan(finding), baselines, known)
     with pytest.raises(gate.GateError, match="unaccepted critical"):
         gate.evaluate_findings(repository, _scan(
@@ -144,11 +169,11 @@ def test_current_candidate_rejects_retired_high_exceptions(repository: str) -> N
 
 def test_retired_gcc_exceptions_do_not_block_clean_candidates_after_their_old_expiry() -> None:
     policy = Path(__file__).parents[1] / "docs" / "ssot" / "ecr-high-risk-baseline.json"
-    baselines, known = gate.load_high_baselines(policy, date(2026, 11, 1))
+    baselines, known = gate.load_high_baselines(policy, date(2027, 1, 1))
     for repository in gate.REPOSITORIES:
         assert gate.evaluate_high_budget(repository, _scan(), baselines, known) == 0
         for cve in ("CVE-2026-102010", "CVE-2026-95619"):
-            with pytest.raises(gate.GateError, match="High reviewed policy exceeded"):
+            with pytest.raises(gate.GateError, match="unreviewed High"):
                 gate.evaluate_high_budget(repository, _scan(
                     _finding(cve, "gcc-14", "14.2.0-19", "HIGH")
                 ), baselines, known)
