@@ -1,7 +1,10 @@
 # apps/domains/progress/models.py
 from __future__ import annotations
 
+import uuid
+
 from django.db import models
+from django.utils import timezone
 
 from apps.api.common.models import TimestampModel
 
@@ -88,6 +91,25 @@ class ProgressPolicy(TimestampModel):
 
     def __str__(self):
         return f"Policy(lecture={self.lecture_id})"
+
+
+class PendingHomeworkProgress(models.Model):
+    """One unacknowledged revision per scope. No score, answer or recipient data."""
+
+    tenant = models.ForeignKey("core.Tenant", on_delete=models.CASCADE, related_name="+")
+    enrollment = models.ForeignKey("enrollment.Enrollment", on_delete=models.CASCADE, related_name="+")
+    session = models.ForeignKey("lectures.Session", on_delete=models.CASCADE, related_name="+")
+    revision = models.UUIDField(default=uuid.uuid4, editable=False)
+    pending_since = models.DateTimeField(auto_now_add=True)
+    due_at = models.DateTimeField(default=timezone.now, db_index=True)
+    failures = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "enrollment", "session"], name="pending_homework_progress_scope",
+            )
+        ]
 
 
 class SessionProgress(TimestampModel):

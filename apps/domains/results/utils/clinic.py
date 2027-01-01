@@ -242,6 +242,7 @@ def filter_current_clinic_links(clinic_links: Iterable[Any], *, tenant: Any) -> 
     session_ids = list({int(link.session_id or 0) for link in live_links} - {0})
     enrollment_ids = list({int(link.enrollment_id or 0) for link in live_links} - {0})
     completed_pairs = completed_session_progress_pairs(
+        tenant_id=tenant.pk,
         session_ids=session_ids,
         enrollment_ids=enrollment_ids,
     )

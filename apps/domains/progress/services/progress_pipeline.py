@@ -42,6 +42,9 @@ class ProgressPipelineService:
     # ---------------------------------------------------------
     # Public entry
     # ---------------------------------------------------------
+    def __init__(self, *, strict_resolution: bool = False):
+        self.strict_resolution = strict_resolution
+
     @transaction.atomic
     def apply(
         self,
@@ -84,6 +87,8 @@ class ProgressPipelineService:
     def _apply_by_enrollment_session(self, *, enrollment_id: int, session_id: int) -> None:
         session = get_session_with_lecture(int(session_id))
         if not session:
+            if self.strict_resolution:
+                raise ValueError("Missing session for pending progress")
             logger.warning(
                 "progress pipeline: session not found (enroll=%s, session=%s)",
                 enrollment_id, session_id,
@@ -367,7 +372,9 @@ class ProgressPipelineService:
                 )
 
         except Exception:
-            # Auto-resolution failure must not block the pipeline
+            # A durable caller must roll back the partial projection before retrying.
+            if self.strict_resolution:
+                raise
             logger.exception(
                 "clinic auto-resolve failed (enrollment=%s, session=%s)",
                 enrollment_id, getattr(session, "id", None),

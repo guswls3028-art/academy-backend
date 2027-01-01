@@ -500,6 +500,19 @@ else:
     run(release=release, production_database="__PRODUCTION_DATABASE__")
     print("DEVELOPMENT_MAIL_PASS remaining=0")
 MAIL_PY
+docker exec -i academy-api python - <<'PROGRESS_PY'
+from importlib.util import find_spec
+import django
+django.setup()
+release = "__RELEASE_ID__"
+# Only initialization can run a previously successful image without quick-grade recovery.
+if release.endswith("-run-0-0") and find_spec("apps.domains.progress.services.homework_recovery") is None:
+    print("DEVELOPMENT_HOMEWORK_PROGRESS_LEGACY_BOOTSTRAP")
+else:
+    from apps.core.services.homework_progress_development_scenario import run
+    run(release=release, production_database="__PRODUCTION_DATABASE__")
+    print("DEVELOPMENT_HOMEWORK_PROGRESS_PASS failures=3 recovered=1 remaining=0")
+PROGRESS_PY
 echo DEVELOPMENT_RUNTIME_PASS
 '@
     $remote = $remote.Replace("__RELEASE_ID__", $ExpectedReleaseId)
@@ -568,6 +581,14 @@ echo DEVELOPMENT_RUNTIME_PASS
     })
     if ($mailReceipt.Count -ne 1) { throw "Missing or ambiguous development mail receipt." }
     Write-Host $mailReceipt[0]
+    $progressReceipt = @(([string]$invocation.StandardOutputContent -split '\r?\n') | Where-Object {
+        $_ -clike "DEVELOPMENT_HOMEWORK_PROGRESS_*"
+    })
+    if ($progressReceipt.Count -ne 1 -or (
+        $progressReceipt[0] -cne "DEVELOPMENT_HOMEWORK_PROGRESS_PASS failures=3 recovered=1 remaining=0" -and
+        -not ($ExpectedReleaseId.EndsWith("-run-0-0") -and $progressReceipt[0] -ceq "DEVELOPMENT_HOMEWORK_PROGRESS_LEGACY_BOOTSTRAP")
+    )) { throw "Missing or invalid development homework progress receipt." }
+    Write-Host $progressReceipt[0]
 
     & (Join-Path $ScriptRoot "run-api-development-smoke.ps1") `
         -InstanceId $instanceId `

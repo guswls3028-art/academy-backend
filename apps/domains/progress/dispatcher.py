@@ -46,6 +46,12 @@ def dispatch_progress_pipeline(
     )
 
 
+def schedule_quick_score_progress(*, tenant_id: int, enrollment_id: int, session_id: int) -> None:
+    from apps.domains.progress.services.homework_recovery import record_pending
+
+    record_pending(tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id)
+
+
 def schedule_homework_target_progress(*, session_id: int, enrollment_ids: Iterable[int]) -> None:
     """Refresh validated homework roster additions only after the edit commits."""
     from apps.domains.progress.services.clinic_resolution_service import (

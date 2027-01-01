@@ -8,6 +8,21 @@ from typing import Any, Iterable
 EXAM_SESSION_ORDERING = ("display_order", "created_at", "id")
 
 
+def homework_refresh_for_roster(*, tenant, session):
+    """Correlate against the existing scoped enrollment query, including rows without progress."""
+    from django.db.models import Case, OuterRef, Subquery, Value, When
+
+    from apps.domains.progress.models import PendingHomeworkProgress
+    from apps.domains.progress.services.homework_recovery import needs_attention
+
+    pending = PendingHomeworkProgress.objects.filter(
+        tenant=tenant, session=session, enrollment_id=OuterRef("pk"),
+    ).annotate(state=Case(
+        When(needs_attention(), then=Value("attention")), default=Value("pending"),
+    ))
+    return Subquery(pending.values("state")[:1])
+
+
 def live_regular_exam_filter() -> dict[str, Any]:
     from apps.domains.exams.models import Exam
 
@@ -358,28 +373,52 @@ def unresolved_auto_clinic_links_for_enrollments(
     return clinic_qs
 
 
-def completed_session_progress_pairs(*, session_ids: list[int], enrollment_ids: list[int]) -> set[tuple[int, int]]:
-    from apps.domains.progress.models import SessionProgress
+def stale_homework_completions(*, tenant_id: int, pending_completed: set[tuple[int, int]]):
+    """A stale pass must not hide an open target while a score correction is pending."""
+    if not pending_completed:
+        return set()
+    from apps.domains.lectures.models import Session
+    from apps.domains.progress.models import ProgressPolicy
+    from apps.domains.progress.services.session_calculator import SessionProgressCalculator
+    from apps.support.progress.session_calculator_dependencies import failed_homework_score_pairs
 
-    return set(
-        SessionProgress.objects.filter(
-            session_id__in=session_ids,
-            enrollment_id__in=enrollment_ids,
-            completed=True,
-        ).values_list("enrollment_id", "session_id")
+    sessions = Session.objects.filter(
+        pk__in={sid for _, sid in pending_completed}, lecture__tenant_id=tenant_id,
+        lecture__progress_policy__homework_pass_type=ProgressPolicy.HomeworkPassType.SCORE,
+    ).select_related("lecture__progress_policy")
+    in_range = {
+        session.pk for session in sessions
+        if SessionProgressCalculator.homework_in_range(session, session.lecture.progress_policy)
+    }
+    return failed_homework_score_pairs(
+        tenant_id=tenant_id, pairs={pair for pair in pending_completed if pair[1] in in_range},
+    )
+
+
+def completed_session_progress_pairs(*, tenant_id: int, session_ids: list[int], enrollment_ids: list[int]) -> set[tuple[int, int]]:
+    from django.db.models import Exists, OuterRef
+
+    from apps.domains.progress.models import PendingHomeworkProgress, SessionProgress
+
+    pending = PendingHomeworkProgress.objects.filter(
+        tenant_id=tenant_id, enrollment_id=OuterRef("enrollment_id"), session_id=OuterRef("session_id"),
+    )
+    completed = {
+        (eid, sid): waiting
+        for eid, sid, waiting in SessionProgress.objects.filter(
+            session_id__in=session_ids, enrollment_id__in=enrollment_ids, completed=True,
+        ).annotate(waiting=Exists(pending)).values_list("enrollment_id", "session_id", "waiting")
+    }
+    return completed.keys() - stale_homework_completions(
+        tenant_id=tenant_id, pending_completed={pair for pair, waiting in completed.items() if waiting},
     )
 
 
 def completed_enrollment_ids_for_session(*, session: Any, enrollment_ids: set[int]) -> set[int]:
-    from apps.domains.progress.models import SessionProgress
-
-    return set(
-        SessionProgress.objects.filter(
-            session=session,
-            enrollment_id__in=enrollment_ids,
-            completed=True,
-        ).values_list("enrollment_id", flat=True)
+    pairs = completed_session_progress_pairs(
+        tenant_id=session.lecture.tenant_id, session_ids=[session.pk], enrollment_ids=list(enrollment_ids),
     )
+    return {eid for eid, _ in pairs}
 
 
 def attended_clinic_enrollment_ids(*, tenant: Any, enrollment_ids: set[int]) -> set[int]:

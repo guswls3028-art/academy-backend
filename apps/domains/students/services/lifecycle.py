@@ -105,6 +105,7 @@ PERMANENT_DELETE_ENROLLMENT_TENANT_PATHS = {
         ("homework__session__lecture__tenant_id", False),
     ),
     "progress.LectureProgress": (("lecture__tenant_id", False),),
+    "progress.PendingHomeworkProgress": (("tenant_id", False), ("session__lecture__tenant_id", False)),
     "progress.RiskLog": (("session__lecture__tenant_id", True),),
     "progress.SessionProgress": (("session__lecture__tenant_id", False),),
     "results.HomeworkInspection": (
@@ -1112,6 +1113,12 @@ def _permanently_delete_selected_students(
                         )
 
             # The manual enrollment purge must also handle private related_name="+" links.
+            pending = apps.get_model("progress", "PendingHomeworkProgress")._base_manager.filter(
+                enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, tenant=tenant,
+            )
+            if pending.exclude(session__lecture_id=F("enrollment__lecture_id")).exists():
+                raise StudentLifecycleError("cross_tenant_reference", "과제 진도 대기의 수강과 차시가 일치하지 않습니다.")
+            pending.filter(session__lecture_id=F("enrollment__lecture_id")).delete()
             routes = apps.get_model("community", "QnaPostEnrollment")._base_manager.filter(
                 enrollment_id__in=enrollment_ids, enrollment__tenant=tenant, post__tenant=tenant,
             )
