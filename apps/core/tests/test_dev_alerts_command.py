@@ -1,12 +1,53 @@
+from datetime import timedelta
 from io import StringIO
 from unittest.mock import Mock, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from apps.core.management.commands import check_dev_alerts as alerts
 from apps.core.models import OpsAuditLog
+
+
+class ExcelParsingAlertTests(TestCase):
+    def test_only_repeated_technical_failures_reach_the_operator(self):
+        from academy.adapters.db.django.uow import DjangoUnitOfWork
+        from academy.application.use_cases.ai.pipelines import excel_handler
+        from academy.application.use_cases.ai.process_ai_job_from_sqs import fail_ai_job
+        from apps.core.models import DeveloperMailEvent
+        from apps.domains.ai.models import AIJobModel
+        from apps.shared.contracts.ai_job import AIJob
+
+        def fail(key, error, minutes=0):
+            stamp = timezone.now() - timedelta(minutes=minutes)
+            job = AIJob(id=key, type="excel_parsing", tenant_id="7", claim_locked_at=stamp,
+                        payload={"file_key": "private.xlsx"})
+            AIJobModel.objects.create(job_id=key, job_type=job.type, tenant_id=job.tenant_id,
+                                      status="RUNNING", locked_at=stamp, payload=job.payload)
+            with (patch.object(excel_handler, "R2ObjectStorageAdapter"),
+                  patch.object(excel_handler, "_record_progress"),
+                  patch.object(excel_handler.ExcelParsingService, "run", side_effect=error),
+                  patch.object(excel_handler.logger, "exception")):
+                result = excel_handler.handle_excel_parsing_job(job)
+            self.assertTrue(fail_ai_job(DjangoUnitOfWork(), key, result.error, now=stamp,
+                                        expected_locked_at=stamp))
+
+        fail("invalid", excel_handler.ExcelValidationError("잘못된 입력"))
+        fail("old", RuntimeError("internal"), minutes=91)
+        fail("first", RuntimeError("internal"), minutes=64)
+        fail("second", RuntimeError("internal"))
+        self.assertIsNone(alerts.rule_excel_parsing_failures())
+        fail("third", RuntimeError("internal"))
+        report = alerts.rule_excel_parsing_failures()
+        self.assertEqual(report["total"], 3)
+        self.assertCountEqual(report["rows"], [{"job_id": key, "tenant_id": "7"}
+                                               for key in ("first", "second", "third")])
+        for _ in range(2):
+            call_command("check_dev_alerts", "--rule", "excel_parsing_failures", "--queue-mail",
+                         "--silent", stdout=StringIO())
+        self.assertEqual(DeveloperMailEvent.objects.filter(kind="excel_parsing_failures").count(), 3)
 
 
 class DevAlertsCommandTests(TestCase):

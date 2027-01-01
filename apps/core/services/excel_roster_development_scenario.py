@@ -10,7 +10,7 @@ from apps.domains.lectures.models import Session
 from apps.domains.students.models import Student
 
 
-def _workbook(current, previous=None):
+def _workbook(current, previous=None, *, unnamed_style=False):
     from openpyxl import Workbook
 
     workbook = Workbook()
@@ -23,7 +23,21 @@ def _workbook(current, previous=None):
         sheet.append(row)
     stream = io.BytesIO()
     workbook.save(stream)
-    return stream.getvalue()
+    if not unnamed_style:
+        return stream.getvalue()
+
+    # Some spreadsheet editors export the built-in style without its display name.
+    from zipfile import ZipFile
+
+    payload = io.BytesIO()
+    with ZipFile(stream) as source, ZipFile(payload, "w") as target:
+        for member in source.infolist():
+            data = source.read(member)
+            if member.filename == "xl/styles.xml":
+                require(data.count(b'name="Normal"') == 1, "Unexpected synthetic Excel stylesheet")
+                data = data.replace(b'name="Normal"', b"")
+            target.writestr(member, data)
+    return payload.getvalue()
 
 
 def verify_excel_roster(http, tenant, seal, enrollment, peer):
@@ -57,7 +71,7 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
     name = "합성명단학생"
     before = set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True))
     result = upload("students/bulk_create_from_excel/", "students",
-                    _workbook([name, "01000009764", None], ["보관학생", "01000009765", None]),
+                    _workbook([name, "01000009764", None], ["보관학생", "01000009765", None], unnamed_style=True),
                     {**selected, "password_mode": "random"})
     require(result["total"] == result["created"] == len(result["created_rows"]) == 1
             and not result["failed"] and not result["duplicates"] and not result["restored"],
