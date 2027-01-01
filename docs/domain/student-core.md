@@ -23,6 +23,47 @@
 - `tests/test_jsw_contacts.py`에서 등록·승인·수정·일괄 입력과 재조회, 형제자매 접근,
   기본·선택 발송 및 워커의 수신처 재검증과 학원 격리를 확인한다.
 
+## 강의에서 학생과 수강 함께 등록
+
+교직원이 강의 수강생 화면에서 한 번 선택한 파일로 신규 학생과 수강을 함께 등록한다.
+학생 명부 전용 가져오기와 기존 학생 전용 강의·차시 등록은 별도 동작을 유지한다.
+같은 이름의 다른 학생이나 형제자매가 잘못 배정되지 않도록 파일 이름으로 반을 결정하지 않는다.
+화면 흐름은 [엑셀 사용 가이드](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/EXCEL-WORKFLOWS.md)를 따른다.
+
+1. `POST /api/v1/students/course-import-preview/`는 `file`, `lecture`, 선택한 경우
+   `worksheet_name`을 받는다. Tools가 원본을 판독하고 학원과 활성 교직원 자격을 다시 확인한다.
+   학생·수강·수납·알림에는 쓰지 않는다. 작업 조회의 `course_preview`에는 엑셀 행 번호와
+   신규, 기존, 이미 수강 중, 제외 사유, 첫 안내 대상 학생 수와 자동 수납 항목 수가 있다.
+   학생 우선 학원 여부는 검토와 결과의 `student_first`로 확인한다. 신규 중 보호자 번호가 있는
+   행 수(`parent_account_row_count`)만 학부모 초기 설정에 포함한다. 번호가 없는 행에는 학부모
+   계정을 만들지 않으며 학생 우선 학원에서는 별도 학부모 안내를 자동 발송하지 않는다.
+2. 이름과 학부모 번호 또는 학생 본인 번호가 일치하는 후보를 같은 학원에서 찾는다.
+   학생번호를 명시하면 기존 계정과도 일치해야 한다. 상충하는 정보, 복수 후보, 삭제·비활성
+   학생과 퇴원·대기 수강은 자동 복원하지 않는다. 동일 행은 첫 행만 처리한다. 학생 번호가
+   없는 형제자매는 이름과 보호자 번호로 구분한다. 가입·수동 생성·일괄 등록은 같은 식별값을
+   정해진 순서로 잠가 동시 제출을 직렬화한다.
+3. `POST /api/v1/students/course-import-confirm/`은 같은 원본과 강의·시트, `preview_job_id`,
+   학생·학부모별 `student_notice`와 `parent_notice`(auto 또는 skip), 신규 학생의 초기 비밀번호
+   설정을 받는다. 최초 확정은 검토 후 30분 이내다. 같은 학원·요청자·검토 ID에 하나의 확정
+   작업만 연결한다. 접수가 유실되면 검토 작업의 `confirmed_job_id`로 원래 작업을 조회한다.
+   이미 접수된 작업의 비밀번호를 바꾸거나 역할별 안내 선택을 덮어쓰지 않는다.
+4. 두 작업 모두 `GET /api/v1/students/excel_job_status/{job_id}/`에서 확인한다.
+   신규 강의 엑셀의 검토·결과와 임시 자격 정보는 제출한 교직원만 조회한다. 학생·수강·공통
+   작업 및 진행률 조회는 같은 학원의 다른 교직원에게도 404를 반환한다. 종전 명부 전용
+   일괄 등록의 조회 정책은 유지한다.
+   각 업로드의 임시 파일은 해당 작업이 정리한다. 확정 시 파일·학원·요청자·강의·시트와
+   대상 학생, 첫 안내 여부, 활성 자동 수강료 항목을 재검사한다. 검토 결과가 바뀌면 변경
+   없이 중단한다. 파일을 다시 선택해 새로 검토한다.
+5. 성공한 신규 계정과 기존 활성 학생의 새 수강, 자동 수납 항목, 역할별 안내 결정과 작업
+   결과를 한 트랜잭션으로 저장한다. 검토 때 제외한 행과 신규 생성 실패 행은 행별로 표시한다.
+   기존 계정 정보·기존 수강·차시·출결은 보존한다. 결과의 `course_registration.enrolled_count`는
+   이번에 추가한 수강 수, `already_count`는 이미 수강 중인 수다. 제외 행을 수정해 재검토해도
+   앞서 성공한 수강을 중복 추가하지 않는다. 첫 안내는 검토 ID로 연결된 수강 접수증을 사용한다.
+   한 건도 예약 처리기가 이어받는다. skip으로 확정한 최초 안내는 이후 수강에서 자동 재발송하지 않는다.
+
+검증은 `tests/test_course_import.py`와 격리 개발의 `verify_excel_roster`에서 수행한다.
+일반 가입·학생 명부의 삭제 이력 복구와 기존 학생 전용 엑셀의 기본 1차시 동작은 유지한다.
+
 ## 수강 등록과 계정 안내
 
 위 연락처 예외를 제외한 일반 규칙은 다음과 같다.
@@ -256,7 +297,8 @@ Current canonical entry points:
 | admin single create | `StudentCreateSerializer` -> `create_student_account()` |
 | JSON bulk create | `import_students_from_rows()` |
 | Excel/worker import | `ExcelParsingService` -> `import_students_from_rows()` |
-| lecture/enrollment Excel import | `resolve_student_import_row()` |
+| reviewed course roster | `run_course_import()` → 신규 행만 `import_students_from_rows()` → `record_registration()` |
+| existing-only lecture/session Excel | `lecture_enroll_from_excel_rows()` |
 | signup approval | `approve_registration_request()` -> reuse exact active identity or `create_student_account(password_hash=...)` |
 | admin/student profile write | `update_student_profile()`; student self-service cannot change `parent_phone`/Parent linkage |
 | deleted conflict restore/delete | `restore_student()` / `permanently_delete_students()` through import conflict resolver |

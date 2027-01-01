@@ -166,13 +166,14 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             patch.object(requests.Session, "request", loopback),
             patch("apps.domains.ai.gateway._publish_after_commit") as publish,
             patch("apps.domains.students.views.student_views.upload_fileobj_to_r2_excel", side_effect=upload),
+            patch("apps.support.students.course_upload.upload_fileobj_to_r2_excel", side_effect=upload),
             patch("apps.domains.enrollment.views.upload_fileobj_to_r2_excel", side_effect=upload),
             patch(excel + "R2ObjectStorageAdapter", return_value=adapter),
             patch(excel + "_record_progress"),
         ):
             login(http, tenant, "ymath-qa-teacher", password)
             jobs = verify_excel_roster(http, tenant, seal, *pair)
-        self.assertEqual(len(set(jobs)), 3)
+        self.assertEqual(len(set(jobs)), 5)
         self.assertFalse(storage)
 
     host = "127.0.0.1"

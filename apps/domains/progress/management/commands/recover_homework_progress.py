@@ -1,4 +1,4 @@
-"""Retry interrupted quick grades on the existing operational schedule."""
+"""Retry interrupted homework projections on the existing operational schedule."""
 import logging
 from time import monotonic
 
@@ -14,12 +14,25 @@ from apps.domains.progress.services.homework_recovery import claimable_revisions
 logger = logging.getLogger(__name__)
 
 
+def _snapshot(pending):
+    summary = pending.aggregate(
+        alerts=Count("pk", filter=needs_attention()), oldest=Min("pending_since"), failures=Max("failures"),
+    )
+    oldest = summary["oldest"]
+    age = max(0, int((timezone.now() - oldest).total_seconds())) if oldest else 0
+    return summary["alerts"], age, summary["failures"] or 0
+
+
 class Command(BaseCommand):
     help = "Retry a bounded set of due homework progress revisions."
 
     def handle(self, *args, **options):
-        deadline = monotonic() + 30
+        started = monotonic()
+        deadline = started + 30
         pending = PendingHomeworkProgress.objects
+        # Successful retries delete their marker. Keep the delay visible without
+        # treating resolved work as an outstanding failure.
+        before_alerts, before_age, before_failures = _snapshot(pending)
         # Don't let a locked first page starve other tenants. Release the scan
         # locks immediately, then recheck each revision in its own transaction.
         with transaction.atomic():
@@ -39,14 +52,12 @@ class Command(BaseCommand):
                 # Deferred FK checks can still fail at the outer commit.
                 errors += 1
                 logger.exception("Homework progress commit failed revision=%s", row.revision)
-        summary = pending.aggregate(
-            alerts=Count("pk", filter=needs_attention()), oldest=Min("pending_since"), failures=Max("failures"),
-        )
-        oldest = summary["oldest"]
-        age = int((timezone.now() - oldest).total_seconds()) if oldest else 0
+        alerts, age, failures = _snapshot(pending)
         self.stdout.write(
-            f"homework_progress recovered={recovered} overdue_or_repeated={summary['alerts']} "
-            f"oldest_seconds={age} max_failures={summary['failures'] or 0} errors={errors}"
+            f"homework_progress recovered={recovered} overdue_or_repeated={alerts} "
+            f"oldest_seconds={age} max_failures={failures} errors={errors} "
+            f"before_overdue_or_repeated={before_alerts} before_oldest_seconds={before_age} "
+            f"before_max_failures={before_failures} elapsed_ms={int((monotonic() - started) * 1000)}"
         )
-        if summary["alerts"] or errors:
+        if alerts or errors:
             raise CommandError("Homework progress requires attention")

@@ -325,6 +325,7 @@ class EnrollmentViewSet(ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         payload = get_excel_parsing_job_status_response(
+            user=request.user,
             job_id=job_id,
             tenant_id=str(tenant.id),
         )

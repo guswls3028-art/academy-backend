@@ -131,4 +131,31 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
                 and rows[0]["student_id"] == enrollment.student_id, "Excel session readback mismatch")
         member_ids.append(member.pk)
     require(member_ids[0] == member_ids[1], "Excel retry replaced a session membership")
+    # Mixed roster, one review, one durable receipt. Never send a real QA notice.
+    combined = _workbook([name, "01000009764", None], unnamed_style=True,
+                         extra=(["합성통합등록", "01000009766", None], current, ["잘못된번호", "123", None]))
+    fields = {"lecture": enrollment.lecture_id}
+    reviewed = upload("students/course-import-preview/", "students", combined, fields)["course_preview"]
+    preview_id = receipts[-1]
+    require((reviewed["new_count"], reviewed["existing_count"], reviewed["already_count"],
+             reviewed["excluded_count"]) == (1, 1, 1, 1)
+            and not Student.objects.filter(tenant=tenant, name="합성통합등록").exists(), "Review mutated the roster")
+    choices = dict(fields, preview_job_id=preview_id, student_notice="skip", parent_notice="skip",
+                   password_mode="random")
+    registered = upload("students/course-import-confirm/", "students", combined, choices)
+    require(registered["created"] == 1 and registered["course_registration"]["enrolled_count"] == 2
+            and registered["course_registration"]["request_id"] == preview_id, "Combined roster import failed")
+    new_id = registered["created_rows"][0]["student_id"]
+    persisted = api(http, "GET", f"students/excel_job_status/{preview_id}/")
+    require(persisted["result"]["course_preview"]["confirmed_job_id"] == receipts[-1], "Lost confirmation link")
+    notice = api(http, "GET", "enrollments/registration-notices/",
+                 params={"lecture": enrollment.lecture_id, "request_id": preview_id})
+    require({item["id"] for item in notice["students"]} == {student_id, new_id}
+            and all(item[role]["status"] == "skipped" for item in notice["students"] for role in ("student", "parent")),
+            "Account notice choices or students changed")
+    listing = api(http, "GET", "enrollments/", params={"lecture": enrollment.lecture_id})
+    enrolled = listing if isinstance(listing, list) else listing["results"]
+    require({new_id, student_id} <= {row["student"]["id"] for row in enrolled if row["status"] == "ACTIVE"}
+            and not SessionEnrollment.objects.filter(tenant=tenant, enrollment__student_id__in=[new_id, student_id]).exists(),
+            "Expected lecture enrollment without implicit sessions")
     return receipts

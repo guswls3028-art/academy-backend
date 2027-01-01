@@ -5,7 +5,7 @@
 
 | 경로 | 실행 소유자와 검증 |
 |---|---|
-| 학생 일괄 등록, 강의/차시 기존 학생 등록 | `ExcelParsingService`, student import, enrollment services. [학생 정본](../domain/student-core.md). 관계 표기, 원본 행 번호, 부분 오류, 중복·재시도, 계정 보존·테넌트 검사 |
+| 학생 일괄 등록, 강의 통합 등록, 강의/차시 기존 학생 등록 | `ExcelParsingService`, student import, enrollment services. [학생 정본](../domain/student-core.md). 관계 표기, 원본 행 번호, 부분 오류, 중복·재시도, 계정 보존·테넌트 검사 |
 | 시험 정오표 양식·가져오기, 오답·분석 Excel | `results/services/exam_result_excel_import.py`, `exam_analysis_export.py`. [채점 정본](../domain/exam-grading.md). 미리보기 후 반영, 성적 편집 잠금, 전체 거래 롤백, 정수 ID, 출력 수식 차단 |
 | 강의 출결 다운로드 | `attendance/utils/excel.py`, `excel_export_handler.py`. [출결 정본](../domain/attendance.md). 등록 명단·차시 상태·문자열 셀·동일 테넌트·서명 URL |
 | 직원 급여 다운로드 | `repositories_staffs.py`, `excel_export_handler.py`. [직원 운영](../domain/staff-operations.md). 고정 snapshot 집합/revision, 공제·환급·반올림, 문자열 이름/계정 |

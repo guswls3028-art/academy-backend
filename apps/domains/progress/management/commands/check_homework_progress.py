@@ -1,4 +1,4 @@
-"""Compare one independently identified quick-grade scope without running recovery."""
+"""Compare one independently identified SCORE scope without running recovery."""
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 

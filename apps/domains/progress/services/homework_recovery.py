@@ -1,9 +1,10 @@
-"""Durable acknowledgement for the synchronous quick-grade projection."""
+"""Durable acknowledgement for synchronous homework progress projections."""
 from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from uuid import uuid4
+from functools import partial
+from typing import Iterable
 
 from django.db import connection, transaction
 from django.db.models import F, Q
@@ -23,29 +24,37 @@ def needs_attention() -> Q:
     return Q(failures__gte=MAX_FAILURES_BEFORE_ALERT) | Q(pending_since__lte=timezone.now() - OVERDUE)
 
 
-def _consistent_scope(*, tenant_id: int, enrollment_id: int, session_id: int) -> bool:
+def _consistent_scope(*, tenant_id: int, enrollment_ids: list[int], session_id: int) -> bool:
     # Both resolved and open links can be touched by a later recalculation.
     return PendingHomeworkProgress.objects.filter(
-        tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id,
+        tenant_id=tenant_id, enrollment_id__in=enrollment_ids, session_id=session_id,
         enrollment__tenant_id=tenant_id, enrollment__student__tenant_id=tenant_id,
         enrollment__lecture_id=F("session__lecture_id"), session__lecture__tenant_id=tenant_id,
-    ).exists() and not ClinicLink.objects.filter(
-        session_id=session_id, enrollment_id=enrollment_id,
+    ).count() == len(enrollment_ids) and not ClinicLink.objects.filter(
+        session_id=session_id, enrollment_id__in=enrollment_ids,
     ).exclude(tenant_id=tenant_id).exists()
 
 
-def record_pending(*, tenant_id: int, enrollment_id: int, session_id: int) -> None:
+def record_pending(*, tenant_id: int, enrollment_ids: Iterable[int], session_id: int) -> None:
     """Called inside the grade transaction, before writing ClinicLink."""
     if not connection.in_atomic_block:
         raise RuntimeError("A progress revision must commit with its grade")
-    revision = uuid4()
-    scope = dict(tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id)
-    PendingHomeworkProgress.objects.update_or_create(
-        **scope, defaults={"revision": revision, "due_at": Now()},
+    ids = sorted(set(enrollment_ids))
+    if not ids:
+        return
+    scope = dict(tenant_id=tenant_id, session_id=session_id)
+    rows = [PendingHomeworkProgress(**scope, enrollment_id=pk, due_at=Now()) for pk in ids]
+    # Keep the oldest pending timestamp and failure count on replacement.
+    PendingHomeworkProgress.objects.bulk_create(
+        rows, batch_size=500, update_conflicts=True,
+        unique_fields=["tenant", "enrollment", "session"], update_fields=["revision", "due_at"],
     )
-    if not _consistent_scope(**scope):
+    if not _consistent_scope(**scope, enrollment_ids=ids):
         raise Http404
-    transaction.on_commit(lambda: refresh_pending(**scope, revision=revision), robust=True)
+    for row in rows:
+        transaction.on_commit(
+            partial(refresh_pending, **scope, enrollment_id=row.enrollment_id, revision=row.revision), robust=True,
+        )
 
 
 def claimable_revisions():
@@ -78,7 +87,7 @@ def refresh_pending(*, tenant_id: int, enrollment_id: int, session_id: int, revi
                     with connection.cursor() as cursor:
                         cursor.execute("SET LOCAL lock_timeout = '2s'")
                         cursor.execute("SET LOCAL statement_timeout = '10s'")
-                if not _consistent_scope(tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id):
+                if not _consistent_scope(tenant_id=tenant_id, enrollment_ids=[enrollment_id], session_id=session_id):
                     raise ValueError("Inconsistent homework progress scope")
                 if row.enrollment.status != "ACTIVE" or row.enrollment.student.deleted_at is not None:
                     # A later withdrawal wins. Don't reopen a historical clinic case.

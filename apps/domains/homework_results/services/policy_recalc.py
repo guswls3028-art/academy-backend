@@ -12,6 +12,7 @@ HomeworkScore만 갱신해 성적표 판정과 clinic 큐가 어긋나는 상태
 
 from __future__ import annotations
 
+from django.http import Http404
 from django.utils import timezone
 
 from apps.domains.homework_results.models import HomeworkScore
@@ -22,11 +23,16 @@ from apps.support.homework_results.score_dependencies import (
 )
 
 
-def _recalc_scores(*, queryset) -> int:
+def _recalc_scores(*, queryset, tenant_id: int, session_id: int) -> int:
     now = timezone.now()
     changed: list[HomeworkScore] = []
 
     for score_snapshot in queryset.iterator(chunk_size=500):
+        if (
+            score_snapshot.homework.tenant_id != tenant_id or score_snapshot.session_id != session_id
+            or score_snapshot.homework.session_id != session_id
+        ):
+            raise Http404
         max_score = (
             score_snapshot.homework.default_max_score
             if score_snapshot.score is not None
@@ -58,6 +64,13 @@ def _recalc_scores(*, queryset) -> int:
             batch_size=500,
         )
 
+        # Lock in enrollment order before clinic links. A policy may affect
+        # multiple grades in one enrollment and session.
+        schedule_homework_score_progress(
+            tenant_id=tenant_id, session_id=session_id,
+            enrollment_ids={row.enrollment_id for row in changed},
+        )
+
     for score_snapshot in changed:
         if score_snapshot.score is None:
             continue
@@ -69,14 +82,6 @@ def _recalc_scores(*, queryset) -> int:
             score=score_snapshot.score,
             max_score=score_snapshot.max_score,
         )
-
-    # Dispatch after commit, outside the score/assignment locks. Policy edits do
-    # not imply online submission or a new teacher review of uploaded evidence.
-    enrollment_ids_by_session: dict[int, set[int]] = {}
-    for score_snapshot in changed:
-        enrollment_ids_by_session.setdefault(score_snapshot.session_id, set()).add(score_snapshot.enrollment_id)
-    for session_id, enrollment_ids in sorted(enrollment_ids_by_session.items()):
-        schedule_homework_score_progress(session_id=session_id, enrollment_ids=enrollment_ids)
 
     return len(changed)
 
@@ -102,7 +107,7 @@ def recalc_scores_for_policy_change(*, policy) -> int:
         session__lecture__tenant=policy.tenant,
         attempt_index=1,
     )
-    return _recalc_scores(queryset=queryset)
+    return _recalc_scores(queryset=queryset, tenant_id=policy.tenant_id, session_id=policy.session_id)
 
 
 def recalc_scores_for_homework_change(*, homework) -> int:
@@ -120,4 +125,4 @@ def recalc_scores_for_homework_change(*, homework) -> int:
         session__lecture__tenant=homework.tenant,
         attempt_index=1,
     )
-    return _recalc_scores(queryset=queryset)
+    return _recalc_scores(queryset=queryset, tenant_id=homework.tenant_id, session_id=homework.session_id)
