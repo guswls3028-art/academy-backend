@@ -386,6 +386,46 @@ def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_pap
     return uploaded["job_id"], review_ms
 
 
+def verify_exam_indexes(seal, jobs, exam, homework_exam):
+    """Confirm the approved sheets were indexed and separate queue time from execution."""
+    from apps.domains.ai.models import AIResultModel
+    from apps.domains.matchup.models import MatchupProblem
+
+    exams = (exam, homework_exam)
+    indexes = []
+    for exam in exams:
+        require(exam.tenant_id == seal.target_tenant_id, "Wrong index tenant")
+        scoped = AIJobModel.objects.filter(
+            tenant_id=str(exam.tenant_id), created_at__gte=seal.created_at,
+            job_type="matchup_index_exam", source_domain="matchup_index", source_id=str(exam.pk),
+        )
+        indexes.append(poll(scoped.get, lambda job: job.status == "DONE" and job.completed_at,
+                            lambda job: job.status in ("FAILED", "CANCELLED"), "Exam index", 120))
+    require_acks(seal, [*jobs, *indexes])
+    timings = {}
+    for exam, index in zip(exams, indexes, strict=True):
+        expected = [(n, n, key) for n, key in ExamQuestion.objects.filter(
+            sheet__exam=exam,
+        ).order_by("number").values_list("number", "image_key")]
+        result = AIResultModel.objects.get(job=index).payload
+        generated = [(q["number"], q["source_question_number"], q["image_key"]) for q in result["problems"]]
+        saved = list(MatchupProblem.objects.filter(
+            tenant_id=exam.tenant_id, document=None, source_type="exam", source_exam_id=exam.pk,
+        ).order_by("number").values_list("number", "source_question_number", "image_key"))
+        require(expected and all(key for _, _, key in expected)
+                and result["downloaded_images"] == result["indexed"] == len(expected)
+                and expected == generated == saved, "Missing or reordered approved exam index")
+    for job in jobs:
+        if job.job_type != "question_segmentation" or not job.started_at:
+            continue
+        wait = max(0, (job.started_at - job.created_at).total_seconds())
+        overlap = sum(max(0, (min(index.completed_at, job.started_at)
+                              - max(index.started_at, job.created_at)).total_seconds())
+                      for index in indexes if index.started_at)
+        timings[job.job_id] = {"before_worker": round(wait * 1000), "index_overlap": round(min(wait, overlap) * 1000)}
+    return timings
+
+
 def verify_reanalysis(http, exam, seal):
     """Run the operator's existing-source path against only this disposable approved fixture."""
     from apps.domains.exams.management.commands.review_exam_source import review_source
@@ -1586,7 +1626,7 @@ def run(tenant, password):
         tools_ids = sorted(j.job_id for j in completed_jobs if j.job_type == "wrong_note_pdf_generation")
         require(set(ai_ids) == {exam_job, hw_job} and set(tools_ids) == expected_jobs - set(ai_ids),
                 "Completed jobs have unexpected worker types")
-        require_acks(seal, completed_jobs)
+        index_timings = verify_exam_indexes(seal, completed_jobs, exam, homework.source_exam)
         # One observation per fixture, without extra uploads or performance gates.
         timings = {}
         for job in completed_jobs:
@@ -1594,6 +1634,7 @@ def run(tenant, password):
                 continue
             is_exam = job.job_id == exam_job
             sample = {"upload_to_review": exam_review_ms if is_exam else hw_review_ms}
+            sample.update(index_timings.get(job.job_id, {}))
             if job.started_at and job.completed_at:
                 sample["worker"] = round((job.completed_at - job.started_at).total_seconds() * 1000)
             timings["exam" if is_exam else "homework"] = sample
