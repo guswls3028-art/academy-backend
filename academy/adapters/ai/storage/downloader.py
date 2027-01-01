@@ -46,7 +46,7 @@ def cleanup_tmp_for_path(local_path: str | None) -> None:
         logger.warning("cleanup_tmp_for_path failed: path=%s err=%s", local_path, e)
 
 
-def download_to_tmp(*, download_url: str, job_id: str) -> str:
+def download_to_tmp(*, download_url: str, job_id: str, session: requests.Session | None = None) -> str:
     """
     download_url에서 파일을 다운로드하여 임시 경로에 저장하고 경로를 반환.
 
@@ -64,13 +64,13 @@ def download_to_tmp(*, download_url: str, job_id: str) -> str:
     try:
         local_path = Path(tmp_dir) / f"input{ext}"
 
-        resp = requests.get(download_url, stream=True, timeout=60)
-        resp.raise_for_status()
-
-        with open(local_path, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=1024 * 1024):
-                if chunk:
-                    f.write(chunk)
+        get = session.get if session is not None else requests.get
+        with get(download_url, stream=True, timeout=60) as resp:
+            resp.raise_for_status()
+            with open(local_path, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        f.write(chunk)
 
         if local_path.stat().st_size <= 0:
             raise RuntimeError("downloaded file is empty")

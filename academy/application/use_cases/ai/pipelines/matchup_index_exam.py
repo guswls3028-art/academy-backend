@@ -95,7 +95,7 @@ def run_matchup_index_exam(
         step_percent=0, tenant_id=tenant_id,
     )
 
-    texts = _ocr_exam_questions(questions, job_id)
+    texts, downloaded = _ocr_exam_questions(questions, job_id)
 
     record_progress(
         job_id, "ocr", 50,
@@ -146,6 +146,7 @@ def run_matchup_index_exam(
         "problems": problems,
         "exam_id": str(exam_id),
         "indexed": len(problems),
+        "downloaded_images": downloaded,
     })
 
 
@@ -155,39 +156,45 @@ def _ocr_exam_questions(questions, job_id):
         from academy.adapters.ai.ocr.google import google_ocr
     except ImportError:
         logger.warning("Google OCR not available for exam indexing")
-        return [""] * len(questions)
+        return [""] * len(questions), 0
 
     try:
-        from apps.infrastructure.storage.r2 import generate_presigned_get_url_storage
+        from apps.infrastructure.storage.r2 import generate_presigned_get_url_storage, storage_request
     except ImportError:
         logger.warning("R2 storage not available for exam indexing")
-        return [""] * len(questions)
+        return [""] * len(questions), 0
 
     from academy.adapters.ai.storage.downloader import (
         cleanup_tmp_for_path,
         download_to_tmp,
     )
 
+    import requests
+
     texts = []
-    for q in questions:
-        if not q.get("image_key"):
-            texts.append("")
-            continue
+    downloaded = 0
+    # One synchronous exam job. Keep connections, never URLs, cookies or image data.
+    with storage_request(), requests.Session() as session:
+        for q in questions:
+            if not q.get("image_key"):
+                texts.append("")
+                continue
 
-        local_path = None
-        try:
-            url = generate_presigned_get_url_storage(key=q["image_key"], expires_in=3600)
-            local_path = download_to_tmp(download_url=url, job_id=job_id)
-            result = google_ocr(local_path)
-            texts.append(result.text if hasattr(result, "text") else "")
-        except Exception:
-            logger.warning("OCR failed for exam Q%d in job %s", q["number"], job_id, exc_info=True)
-            texts.append("")
-        finally:
-            # 문항별 다운로드는 즉시 정리 — dispatcher의 finally는 마지막 local_path만 추적.
-            cleanup_tmp_for_path(local_path)
+            local_path = None
+            try:
+                url = generate_presigned_get_url_storage(key=q["image_key"], expires_in=3600)
+                local_path = download_to_tmp(download_url=url, job_id=job_id, session=session)
+                downloaded += 1
+                result = google_ocr(local_path)
+                texts.append(result.text if hasattr(result, "text") else "")
+            except Exception:
+                logger.warning("OCR failed for exam Q%d in job %s", q["number"], job_id, exc_info=True)
+                texts.append("")
+            finally:
+                session.cookies.clear()
+                cleanup_tmp_for_path(local_path)
 
-    return texts
+    return texts, downloaded
 
 
 def _generate_embeddings_for_texts(texts, job_id):
