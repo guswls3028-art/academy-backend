@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from django.db import OperationalError, close_old_connections, connection, transaction
 from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 from rest_framework.test import force_authenticate
 
@@ -318,11 +319,109 @@ class TestSessionSchedules(LectureTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         return [(row["attendance_filled"], row["attendance_total"]) for row in response.data]
 
+    def today(self, day="2026-04-08"):
+        response = self.request("get", SessionViewSet.as_view({"get": "list"}),
+                                {"date": day, "include_progress": "1"})
+        self.assertEqual(response.status_code, 200, response.data)
+        row, = response.data
+        return row
+
+    def attendance_roster(self, day="2026-04-08", *, session=None, **filters):
+        match = resolve(f"/api/v1/lectures/sessions/{(session or self.session).pk}/attendance-roster/")
+        return self.request("get", match.func, {"date": day, **filters}, **match.kwargs)
+
+    def test_today_partial_roster_counts_only_actionable_marks_and_reloads_after_edit(self):
+        for index in range(3, 30):
+            user = User.objects.create_user(username=f"schedule-{index}", tenant=self.tenant)
+            student = Student.objects.create(
+                tenant=self.tenant, user=user, name=f"학생 {index}", ps_number=f"S{index}", omr_code=f"3333{index:04d}",
+            )
+            enrollment = Enrollment.objects.create(tenant=self.tenant, lecture=self.lecture, student=student)
+            self.enrollments.append(enrollment)
+            if index < 25:
+                SessionEnrollment.objects.create(tenant=self.tenant, session=self.session, enrollment=enrollment)
+                Attendance.objects.create(tenant=self.tenant, session=self.session, enrollment=enrollment)
+        Attendance.objects.filter(session=self.session).update(status="PRESENT")
+        initial = self.today()
+        self.assertEqual((initial["attendance_filled"], initial["attendance_total"]), (25, 30))
+        self.assertEqual(initial["attendance_unset"], 0)
+        self.assertEqual((initial["attendance_roster_total"], initial["attendance_roster_difference"]), (25, 5))
+        row = Attendance.objects.get(session=self.session, enrollment=self.enrollments[1])
+        for status, expected in (("UNSET", [row.pk]), ("LATE", [])):
+            saved = self.request("patch", AttendanceViewSet.as_view({"patch": "partial_update"}), {"status": status}, pk=row.pk)
+            self.assertEqual(saved.status_code, 200, saved.data)
+            result = self.attendance_roster()
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual([item["attendance_id"] for item in result.data["unset"]], expected)
+            self.assertEqual(self.today()["attendance_unset"], len(expected))
+            self.assertEqual({item["enrollment_id"] for item in result.data["roster_difference"]},
+                             {e.pk for e in self.enrollments[25:]})
+        self.assertEqual(Attendance.objects.filter(session=self.session).count(), 25)
+        self.assertEqual(SessionEnrollment.objects.filter(session=self.session).count(), 25)
+
+    def test_today_detail_rejects_missing_invalid_foreign_and_ambiguous_scopes(self):
+        self.configure()
+        match = resolve(f"/api/v1/lectures/sessions/{self.session.pk}/attendance-roster/")
+        day = "2026-04-08"
+        other = self.session.schedules.get(date="2026-04-09").pk
+        for params in ({}, {"date": ""}, {"date": [day, day]}, {"date": "2026-02-30"},
+                       *({"date": day, "schedule": value} for value in ("", "x", 0, 2**63, [1, 2]))):
+            with self.subTest(params=params):
+                self.assertEqual(self.request("get", match.func, params, **match.kwargs).status_code, 400)
+        self.assertEqual(self.attendance_roster(schedule=other).status_code, 404)
+        self.assertEqual(self.attendance_roster("2026-04-10").status_code, 404)
+        tenant = Tenant.objects.create(code="roster-other", name="외부")
+        lecture = Lecture.objects.create(tenant=tenant, title="외부", name="외부")
+        foreign = Session.objects.create(lecture=lecture, order=1, date=self.session.date)
+        self.assertEqual(self.attendance_roster(session=foreign).status_code, 404)
+        request = self.factory.get("/", {"date": day})
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.students[0].user)
+        self.assertEqual(match.func(request, **match.kwargs).status_code, 403)
+
+    def test_supplement_roster_excludes_withdrawals_until_explicit_restoration(self):
+        extra = Session.objects.create(lecture=self.lecture, session_type="SUPPLEMENT", order=2, date=date(2026, 4, 9))
+        mark = Attendance.objects.create(tenant=self.tenant, session=extra, enrollment=self.enrollments[0],
+                                         status="SECESSION")
+        Enrollment.objects.filter(pk=self.enrollments[1].pk).update(status="INACTIVE")
+        Student.objects.filter(pk=self.students[2].pk).update(deleted_at=datetime.now(ZoneInfo("Asia/Seoul")))
+        for status, expected in (("SECESSION", []), ("UNSET", [mark.pk])):
+            if status == "UNSET":
+                Attendance.objects.filter(pk=mark.pk).update(status=status)
+            data = self.attendance_roster("2026-04-09", session=extra).data
+            self.assertEqual([row["attendance_id"] for row in data["unset"]], expected)
+            self.assertEqual(data["roster_difference"], [])
+            row = self.today("2026-04-09")
+            self.assertEqual((row["attendance_unset"], row["attendance_roster_difference"]), (len(expected), 0))
+        Enrollment.objects.filter(pk=self.enrollments[1].pk).update(status="ACTIVE")
+        diff = self.attendance_roster("2026-04-09", session=extra).data["roster_difference"]
+        self.assertEqual([item["enrollment_id"] for item in diff], [self.enrollments[1].pk])
+        self.assertFalse(SessionEnrollment.objects.filter(session=extra).exists())
+
+    def test_today_query_count_is_constant_and_reads_never_populate_missing_marks(self):
+        params = {"date": "2026-04-08", "include_progress": "1"}
+        view = SessionViewSet.as_view({"get": "list"})
+        def read():
+            with CaptureQueriesContext(connection) as queries:
+                response = self.request("get", view, params)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.attendance_roster().status_code, 200)
+            self.assertFalse(any(q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for q in queries))
+            return len(queries), len(response.data)
+        before, count = read()
+        self.assertEqual(count, 1)
+        for order in range(2, 6):
+            Session.objects.create(lecture=self.lecture, order=order, date=self.session.date)
+        self.assertEqual(read(), (before, 5))
+
     def test_today_counts_recorded_status_not_roster_rows_and_reloads_after_reset(self):
         self.assertEqual(self.progress(), [(0, 3)])
         ordinary = self.request("get", SessionViewSet.as_view({"get": "list"}))
         self.assertNotIn("attendance_filled", ordinary.data[0])
         self.assertNotIn("attendance_total", ordinary.data[0])
+        for params in ({"include_progress": "1"}, {"date": "2026-04-08"}):
+            row = self.request("get", SessionViewSet.as_view({"get": "list"}), params).data[0]
+            self.assertFalse({"attendance_unset", "attendance_roster_total", "attendance_roster_difference"} & row.keys())
         self.configure()
         row = Attendance.objects.get(enrollment=self.enrollments[0])
         for status, count in (("ABSENT", 1), ("PRESENT", 1), ("UNSET", 0)):
@@ -349,6 +448,19 @@ class TestSessionSchedules(LectureTestBase):
         Attendance.objects.exclude(enrollment=self.enrollments[1]).update(status="ONLINE")
         self.assertEqual(self.progress("2026-04-08"), [(1, 2)])
         self.assertEqual(self.progress("2026-04-09"), [])
+        first, second = self.session.schedules.order_by("pk")
+        mark = Attendance.objects.get(enrollment=self.enrollments[1])
+        expected = [{"attendance_id": mark.pk, "student_name": self.students[1].name,
+                     "enrollment_id": self.enrollments[1].pk, "schedule_id": second.pk}]
+        self.assertEqual(self.attendance_roster().data["unset"], expected)
+        self.assertEqual(self.attendance_roster(schedule=first.pk).data["unset"], [])
+        self.assertEqual(self.attendance_roster(schedule=second.pk).data["unset"], expected)
+        self.assertEqual(self.today()["attendance_unset"], 1)
+        self.assertEqual(self.today()["attendance_roster_difference"], 0)
+        Attendance.objects.filter(pk=mark.pk).delete()
+        self.assertEqual(self.today()["attendance_roster_difference"], 1)
+        self.assertEqual(self.attendance_roster(schedule=first.pk).data["roster_difference"], [])
+        self.assertEqual(self.attendance_roster().data["roster_difference"][0]["schedule_id"], second.pk)
 
     def test_section_progress_matches_only_current_tenant_class_and_session(self):
         section = Section.objects.create(tenant=self.tenant, lecture=self.lecture, label="A", section_type="CLASS",
@@ -363,6 +475,13 @@ class TestSessionSchedules(LectureTestBase):
         Attendance.objects.create(tenant=self.tenant, session=current, enrollment=self.enrollments[2], status="ABSENT")
         self.assertEqual(self.progress("2026-04-09"), [(1, 2)])
         self.assertEqual(self.progress("2026-04-08"), [(0, 2)])
+        # Equal row counts hide an out-of-section mark and a different student's missing row.
+        today = self.today("2026-04-09")
+        self.assertEqual((today["attendance_unset"], today["attendance_roster_difference"]), (0, 1))
+        data = self.attendance_roster("2026-04-09", session=current).data
+        self.assertEqual(data["unset"], [])
+        self.assertEqual(data["roster_difference"], [{"enrollment_id": self.enrollments[1].pk,
+                         "student_name": self.students[1].name, "schedule_id": None}])
 
     def test_student_calendar_today_and_qr_follow_assigned_date(self):
         self.configure()
