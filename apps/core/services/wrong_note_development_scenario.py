@@ -1421,6 +1421,32 @@ def verify_jsw_retake_report(staff, student, tenant, enrollment, peer):
     require(result.total_score == 100, "First-sitting correction changed a perfect retake")
 
 
+def verify_chat_settings(owner, staff, student, chat, messages, group):
+    path = chat + "settings/"
+    api(student, "GET", path, 403)
+    initial = api(owner, "GET", path)
+    require(initial == {"version": 0, "allow_group_messages": False}, "Unexpected initial settings")
+    grant = {**initial, "allow_group_messages": True}
+    api(staff, "PUT", path, 403, json=grant)
+    saved = api(owner, "PUT", path, json=grant)
+    api(owner, "PUT", path, 409, json=grant)
+    require(saved == api(owner, "GET", path) == {"version": 1, "allow_group_messages": True},
+            "Group permission did not persist")
+    contacts = api(student, "GET", chat + "contacts/")["contacts"]
+    require([r["role"] for r in contacts] == ["owner"], "Unexpected direct recipient after enabling groups")
+    api(student, "POST", messages, 403, json={"client_id": str(uuid.uuid4()), "body": "QA direct"})
+    group_path = chat + f"rooms/{group}/messages/"
+    rooms = api(student, "GET", chat + "rooms/")["rooms"]
+    require(any(r["id"] == group and r["can_send"] for r in rooms), "Group permission missing")
+    sent = api(student, "POST", group_path, 201, json={"client_id": str(uuid.uuid4()), "body": "QA allowed"})
+    require(api(staff, "GET", group_path)["messages"][-1]["id"] == sent["id"], "Student group message missing")
+    restored = api(owner, "PUT", path, json={**saved, "allow_group_messages": False})
+    require(api(owner, "GET", path) == restored == {"version": 2, "allow_group_messages": False},
+            "Reset did not persist")
+    api(student, "POST", group_path, 403, json={"client_id": str(uuid.uuid4()), "body": "QA revoked"})
+    require(api(student, "GET", group_path)["messages"][-1]["id"] == sent["id"], "Group history changed")
+
+
 def verify_jsw_private_chat(staff, student, tenant, password, enrollment):
     person = TenantMembership.objects.get(tenant=tenant, role="student", is_active=True, user=enrollment.student.user)
     chat = "community/review-chat/"
@@ -1450,9 +1476,10 @@ def verify_jsw_private_chat(staff, student, tenant, password, enrollment):
         login(owner, tenant, "ymath-qa-organization-owner", password)
         require(api(owner, "GET", thread)["messages"][-1]["id"] == question["id"], "Student message missing")
         answer = api(owner, "POST", thread, 201, json={"client_id": str(uuid.uuid4()), "body": "QA answer"})
-    require(api(student, "GET", thread)["messages"][-1]["id"] == answer["id"], "Owner reply missing")
-    history = api(staff, "GET", messages)["messages"]
-    require([row["id"] for row in history] == [sent["id"]], "Rejected student reply was saved")
+        require(api(student, "GET", thread)["messages"][-1]["id"] == answer["id"], "Owner reply missing")
+        history = api(staff, "GET", messages)["messages"]
+        require([row["id"] for row in history] == [sent["id"]], "Rejected student reply was saved")
+        verify_chat_settings(owner, staff, student, chat, messages, group)
 
 
 def verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer):

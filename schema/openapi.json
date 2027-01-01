@@ -21615,6 +21615,38 @@
         ],
         "type": "object"
       },
+      "ReviewChatSettings": {
+        "properties": {
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_group_messages",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReviewChatSettingsRequest": {
+        "properties": {
+          "allow_group_messages": {
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_group_messages",
+          "version"
+        ],
+        "type": "object"
+      },
       "ReviewExamReport": {
         "properties": {
           "cumulative_leaders": {
@@ -41577,6 +41609,80 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewChatReadResult"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/review-chat/settings/": {
+      "get": {
+        "operationId": "community_review_chat_settings_retrieve",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatSettings"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      },
+      "put": {
+        "operationId": "community_review_chat_settings_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewChatSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewChatSettings"
                 }
               }
             },
