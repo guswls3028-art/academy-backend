@@ -1155,7 +1155,14 @@ python manage.py reconcile_mixed_omr_projections --tenant <tenant-id> --apply --
 성공한 작업을 재사용한다. 전송 또는 처리 실패 후에는 같은 계획으로 재시도할 수 있다.
 
 `--inspect-job JOB_ID`로 성공한 작업의 문제·해설 이미지 수, 공통 지문과 채점표에 없는
-번호를 검토한다. `--publish JOB_ID --expected-questions N --expected-explanations M`이
+번호를 검토한다. 해설 수는 개별 문항 이미지 기준이다. 원본 쪽 전체로 대체된
+번호(`full_page_explanations`)와 원본 처리 문제(`source_issues`)도 따로 확인한다.
+쪽 전체가 붙었거나 정답·해설 저장에 실패한 결과는 게시할 수 없다. 완료된 작업에
+결함이 있으면 원인을 조치한 뒤 같은 계획의 가장 최근 완료 작업을 지정해
+`--stage PLAN_VERSION --retry-job JOB_ID`로 다시 분석한다. 같은 요청을 반복해도
+후속 작업은 한 번만 생성하고 이전 작업은 더 이상 게시하지 않는다.
+
+`--publish JOB_ID --expected-questions N --expected-explanations M`이
 계획 시점의 대상과 일치할 때만 기존 자동 제안을 교체한다. 수동 제안·제외 문항,
 원본 또는 문항 변경, 이미지 누락, 수량 불일치, 다른 학원, 다른 시험, 이전 작업은
 반영을 중단한다. 재실행 전에 변경된 항목과 원본을 다시 확인한다. 원본과 교직원이
@@ -1175,10 +1182,20 @@ python manage.py reconcile_mixed_omr_projections --tenant <tenant-id> --apply --
 `explanation_uses_problem_source`로 구분한다. 자동 텍스트가 있는 미승인 해설을 수동
 이미지로 교체하면 확인되지 않은 텍스트는 승인본에 넣지 않는다. 한글 원본에
 그림 없이 텍스트 미주만 있어도 모든 문제와 미주를 복원하면 이미지 검수를 지원한다.
-중복 미주나 복원 누락이 있으면 직접 등록 경로를 유지한다.
+HWP는 미주 표시가 놓인 문단의 발문을 해당 번호에 포함하고 미주 하위 내용을
+해설로 분리한다. 표는 같은 행의 항목과 값을 함께 표시한다. HWP·HWPX의 영문 단어와
+밑줄 공백은 문단 폭에 맞춰 복원하며 원본의 인쇄 배치와 줄바꿈은 달라질 수 있다.
+말미의 정답·해설 제목부터는 문제에서 제외한다. HWPX는 다섯 선택지 뒤에 새 쪽으로
+분리된 용지 크기의 단독 그림과 그 다음 쪽의 정답 제목이 모두 확인될 때만 해당
+그림도 제외한다. 중복 미주나 복원 누락이 있으면 직접 등록 경로를 유지한다.
 회귀 테스트는 `apps/domains/exams/tests/test_review_exam_source.py` 및
 `test_question_images.py`에서 검증한다. 격리 개발에서는 합성 원본의 재분석 작업
 수신·완료, 중복 방지, 이미지 검수와 재조회, 기존 정답·문항 보존을 확인한다.
+`tests/test_hwp_question_boundaries.py`와 `tests/test_hwp_review_wrapping.py`는
+표와 발문 경계, 정상 삽화 보존, 밑줄·줄바꿈을 검증한다. 격리 개발에서는 HWPX
+문제와 해설도 저장 후 다시 읽는다. 번호 머리글을 제외한 본문의 행 수와 길이로 합성
+문항의 순서·중복, 선택지 잘림과 마지막 문항의 답안지 혼입을 검사한다.
+`tests/test_hwpx_development_review.py`는 이 검사가 잘못된 이미지를 거르는지 확인한다.
 
 ## 문항 누락과 이미지 검수
 

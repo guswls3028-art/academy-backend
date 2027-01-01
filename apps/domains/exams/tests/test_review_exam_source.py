@@ -1,8 +1,10 @@
 """Existing-source job staging, scoped publication and non-destructive approval."""
 
+from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -38,7 +40,8 @@ class StoredExamReviewTests(TestCase):
         self.dispatch = self.enterContext(patch.object(command, "dispatch_ai_job", side_effect=self.queue))
 
     def queue(self, **kwargs):
-        self.job = get_exam_ai_job_model().objects.create(job_id="qa-job", status="DONE", **kwargs)
+        job_id = "qa-job" if self.job is None else f"qa-job-{self.job.pk + 1}"
+        self.job = get_exam_ai_job_model().objects.create(job_id=job_id, status="DONE", **kwargs)
         self.job.result = self.job._meta.get_field("result").related_model.objects.create(
             job=self.job, payload={
                 "exam_id": self.exam.pk, "questions": [{"number": n} for n in (1, 2)],
@@ -64,6 +67,109 @@ class StoredExamReviewTests(TestCase):
         self.dispatch.assert_called_once()
         self.assertEqual(command.review_source(**self.args, inspect_job="qa-job")["questions"], 2)
         return {"publish": "qa-job", "expected_questions": 2, "expected_explanations": 1}
+
+    def test_retry_of_completed_job_is_idempotent_and_supersedes_old_results(self):
+        params = self.stage()
+        original = self.job
+        version = original.payload["source_review_version"]
+        retry = dict(stage=version, retry_job=original.job_id)
+        call_command(command.Command(), "--tenant-id", str(self.tenant.pk), "--exam-id", str(self.exam.pk),
+                     "--stage", version, "--retry-job", original.job_id, stdout=StringIO())
+        replacement = self.job
+        self.assertNotEqual(replacement.job_id, original.job_id)
+        self.assertNotEqual(replacement.idempotency_key, original.idempotency_key)
+        for request in (retry, {"stage": version}):
+            self.assertEqual(command.review_source(**self.args, **request)["job"], replacement.job_id)
+        self.assertEqual(self.dispatch.call_count, 2)
+        for request in (params, {"inspect_job": original.job_id}):
+            with self.assertRaises(CommandError):
+                command.review_source(**self.args, **request)
+        self.assertFalse(self.exam.question_proposals.exists())
+        last = command.review_source(**self.args, stage=version, retry_job=replacement.job_id)["job"]
+        with self.assertRaises(CommandError):
+            command.review_source(**self.args, **retry)
+        command.review_source(**self.args, **{**params, "publish": last})
+        self.assertEqual(set(self.exam.question_proposals.values_list("source_job_id", flat=True)), {last})
+
+    def test_retry_rejects_unscoped_running_and_changed_plans(self):
+        self.stage()
+        version = self.job.payload["source_review_version"]
+        retry = dict(stage=version, retry_job=self.job.job_id)
+        for request in ({"retry_job": self.job.job_id}, {**retry, "retry_job": "other-job"},
+                        {**retry, "retry_job": ""}):
+            with self.assertRaises(CommandError):
+                command.review_source(**self.args, **request)
+        self.job.status = "RUNNING"
+        self.job.save()
+        with self.assertRaises(CommandError):
+            command.review_source(**self.args, **retry)
+        self.job.status = "DONE"
+        self.job.save()
+        self.asset.file_key = self.prefix + "pdf-extract/new.pdf"
+        self.asset.save()
+        for plan in (version, command.review_source(**self.args)["version"]):
+            with self.assertRaises(CommandError):
+                command.review_source(**self.args, **{**retry, "stage": plan})
+        self.dispatch.assert_called_once()
+
+    def test_next_plan_keeps_automatic_exclusions_and_protects_manual_edits(self):
+        params = self.stage()
+        command.review_source(**self.args, **params)
+        version = command.review_source(**self.args)["version"]
+        staged = command.review_source(**self.args, stage=version)
+        self.assertNotEqual(staged["job"], params["publish"])
+        with self.assertRaises(CommandError):
+            command.review_source(**self.args, **params)
+        excluded = self.exam.question_proposals.get(number=2)
+        self.assertFalse(excluded.included)
+        self.assertTrue(excluded.region_meta["outside_sheet"])
+        excluded.region_meta["manual_images"] = True
+        excluded.save()
+        for request in ({"stage": version, "retry_job": staged["job"]}, {**params, "publish": staged["job"]}):
+            with self.assertRaises(CommandError):
+                command.review_source(**self.args, **request)
+        self.assertTrue(self.exam.question_proposals.filter(pk=excluded.pk).exists())
+        self.assertEqual(self.dispatch.call_count, 2)
+
+    def test_full_page_fallback_is_not_a_question_explanation(self):
+        params = self.stage()
+        result = self.job.result
+        page = f"{self.prefix}explanation-sources/{self.exam.pk}/page-1.png"
+        result.payload["explanations"] = [
+            {"question_number": 1, "image_key": page, "source_render_mode": "source_page_preserved"},
+            {"question_number": 2, "image_key": page},
+        ]
+        result.payload["source_issues"] = ["explanation_source_preserved_manual_review"]
+        result.save()
+        report = command.review_source(**self.args, inspect_job=self.job.job_id)
+        self.assertEqual(report["explanations"], 0)
+        self.assertEqual(report["full_page_explanations"], [1, 2])
+        self.assertEqual(report["source_issues"], result.payload["source_issues"])
+        self.assertEqual(report["warnings"], 2)
+        for count in (0, 2):
+            with self.assertRaisesMessage(CommandError, "full-page"):
+                command.review_source(**self.args, **{**params, "expected_explanations": count})
+        self.assertFalse(self.exam.question_proposals.exists())
+
+    def test_failed_source_upload_or_missing_problem_can_be_retried_without_publishing(self):
+        params = self.stage()
+        result = self.job.result
+        result.payload["source_issues"] = ["explanation_source_processing_failed"]
+        result.save()
+        report = command.review_source(**self.args, inspect_job=self.job.job_id)
+        self.assertEqual(report["explanations"], 1)
+        self.assertEqual(report["source_issues"], ["explanation_source_processing_failed"])
+        with self.assertRaises(CommandError):
+            command.review_source(**self.args, **params)
+        result.payload["source_issues"] = []
+        result.payload["question_image_keys"].pop("1")
+        result.save()
+        with self.assertRaisesMessage(CommandError, "Missing or invalid"):
+            command.review_source(**self.args, **params)
+        self.assertFalse(self.exam.question_proposals.exists())
+        retry = command.review_source(**self.args, stage=report["version"], retry_job=report["job"])
+        command.review_source(**self.args, **{**params, "publish": retry["job"]})
+        self.assertEqual(self.exam.question_proposals.count(), 2)
 
     def test_review_does_not_renumber_grade_or_replace_confirmed_text(self):
         comment = QuestionExplanation.objects.create(question=self.row, text="Reviewed", source="source_file")

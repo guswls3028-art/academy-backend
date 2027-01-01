@@ -393,7 +393,19 @@ def verify_reanalysis(http, exam, seal):
     require_acks(seal, [job])
     require(not exam.question_proposals.exists(), "Staging touched the exam")
     report = review_source(**target, inspect_job=job_id)
-    require(report["questions"] == report["explanations"] == 5, "Unexpected rerun image counts")
+    require(report["questions"] == report["explanations"] == 5 and not report["full_page_explanations"],
+            "Unexpected rerun image counts")
+    retry = dict(**target, stage=plan["version"], retry_job=job_id)
+    next_id = review_source(**retry)["job"]
+    require(job_id != next_id and review_source(**retry)["job"] == next_id, "Duplicate retry")
+    latest = AIJobModel.objects.filter(tenant_id=str(exam.tenant_id), job_id=next_id,
+                                       source_domain="exam_source_review", source_id=str(exam.pk))
+    retried = poll(latest.get, lambda row: row.status == "DONE" and row.completed_at is not None,
+                   lambda row: row.status == "FAILED", "Retry source review", 420)
+    require_acks(seal, [retried])
+    require(review_source(**retry)["job"] == next_id and not exam.question_proposals.exists(),
+            "Completed retry changed the exam or launched extra work")
+    job_id = next_id
     review_source(**target, publish=job_id, expected_questions=5, expected_explanations=5)
     review_path = f"exams/{exam.pk}/segmentation-review/"
     review = api(http, "GET", review_path)
@@ -415,6 +427,85 @@ def verify_reanalysis(http, exam, seal):
             and api(http, "GET", review_path)["status"] == "ready"
             and not exam.question_proposals.exists(), "Image-only review changed grading data")
     return job_id
+
+
+def synthetic_hwpx_paper():
+    """Each pair has a short then a long first line. A response sheet and key follow."""
+    source = io.BytesIO()
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("mimetype", "application/hwp+zip")
+        entries = "".join(
+            f'<p><run><ctrl><endNote number="{n}"><subList><p><run><t>{solution}</t></run></p>'
+            f'</subList></endNote></ctrl><t>{prompt}</t></run></p>'
+            '<p><run><t>① One ② Two ③ Three ④ Four ⑤ Five</t></run></p>'
+            for n, prompt, solution in (
+                (1, "제목을 고르시오.", "Solution one."),
+                (2, "글의 중심 생각을 가장 잘 나타내는 제목을 고르시오.", "The second passage describes two different seasons."),
+            )
+        )
+        sheet = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 300, 420), 0)
+        sheet.clear_with(128)
+        archive.writestr("BinData/sheet.png", sheet.tobytes("png"))
+        archive.writestr("Contents/section0.xml",
+                         '<sec><pagePr width="500" height="700"/>' + entries
+                         + '<p pageBreak="1"><run><pic><sz width="500" height="700"/>'
+                         '<pos vertRelTo="PAPER" horzRelTo="PAPER" treatAsChar="0"/>'
+                         '<img binaryItemIDRef="sheet"/></pic></run></p>'
+                         '<p pageBreak="1"><run><t>DAY 1 | 정답과 해설 | 2문항</t></run></p>'
+                         '<p><run><t>Answer key</t></run></p></sec>')
+    return source.getvalue()
+
+
+def _hwpx_body_lines(tile):
+    """Measure ink widths below the number banner of this fixed synthetic paper."""
+    image = fitz.Pixmap(fitz.csGRAY, fitz.Pixmap(tile))
+    require(image.width == 1600 and image.n == 1, "Unexpected HWPX image format")
+    pixels = image.samples
+    lines = []
+    previous = -100
+    # The renderer reserves the top 136 px for the question/solution number.
+    for y in range(136, image.height):
+        offset = y * image.stride
+        row = pixels[offset:offset + image.width]
+        if min(row) >= 180:
+            continue
+        if y - previous > 12:
+            lines.append(0)
+        right = next(x for x in range(image.width - 1, -1, -1) if row[x] < 180)
+        lines[-1] = max(lines[-1], right - 72)
+        previous = y
+    return image.height, lines
+
+
+def verify_hwpx_tiles(kind, tiles):
+    (height, first), (last_height, last) = map(_hwpx_body_lines, tiles)
+    expected_lines = 2 if kind == "problem" else 1
+    require(height == last_height and len(first) == len(last) == expected_lines and 100 < first[0] < last[0] - 200,
+            "HWPX prompt or solution is missing, duplicated, out of order or includes the response sheet")
+    if kind == "problem":
+        require(first[1] == last[1] and first[1] > 550, "HWPX choices differ or are clipped")
+
+
+def verify_hwpx_paper(http, tenant, seal):
+    require_learning_scenario(tenant, seal)
+    exam = Exam.objects.create(tenant=tenant, title="합성 한글 시험", exam_type="regular",
+                               grading_mode="choice", choice_question_count=2, max_score=100)
+    files = {"file": ("synthetic.hwpx", synthetic_hwpx_paper(), "application/vnd.hancom.hwpx")}
+    upload = api(http, "POST", "exams/pdf-extract/", 202, data={"exam_id": exam.pk}, files=files)
+    path = f"exams/{exam.pk}/segmentation-review/"
+    review = poll(lambda: api(http, "GET", path), lambda r: r["status"] == "review_required",
+                  lambda r: r["status"] in {"failed", "conversion_required"}, "HWPX source review", 420)
+    job = AIJobModel.objects.get(tenant_id=str(tenant.pk), job_id=upload["job_id"], status="DONE",
+                                 job_type="question_segmentation", source_domain="exams", source_id=str(exam.pk))
+    require_acks(seal, [job])
+    require([row["number"] for row in review["items"]] == [1, 2], "HWPX review lost a prompt")
+    for kind in ("problem", "explanation"):
+        tiles = []
+        for row in review["items"]:
+            params = {"id": row["id"], "kind": kind, "image_version": row["image_version"]}
+            tiles.append(api(http, "GET", f"exams/{exam.pk}/question-images/", params=params, binary=True))
+        verify_hwpx_tiles(kind, tiles)
+    return job.job_id
 
 
 def verify_numbered_paper(http, tenant, seal):
@@ -1510,6 +1601,7 @@ def run(tenant, password):
         graded_exam_id = verify_manual_grades(http, tenant, enrollments[0], lessons[0])
         verify_mixed_review(http, exam)
         custom["numbered_paper"] = verify_numbered_paper(http, tenant, seal)
+        custom["acknowledged_hwpx_review"] = verify_hwpx_paper(http, tenant, seal)
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)
