@@ -917,6 +917,26 @@
         ],
         "type": "object"
       },
+      "AttendanceRosterStudent": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "schedule_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "schedule_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
       "AttendanceTypeEnum": {
         "description": "* `online` - Online\n* `offline` - Offline",
         "enum": [
@@ -9689,9 +9709,21 @@
             "readOnly": true,
             "type": "integer"
           },
+          "attendance_roster_difference": {
+            "readOnly": true,
+            "type": "integer"
+          },
+          "attendance_roster_total": {
+            "readOnly": true,
+            "type": "integer"
+          },
           "attendance_total": {
-            "description": "진척률 표시용 분모. include_progress 컨텍스트가 켜진 경우에만 계산.\n- section이 있으면: 해당 section의 ACTIVE class_assignments 수\n- 없으면: lecture의 ACTIVE enrollments 수",
+            "description": "기존 진척률 분모. 날짜별 수업일 배정, 분반, 강의 순으로 활성 수강 범위를 적용한다.\n실제 미입력은 date와 include_progress=1로 조회한 attendance_unset을 사용한다.",
             "nullable": true,
+            "readOnly": true,
+            "type": "integer"
+          },
+          "attendance_unset": {
             "readOnly": true,
             "type": "integer"
           },
@@ -9787,8 +9819,6 @@
           }
         },
         "required": [
-          "attendance_filled",
-          "attendance_total",
           "created_at",
           "display_label",
           "end_time",
@@ -14746,6 +14776,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "lecture"
+        ],
         "type": "object"
       },
       "PatchedMessageTemplateRequest": {
@@ -25290,6 +25323,99 @@
         ],
         "type": "string"
       },
+      "SessionWorkGrade": {
+        "properties": {
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "exam_id": {
+            "type": "integer"
+          },
+          "exam_title": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SessionWorkGradeReasonEnum"
+          },
+          "student_name": {
+            "type": "string"
+          },
+          "submission_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enrollment_id",
+          "exam_id",
+          "exam_title",
+          "reason",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "SessionWorkGradeReasonEnum": {
+        "description": "* `subjective_pending` - subjective_pending\n* `objective_pending` - objective_pending\n* `manual_review_required` - manual_review_required\n* `unknown` - unknown",
+        "enum": [
+          "subjective_pending",
+          "objective_pending",
+          "manual_review_required",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "SessionWorkMark": {
+        "properties": {
+          "attendance_id": {
+            "type": "integer"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attendance_id",
+          "enrollment_id",
+          "student_name"
+        ],
+        "type": "object"
+      },
+      "SessionWorkRoster": {
+        "properties": {
+          "grading": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorkGrade"
+            },
+            "type": "array"
+          },
+          "lecture_id": {
+            "type": "integer"
+          },
+          "schedule_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "integer"
+          },
+          "unset": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorkMark"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "grading",
+          "lecture_id",
+          "schedule_id",
+          "session_id",
+          "unset"
+        ],
+        "type": "object"
+      },
       "Sheet": {
         "properties": {
           "created_at": {
@@ -25613,6 +25739,36 @@
           "youtube"
         ],
         "type": "string"
+      },
+      "StaffAttendanceRoster": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "roster_difference": {
+            "items": {
+              "$ref": "#/components/schemas/AttendanceRosterStudent"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "integer"
+          },
+          "unset": {
+            "items": {
+              "$ref": "#/components/schemas/UnsetAttendanceStudent"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "roster_difference",
+          "session_id",
+          "unset"
+        ],
+        "type": "object"
       },
       "StaffBoardCategory": {
         "description": "* `notice` - 공지사항\n* `resource` - 자료실\n* `free` - 자유게시글",
@@ -32841,6 +32997,30 @@
           "homework"
         ],
         "type": "string"
+      },
+      "UnsetAttendanceStudent": {
+        "properties": {
+          "attendance_id": {
+            "type": "integer"
+          },
+          "enrollment_id": {
+            "type": "integer"
+          },
+          "schedule_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "student_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attendance_id",
+          "enrollment_id",
+          "schedule_id",
+          "student_name"
+        ],
+        "type": "object"
       },
       "VideoBulkPolicyRequest": {
         "properties": {
@@ -54173,6 +54353,38 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "description": "Selected enrollment. Required with work_unset.",
+            "in": "query",
+            "name": "work_enrollment",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Omit for all, 0 for unassigned, or the selected schedule.",
+            "in": "query",
+            "name": "work_schedule",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Selected session. Required with work_unset.",
+            "in": "query",
+            "name": "work_session",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 requires the selected work roster row still to be unset.",
+            "in": "query",
+            "name": "work_unset",
+            "schema": {
+              "type": "integer"
+            }
           }
         ],
         "requestBody": {
@@ -55689,7 +55901,8 @@
                 "$ref": "#/components/schemas/PatchedLectureSessionRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -55754,6 +55967,61 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LectureSession"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "lectures"
+        ]
+      }
+    },
+    "/api/v1/lectures/sessions/{id}/attendance-roster/": {
+      "get": {
+        "operationId": "lectures_sessions_attendance_roster_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "date",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "session을 식별하는 고유한 정수 값.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "schedule",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffAttendanceRoster"
                 }
               }
             },
@@ -65836,6 +66104,52 @@
                 "schema": {
                   "additionalProperties": {},
                   "type": "object"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/sessions/{session_id}/work-roster/": {
+      "get": {
+        "operationId": "results_admin_sessions_work_roster_retrieve",
+        "parameters": [
+          {
+            "description": "Omit for all, use 0 for unassigned, or supply a schedule ID from this session.",
+            "in": "query",
+            "name": "schedule",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionWorkRoster"
                 }
               }
             },

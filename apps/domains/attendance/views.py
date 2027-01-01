@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from django.core import signing
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -28,7 +29,7 @@ from .filters import AttendanceFilter
 from .services import create_attendance_roster
 from .services.roster import ensure_session_roster_membership, roster_object_id
 from .services.arrival_overview import build_arrival_overview
-from apps.support.lectures.schedule_queries import schedule_enrollment_ids
+from apps.support.lectures.schedule_queries import schedule_enrollment_ids, session_work_students
 
 from rest_framework.permissions import IsAuthenticated
 from apps.core.permissions import TenantResolvedAndStaff
@@ -141,6 +142,48 @@ class AttendanceMutationConflict(APIException):
     default_detail = "출결 대상 정보가 변경되었습니다. 새로고침 후 다시 시도해 주세요."
 
 
+def _work_mark_request(request):
+    params = request.query_params
+    keys = {name for name in params if name.startswith("work_")}
+    if not keys:
+        return False
+    required = {"work_unset", "work_session", "work_enrollment"}
+    if (
+        request.method != "PATCH" or not required <= keys <= required | {"work_schedule"}
+        or any(len(params.getlist(key)) != 1 for key in keys)
+        or params.get("work_unset") != "1"
+        or not isinstance(request.data, dict) or set(request.data) != {"status"}
+        or request.data["status"] in ("UNSET", "SECESSION")
+    ):
+        raise ValidationError({"detail": "미입력 출결은 선택한 한 학생의 출결 상태만 입력할 수 있습니다."})
+    return True
+
+
+def _require_unset_mark(request, instance):
+    params = request.query_params
+    if (
+        instance.status != "UNSET" or str(instance.session_id) != params["work_session"]
+        or str(instance.enrollment_id) != params["work_enrollment"]
+        or not instance.session.lecture.is_active
+    ):
+        raise AttendanceMutationConflict()
+    try:
+        ids = schedule_enrollment_ids(
+            tenant=request.tenant, session_id=instance.session_id, value=params.get("work_schedule"),
+        )
+    except NotFound:
+        raise AttendanceMutationConflict() from None
+    eligible = session_work_students(tenant=request.tenant, session=instance.session, schedule_ids=ids)
+    if not eligible.filter(pk=instance.enrollment_id, mark__pk=instance.pk, mark__status="UNSET").exists():
+        raise AttendanceMutationConflict()
+
+
+@extend_schema_view(partial_update=extend_schema(parameters=[
+    OpenApiParameter("work_unset", int, description="1 requires the selected work roster row still to be unset."),
+    OpenApiParameter("work_session", int, description="Selected session. Required with work_unset."),
+    OpenApiParameter("work_enrollment", int, description="Selected enrollment. Required with work_unset."),
+    OpenApiParameter("work_schedule", int, description="Omit for all, 0 for unassigned, or the selected schedule."),
+]))
 class AttendanceViewSet(ModelViewSet):
     """
     lectures/attendance
@@ -185,7 +228,7 @@ class AttendanceViewSet(ModelViewSet):
             )
         return qs
 
-    def _lock_attendance_rows(self, queryset, *, snapshot_rows=None):
+    def _lock_attendance_rows(self, queryset, *, snapshot_rows=None, work_session_id=None):
         """Keep these five attendance mutations in the roster's parent lock order."""
         tenant = self.request.tenant
         queryset = queryset.filter(tenant=tenant).select_related(
@@ -214,6 +257,12 @@ class AttendanceViewSet(ModelViewSet):
             if self.action in {"destroy", "partial_update", "update"} and not queryset.filter(id__in=snapshot).exists():
                 raise NotFound("출결 기록을 찾을 수 없습니다.")
             raise AttendanceMutationConflict()
+        if work_session_id is not None:
+            # Same order as schedule copy: student, enrollment, lesson, then the mark.
+            if not Session.objects.select_for_update(of=("self",)).filter(
+                pk=work_session_id, lecture__tenant=tenant,
+            ).exists():
+                raise AttendanceMutationConflict()
         rows = list(
             queryset.filter(id__in=snapshot).select_for_update(of=("self",)).order_by("id")
         )
@@ -226,15 +275,19 @@ class AttendanceViewSet(ModelViewSet):
     def get_object(self):
         instance = super().get_object()
         if self.action in {"destroy", "partial_update", "update"}:
+            from_work = self.action != "destroy" and _work_mark_request(self.request)
             # DRF already read the filtered row. Compare that identity with the locked read.
             rows = self._lock_attendance_rows(
                 self.filter_queryset(self.get_queryset()).filter(pk=instance.pk),
                 snapshot_rows=[instance],
+                work_session_id=instance.session_id if from_work else None,
             )
             if not rows:
                 raise NotFound("출결 기록을 찾을 수 없습니다.")
             instance = rows[0]
             self.check_object_permissions(self.request, instance)
+            if from_work:
+                _require_unset_mark(self.request, instance)
         return instance
 
     def perform_create(self, serializer):

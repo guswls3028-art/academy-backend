@@ -1,6 +1,7 @@
 # PATH: apps/domains/lectures/serializers.py
 
 from rest_framework import serializers
+from drf_spectacular.extensions import OpenApiSerializerExtension
 from .models import Lecture, Session, Section, SectionAssignment, SessionSchedule
 from .services.schedules import SessionCreateScheduleInput
 from apps.support.lectures.filter_dependencies import active_enrollment_count_for_lecture
@@ -90,6 +91,23 @@ class SessionScheduleSummarySerializer(serializers.ModelSerializer):
         fields = ["id", "label", "date", "start_time", "end_time"]
 
 
+class AttendanceRosterStudentSerializer(serializers.Serializer):
+    enrollment_id = serializers.IntegerField()
+    student_name = serializers.CharField()
+    schedule_id = serializers.IntegerField(allow_null=True)
+
+
+class UnsetAttendanceStudentSerializer(AttendanceRosterStudentSerializer):
+    attendance_id = serializers.IntegerField()
+
+
+class StaffAttendanceRosterSerializer(serializers.Serializer):
+    session_id = serializers.IntegerField()
+    date = serializers.DateField()
+    unset = UnsetAttendanceStudentSerializer(many=True)
+    roster_difference = AttendanceRosterStudentSerializer(many=True)
+
+
 class SessionSerializer(serializers.ModelSerializer):
     schedule_dates = SessionScheduleSummarySerializer(source="schedules", many=True, read_only=True)
     title = serializers.CharField(required=False, allow_blank=True, max_length=255)
@@ -120,6 +138,9 @@ class SessionSerializer(serializers.ModelSerializer):
     # 진척률(`?include_progress=1` 시에만 계산) — N+1 방지 위해 viewset에서 annotate
     attendance_filled = serializers.IntegerField(read_only=True, required=False)
     attendance_total = serializers.SerializerMethodField()
+    attendance_unset = serializers.IntegerField(read_only=True, required=False)
+    attendance_roster_difference = serializers.IntegerField(read_only=True, required=False)
+    attendance_roster_total = serializers.IntegerField(read_only=True, required=False)
 
     class Meta:
         model = Session
@@ -130,6 +151,7 @@ class SessionSerializer(serializers.ModelSerializer):
             "lecture_title", "lecture_color",
             "start_time", "end_time", "location",
             "attendance_filled", "attendance_total",
+            "attendance_unset", "attendance_roster_difference", "attendance_roster_total",
             "created_at", "updated_at",
         ]
         ref_name = "LectureSession"
@@ -139,9 +161,8 @@ class SessionSerializer(serializers.ModelSerializer):
 
     def get_attendance_total(self, obj) -> int | None:
         """
-        진척률 표시용 분모. include_progress 컨텍스트가 켜진 경우에만 계산.
-        - section이 있으면: 해당 section의 ACTIVE class_assignments 수
-        - 없으면: lecture의 ACTIVE enrollments 수
+        기존 진척률 분모. 날짜별 수업일 배정, 분반, 강의 순으로 활성 수강 범위를 적용한다.
+        실제 미입력은 date와 include_progress=1로 조회한 attendance_unset을 사용한다.
         """
         if not self.context.get("include_progress"):
             return None
@@ -164,6 +185,8 @@ class SessionSerializer(serializers.ModelSerializer):
         if not self.context.get("include_progress"):
             data.pop("attendance_filled", None)
             data.pop("attendance_total", None)
+        elif "attendance_unset" in data:
+            data["attendance_roster_total"] = data["attendance_filled"] + data["attendance_unset"]
         return data
 
     def validate(self, attrs):
@@ -253,6 +276,20 @@ class SessionSerializer(serializers.ModelSerializer):
                 pass
 
         return attrs
+
+
+class SessionProgressSchema(OpenApiSerializerExtension):
+    """Spectacular otherwise marks every read-only field as present on every response."""
+
+    target_class = SessionSerializer
+
+    def map_serializer(self, auto_schema, direction):
+        schema = super().map_serializer(auto_schema, direction)
+        if direction == "response" and "required" in schema:
+            optional = {"attendance_total", "attendance_filled", "attendance_roster_total",
+                        "attendance_unset", "attendance_roster_difference"}
+            schema["required"] = [name for name in schema["required"] if name not in optional]
+        return schema
 
 
 class SessionCreateSerializer(SessionSerializer):
