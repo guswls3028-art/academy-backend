@@ -128,6 +128,31 @@ def get_ids_for_session_as_ints(exam_ids) -> list[int]:
     return [int(exam_id) for exam_id in exam_ids]
 
 
+def current_scored_session(*, tenant_id: int, session_id: int, enrollment_id: int):
+    """Identify one current first-score scope for a read-only rollback comparison."""
+    from django.db.models import F
+
+    from apps.domains.attendance.models import Attendance
+    from apps.domains.homework_results.models import HomeworkScore
+
+    source = HomeworkScore.objects.filter(
+        enrollment_id=enrollment_id, session_id=session_id, attempt_index=1,
+        session__lecture__tenant_id=tenant_id, enrollment__tenant_id=tenant_id,
+        enrollment__lecture_id=F("session__lecture_id"), enrollment__status="ACTIVE",
+        enrollment__student__tenant_id=tenant_id, enrollment__student__deleted_at__isnull=True,
+        enrollment__session_enrollments__tenant_id=tenant_id,
+        enrollment__session_enrollments__session_id=session_id,
+        homework__tenant_id=tenant_id, homework__session_id=session_id,
+    ).exclude(homework__meta__removed_from_session_at__isnull=False).select_related("session__lecture").only(
+        "pk", "session__session_type", "session__regular_order", "session__order", "session__lecture__tenant_id",
+    ).order_by("pk").first()
+    if source is None or Attendance.objects.filter(
+        tenant_id=tenant_id, enrollment_id=enrollment_id, session_id=session_id, status="SECESSION",
+    ).exists():
+        return None
+    return source.session
+
+
 def homework_score_passed(*, enrollment_id: int, session) -> bool:
     """Every current assignment needs a passing first attempt; keep legacy history usable."""
     pair = (enrollment_id, session.pk)

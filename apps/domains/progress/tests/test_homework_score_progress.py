@@ -8,8 +8,9 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import transaction
+from django.db import connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -320,6 +321,60 @@ class HomeworkScoreProgressTests(TestCase):
         self._retry()
         self._assert_progress(False)
         self.assertFalse(PendingHomeworkProgress.objects.exists())
+
+    def _compare(self, **overrides):
+        scope = {"tenant_id": self.tenant.pk, "session_id": self.session.pk, "enrollment_id": self.enrollment.pk}
+        output = StringIO()
+        call_command("check_homework_progress", **{**scope, **overrides}, stdout=output)
+        return output.getvalue().strip()
+
+    def test_rollback_without_pending_detects_stale_progress_without_replaying_effects(self):
+        self._patch(value=90)
+        self.assertEqual(self._compare(), "homework_passed=matched")
+        HomeworkScore.objects.filter(homework=self.homework).update(score=0, passed=False)
+        self.assertFalse(PendingHomeworkProgress.objects.exists())
+        before = list(HomeworkScore.objects.values())
+        with CaptureQueriesContext(connection) as queries, patch.object(ProgressPipelineService, "apply") as apply:
+            with self.assertRaisesMessage(CommandError, "pass flag mismatch"):
+                self._compare()
+        apply.assert_not_called()
+        self.assertFalse(any(q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for q in queries))
+        self.assertTrue(SessionProgress.objects.get(enrollment=self.enrollment).homework_passed)
+        self._recompute()
+        self.assertEqual(self._compare(), "homework_passed=matched")
+        self.assertEqual(list(HomeworkScore.objects.values()), before)
+
+    def test_rollback_comparison_rejects_unverified_scopes_and_pending_work(self):
+        with self.assertRaisesMessage(CommandError, "No eligible"):
+            self._compare()
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
+            self._patch(value=90)
+        other = Tenant.objects.create(name="Unrelated", code="unrelated-comparison")
+        with self.assertRaisesMessage(CommandError, "No eligible"):
+            self._compare(tenant_id=other.pk)
+        with self.assertRaisesMessage(CommandError, "revision pending"):
+            self._compare()
+        self.assertEqual(PendingHomeworkProgress.objects.count(), 1)
+        self._retry()
+        self.policy.homework_pass_type = ProgressPolicy.HomeworkPassType.TEACHER_APPROVAL
+        self.policy.save(update_fields=["homework_pass_type"])
+        with self.assertRaisesMessage(CommandError, "No applicable"):
+            self._compare()
+        self.policy.homework_pass_type = ProgressPolicy.HomeworkPassType.SCORE
+        self.policy.save(update_fields=["homework_pass_type"])
+        self.enrollment.status = "INACTIVE"
+        self.enrollment.save(update_fields=["status"])
+        with self.assertRaisesMessage(CommandError, "No eligible"):
+            self._compare()
+        self.enrollment.status = "ACTIVE"
+        self.enrollment.save(update_fields=["status"])
+        SessionProgress.objects.filter(enrollment=self.enrollment).delete()
+        with self.assertRaisesMessage(CommandError, "projection missing"):
+            self._compare()
+        self.policy.delete()
+        with self.assertRaisesMessage(CommandError, "No applicable"):
+            self._compare()
+        self.assertFalse(ProgressPolicy.objects.exists())
 
     def test_pending_rejects_wrong_tenant_and_stays_visible_when_overdue(self):
         with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
