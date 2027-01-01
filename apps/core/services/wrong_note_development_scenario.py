@@ -1381,6 +1381,40 @@ def verify_jsw_retake_report(staff, student, tenant, enrollment, peer):
     require(result.total_score == 100, "First-sitting correction changed a perfect retake")
 
 
+def verify_jsw_private_chat(staff, student, tenant, password, enrollment):
+    person = TenantMembership.objects.get(tenant=tenant, role="student", is_active=True, user=enrollment.student.user)
+    chat = "community/review-chat/"
+    room = api(staff, "POST", chat + "direct/", json={"member_ids": [person.pk]})["rooms"][0]["id"]
+    messages = chat + f"rooms/{room}/messages/"
+    message = {"client_id": str(uuid.uuid4()), "body": "QA staff message"}
+    sent = api(staff, "POST", messages, 201, json=message)
+    require(sent["id"] == api(staff, "POST", messages, json=message)["id"], "Message was not idempotent")
+    inbox = api(student, "GET", messages)["messages"]
+    require(len(inbox) == 1 and inbox[0]["body"] == message["body"], "Missing private teacher message")
+    api(student, "POST", chat + f"rooms/{room}/read/", json={"message_id": sent["id"]})
+    rooms = api(student, "GET", chat + "rooms/")["rooms"]
+    require(any(r["id"] == room and not r["can_send"] and r["unread_count"] == 0 for r in rooms),
+            "The admin notice must remain readable but read-only.")
+    reply = {"client_id": str(uuid.uuid4()), "body": "QA student reply"}
+    api(student, "POST", messages, 403, json=reply)
+    group = f"lecture-{enrollment.lecture_id}"
+    require(any(r["id"] == group and r["can_send"] is False for r in rooms), "Lecture must be read-only")
+    api(student, "POST", chat + f"rooms/{group}/messages/", 403, json=reply)
+    contacts = api(student, "GET", chat + "contacts/")["contacts"]
+    require([r["role"] for r in contacts] == ["owner"], "Unexpected student direct contacts")
+    owner_room = api(student, "POST", chat + "direct/", json={"member_ids": [contacts[0]["member_id"]]})["rooms"][0]
+    require(owner_room["can_send"], "Student cannot message the owner")
+    thread = chat + f"rooms/{owner_room['id']}/messages/"
+    question = api(student, "POST", thread, 201, json=reply)
+    with requests.Session() as owner:
+        login(owner, tenant, "ymath-qa-organization-owner", password)
+        require(api(owner, "GET", thread)["messages"][-1]["id"] == question["id"], "Student message missing")
+        answer = api(owner, "POST", thread, 201, json={"client_id": str(uuid.uuid4()), "body": "QA answer"})
+    require(api(student, "GET", thread)["messages"][-1]["id"] == answer["id"], "Owner reply missing")
+    history = api(staff, "GET", messages)["messages"]
+    require([row["id"] for row in history] == [sent["id"]], "Rejected student reply was saved")
+
+
 def verify_learning_reports(staff, tenant, password, exam, homework, enrollment, peer):
     root = f"homeworks/{homework.pk}/weekly-omr/"
     target = {"enrollment_id": enrollment.pk}
@@ -1402,13 +1436,6 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
     teacher_report = api(staff, "GET", base + f"{enrollment.pk}/")
     require(teacher_report["status"] == "ready" and teacher_report["questions"][0]["source"] == "QA",
             "Teacher report did not retain the paper source")
-    person = TenantMembership.objects.get(tenant=tenant, role="student", is_active=True, user=enrollment.student.user)
-    chat = "community/review-chat/"
-    room = api(staff, "POST", chat + "direct/", json={"member_ids": [person.pk]})["rooms"][0]["id"]
-    messages = chat + f"rooms/{room}/messages/"
-    message = {"client_id": str(uuid.uuid4()), "body": "QA staff message"}
-    sent = api(staff, "POST", messages, 201, json=message)
-    require(sent["id"] == api(staff, "POST", messages, json=message)["id"], "Message was not idempotent")
     with requests.Session() as student:
         login(student, tenant, user_display_username(enrollment.student.user), password)
         api(student, "GET", report, 404, params={"enrollment_id": peer.pk})
@@ -1432,12 +1459,7 @@ def verify_learning_reports(staff, tenant, password, exam, homework, enrollment,
                 and exam_report["trends"][-1]["score"] == exam.max_score
                 and exam_report["questions"][0]["class"]["rate"] is None, "Student report differs")
         verify_jsw_retake_report(staff, student, tenant, enrollment, peer)
-        inbox = api(student, "GET", messages)["messages"]
-        require(len(inbox) == 1 and inbox[0]["body"] == message["body"], "Missing private teacher message")
-        api(student, "POST", chat + f"rooms/{room}/read/", json={"message_id": sent["id"]})
-        api(student, "POST", messages, 201, json={"client_id": str(uuid.uuid4()), "body": "QA student reply"})
-    history = api(staff, "GET", messages)["messages"]
-    require(len(history) == 2 and history[-1]["body"] == "QA student reply", "Private reply missing after reload")
+        verify_jsw_private_chat(staff, student, tenant, password, enrollment)
     latest = api(staff, "GET", report, params=target)
     require(latest["days"][0]["correct"] == 1 and [item["number"] for item in latest["wrong"]] == [2, 3],
             "Teacher report did not preserve the latest photo marks")
