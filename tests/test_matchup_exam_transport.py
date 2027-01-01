@@ -2,6 +2,7 @@
 import sys
 from datetime import timedelta
 from pathlib import Path
+from threading import Event, Thread, get_ident
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -39,7 +40,7 @@ def test_connections_are_job_local_and_each_image_has_its_own_scope(monkeypatch,
 
     def recognize(path):
         paths = list(tmp_path.iterdir())
-        assert len(paths) == 1
+        assert 1 <= len(paths) <= 2
         seen.append(Path(path).read_bytes())
         if seen[-1] == b"third":
             raise TimeoutError("OCR unavailable")
@@ -59,6 +60,78 @@ def test_connections_are_job_local_and_each_image_has_its_own_scope(monkeypatch,
         client.close.assert_called_once_with()
     for item in [*sessions, *images]:
         item.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_only_next_image_overlaps_ocr_and_interrupt_removes_both(monkeypatch, tmp_path, interrupt):
+    caller = get_ident()
+    ready = Event()
+    signed, fetched, seen = [], [], []
+    rows = [{"number": i, "image_key": f"{i}.png"} for i in range(1, 4)]
+    session = MagicMock()
+    session.__enter__.return_value = session
+    session.get.side_effect = [response(bytes([n])) for n in range(1, 4)]
+
+    def sign(*, key, expires_in):
+        signed.append((key, get_ident()))
+        return "https://test.invalid/" + key
+
+    def fetch(**kwargs):
+        path = download_to_tmp(**kwargs)
+        fetched.append((Path(path).read_bytes(), get_ident()))
+        if len(fetched) == 2:
+            ready.set()
+        return path
+
+    class Interrupted(BaseException):
+        pass
+
+    def recognize(path):
+        if not ready.wait(5):
+            raise AssertionError("No download overlap")
+        seen.append((Path(path).read_bytes(), get_ident(), len(fetched), len(list(tmp_path.iterdir()))))
+        if interrupt:
+            raise Interrupted
+        return SimpleNamespace(text=str(len(seen)))
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr("requests.Session", lambda: session)
+    monkeypatch.setattr(r2, "generate_presigned_get_url_storage", sign)
+    monkeypatch.setattr("academy.adapters.ai.storage.downloader.download_to_tmp", fetch)
+    monkeypatch.setitem(sys.modules, "academy.adapters.ai.ocr.google", SimpleNamespace(google_ocr=recognize))
+    if interrupt:
+        with pytest.raises(Interrupted):
+            _ocr_exam_questions(rows, "interrupted")
+    else:
+        assert _ocr_exam_questions(rows, "complete") == (["1", "2", "3"], 3)
+    assert seen[0] == (bytes([1]), caller, 2, 2)
+    assert [(data, thread) for data, thread, _, _ in seen] == [
+        (bytes([n]), caller) for n in range(1, 2 if interrupt else 4)
+    ]
+    assert len(fetched) == (2 if interrupt else 3)
+    assert len({thread for _, thread in fetched}) == 1 and fetched[0][1] != caller
+    assert signed == [(r["image_key"], caller) for r in rows[:len(fetched)]]
+    assert session.cookies.clear.call_count == len(fetched)
+    session.__exit__.assert_called_once()
+    assert not list(tmp_path.iterdir())
+
+
+def test_failed_signing_and_thread_start_keep_current_and_later_images(monkeypatch, tmp_path):
+    session = MagicMock()
+    session.__enter__.return_value = session
+    session.get.side_effect = [response(b"first"), response(b"third")]
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr("requests.Session", lambda: session)
+    monkeypatch.setattr(Thread, "start", Mock(side_effect=RuntimeError("thread limit")))
+    monkeypatch.setattr(r2, "generate_presigned_get_url_storage", Mock(side_effect=[
+        "https://test.invalid/first.png", ValueError("cannot sign"), "https://test.invalid/third.png",
+    ]))
+    monkeypatch.setitem(sys.modules, "academy.adapters.ai.ocr.google",
+                        SimpleNamespace(google_ocr=lambda p: SimpleNamespace(text=Path(p).read_text())))
+    rows = [{"number": i, "image_key": f"{i}.png"} for i in range(1, 4)]
+    assert _ocr_exam_questions(rows, "fallback") == (["first", "", "third"], 2)
+    assert session.get.call_count == session.cookies.clear.call_count == 2
+    assert not list(tmp_path.iterdir())
 
 
 def test_ordinary_download_works_without_borrowed_transport(monkeypatch, tmp_path):
