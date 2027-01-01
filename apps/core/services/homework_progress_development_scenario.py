@@ -88,7 +88,7 @@ class _Grade:
                 "session_id": self.session.pk, "score": score, "max_score": 100,
             }, HTTP_X_SCORE_EDITOR_CLIENT=self.tenant.code, HTTP_X_SCORE_SESSION_ID=str(self.session.pk))
 
-    def retry(self, *, recovered=0, alert=False):
+    def retry(self, *, recovered=0, alert=False, after_repeated_failure=False):
         # The cron normally scans every tenant. Restrict BOTH selection and its aggregate
         # to the disposable scope in this one-off process, including repeated retries.
         self.pending.update(due_at=Now())
@@ -105,6 +105,9 @@ class _Grade:
         report = output.getvalue().split()
         _require(f"recovered={recovered}" in report and f"overdue_or_repeated={int(alert)}" in report
                  and "errors=0" in report and (not alert or "max_failures=3" in report), "wrong retry counters")
+        if after_repeated_failure:
+            _require("before_overdue_or_repeated=1" in report and "before_max_failures=3" in report,
+                     "successful retry lost the prior alert")
 
     def compare(self, expected_error=None):
         comparison = StringIO()
@@ -237,7 +240,7 @@ class _Grade:
             self.retry(alert=True)
             _require(interrupted.call_count == 3 and self.pending.get().failures == 3, "retry count mismatch")
             _require(self.verify(0, "attention") == original, "retry changed the score or clinic link")
-        self.retry(recovered=1)
+        self.retry(recovered=1, after_repeated_failure=True)
         self.retry()
         _require(self.verify(0) == original, "recovery replayed the score or clinic link")
 

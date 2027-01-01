@@ -240,6 +240,28 @@ class HomeworkScoreProgressTests(TestCase):
         PendingHomeworkProgress.objects.update(due_at=timezone.now() - timedelta(seconds=1))
         call_command("recover_homework_progress", stdout=StringIO())
 
+    def test_successful_recovery_reports_prior_overdue_wait_only_once(self):
+        with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
+            self._patch(value=90)
+        PendingHomeworkProgress.objects.update(
+            pending_since=timezone.now() - timedelta(minutes=16), due_at=timezone.now() - timedelta(seconds=1),
+        )
+        for expected in (1, 0):
+            output = StringIO()
+            call_command("recover_homework_progress", stdout=output)
+            fields = dict(item.split("=") for item in output.getvalue().split()[1:])
+            self.assertEqual(int(fields["recovered"]), expected)
+            self.assertEqual(int(fields["before_overdue_or_repeated"]), expected)
+            self.assertEqual(fields["before_max_failures"], "0")
+            if expected:
+                self.assertGreaterEqual(int(fields["before_oldest_seconds"]), 16 * 60)
+            else:
+                self.assertEqual(fields["before_oldest_seconds"], "0")
+            self.assertEqual(fields["overdue_or_repeated"], "0")
+            self.assertEqual(fields["oldest_seconds"], "0")
+            self.assertGreaterEqual(int(fields["elapsed_ms"]), 0)
+        self._assert_progress(True)
+
     def test_second_scan_cannot_bypass_backoff_after_first_attempt_fails(self):
         with patch("apps.domains.progress.services.homework_recovery.refresh_pending"):
             self._patch(value=90)
