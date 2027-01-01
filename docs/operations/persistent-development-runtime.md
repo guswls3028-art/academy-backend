@@ -738,6 +738,23 @@ OpenAI source/게시 권한은 [공급자 전환 계약](openai-provider.md)이 
    검사한다. 외부 발행은 모의 처리하고 해당 시나리오의 행만 사용한다. 롤백 후
    `DEVELOPMENT_MAIL_PASS remaining=0`가 필요하다. 이전 이미지로 개발 환경을 초기화하는
    `-run-0-0` 실행만 메일 모듈이 없을 때 `DEVELOPMENT_MAIL_LEGACY_BOOTSTRAP`을 허용한다.
+
+   이어서 같은 후보 API의 `homework_progress_development_scenario`가 릴리스와 개발 전용
+   DB·역할·큐 및 운영 DB 접근 거부를 다시 확인한다. 임시 `qa-progress-*` 학원의
+   교사가 [과제 빠른 입력](../domain/homework-grading.md)으로 90점을 저장한 뒤
+   0점으로 정정한다. 구버전처럼 대기 기록 없이 원점수만 달라진 합성 사례는 읽기 전용
+   대조가 거부해야 한다. 강의 집계 실패 시 이전 버전의 지연 처리와 재시도를 실행하고,
+   세 번째 실패에서 명령 실패·경보 집계·교사 확인 필요 표시를 함께 검사한다.
+   원인을 제거한 뒤 한 번만 복구되는지, 점수와 클리닉 대상이 그대로인지, 교사 명단과
+   학생·선택 자녀의 성적·패스카드가 일치하는지 다시 읽는다.
+
+   전체 검사는 롤백 전용 트랜잭션에서 저장 후 콜백을 실행하며 발송 어댑터를 차단한다.
+   복구 명령의 조회·잠금·집계는 해당 프로세스의 합성 학원·수강·차시로만 제한한다.
+   실제 예약 실행은 [운영 복구 절차](runbooks/incidents.md)의 출력으로 별도 확인한다.
+   롤백 후 `DEVELOPMENT_HOMEWORK_PROGRESS_PASS failures=3 recovered=1 remaining=0`이
+   정확히 한 번 있어야 한다. 이전 이미지 초기화(`-run-0-0`)에서 복구 모듈 자체가 없을
+   때만 `DEVELOPMENT_HOMEWORK_PROGRESS_LEGACY_BOOTSTRAP`을 허용한다. 실패하거나
+   잔여가 있으면 승격을 중단하고 원인을 고친 후보에서 다시 검증한다.
 4. `run-api-development-smoke.ps1`이 합성 학생 XLSX 파싱, 혼합 PDF의 4장 반전 PPTX 생성·재열기,
    API와 AI worker 설정 경로 각각에서 개발 R2 객체 put/get/delete를 실행하고
    각 처리시간을 기록한다.
