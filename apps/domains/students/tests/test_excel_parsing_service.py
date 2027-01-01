@@ -20,6 +20,66 @@ def _write_student_excel(path: Path, *, name: str, parent_phone: str = "01031217
     wb.save(path)
 
 
+def _replace_default_style(path, replacement):
+    output = BytesIO()
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(output, "w") as target:
+        for member in source.infolist():
+            data = source.read(member)
+            if member.filename == "xl/styles.xml":
+                data, changes = re.subn(rb'<cellStyle [^>]*/>', replacement, data)
+                assert changes == 1
+            target.writestr(member, data)
+    path.write_bytes(output.getvalue())
+
+
+@pytest.mark.parametrize("style", [
+    b'<cellStyle xfId="0" builtinId="0"/>',
+    b'<x:cellStyle xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" builtinId="0" xfId="0"/>',
+    b'<cellStyle name="Style 1" xfId="0"/><cellStyle xfId="0"/>',
+])
+def test_unnamed_styles_keep_selected_roster_values_and_original_upload(tmp_path, style):
+    path = tmp_path / "roster.xlsx"
+    wb = Workbook()
+    wb.active.append(["이름", "학부모전화번호"])
+    wb.active.append(["보관학생", "01022223333"])
+    ws = wb.create_sheet("현재")
+    ws.merge_cells("A1:D1")
+    ws.append(["이름", "학부모전화번호", "학생전화번호", "학교"])
+    ws.append(["신규학생", "010-1234-5678", "010-1234-5678", "테스트고(1)"])
+    ws.append(["오류학생", "번호오류", "010-1234-9999", "테스트고(2)"])
+    wb.save(path)
+
+    def selected():
+        errors = []
+        rows, title = parse_student_excel_file(str(path), worksheet_name="현재", validation_errors_out=errors)
+        assert [(r["_excel_row"], r["grade"], r["uses_identifier"]) for r in rows] == [(3, "1", True)]
+        assert [e["row"] for e in errors] == [4]
+        return rows, title, errors
+
+    expected = selected()
+    _replace_default_style(path, style)
+    original = path.read_bytes()
+    assert selected() == expected
+    with pytest.raises(ExcelValidationError, match="시트가 여러 개"):
+        parse_student_excel_file(str(path))
+    assert path.read_bytes() == original
+
+
+def test_style_recovery_still_rejects_merged_contacts_and_invalid_style_references(tmp_path):
+    path = tmp_path / "invalid.xlsx"
+    wb = Workbook()
+    wb.active.append(["이름", "학부모전화번호"])
+    wb.active.append(["학생", "01012345678"])
+    wb.active.merge_cells("B2:B3")
+    wb.save(path)
+    _replace_default_style(path, b'<cellStyle xfId="0" builtinId="0"/>')
+    with pytest.raises(ExcelValidationError, match="병합"):
+        parse_student_excel_file(str(path))
+    _replace_default_style(path, b'<cellStyle xfId="999" builtinId="0"/>')
+    with pytest.raises(ExcelValidationError, match="열 수 없습니다"):
+        parse_student_excel_file(str(path))
+
+
 def test_school_level_follows_suffix_before_internal_characters(tmp_path):
     path = tmp_path / "school.xlsx"
     wb = Workbook()
