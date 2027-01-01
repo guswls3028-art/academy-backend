@@ -76,6 +76,38 @@ class AISQSWorkerCallbackTests(TestCase):
             "payload": {},
         }
 
+    @mock.patch("apps.domains.ai.callbacks.dispatch_ai_result_to_domain")
+    @mock.patch("apps.infrastructure.storage.r2.delete_object_r2_storage")
+    def test_review_archive_recovery_uses_only_terminal_persisted_scope(self, delete, dispatch):
+        report_id = "review-42"
+        key = f"tenants/{self.tenant.pk}/tools/problem-review/tmp/{report_id}/sources.zip"
+        payload = {"source_archive_key": key, "tenant_id": str(self.tenant.pk), "report_id": report_id}
+        job = AIJobModel.objects.create(
+            job_id="review-redelivery", job_type="problem_review_analysis", status="RUNNING",
+            tenant_id=str(self.tenant.pk), tier="basic", payload=payload,
+            source_domain="tools_problem_review", source_id=report_id,
+        )
+        message = self._message_for(job)
+        message["payload"] = {**payload, "source_archive_key": "tenants/999/tools/problem-review/tmp/x/sources.zip"}
+        deliver = ai_sqs_worker._dispatch_terminal_callback_from_message
+        self.assertIsNone(deliver(job.job_id, message, job.tier))
+        delete.assert_not_called()
+        dispatch.assert_not_called()
+
+        # Even a crash immediately after a terminal write must allow cleanup.
+        job.status = "FAILED"
+        job.save(update_fields=["status"])
+        delete.side_effect = [OSError("transient"), None]
+        self.assertTrue(deliver(job.job_id, message, job.tier))
+        self.assertEqual(delete.call_args_list, [mock.call(key=key)] * 2)
+        dispatch.assert_called_once()
+        delete.reset_mock()
+        for mismatch in ({"tenant_id": "wrong"}, {"report_id": "other"}, {"source_archive_key": key + ".old"}):
+            job.payload = {**payload, **mismatch}
+            job.save(update_fields=["payload"])
+            self.assertTrue(deliver(job.job_id, message, job.tier))
+        delete.assert_not_called()
+
     def test_shutdown_during_poll_returns_delivery_without_claiming_job(self):
         job = AIJobModel.objects.create(
             job_id="shutdown-during-poll", job_type="omr_grading",

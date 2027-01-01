@@ -333,6 +333,11 @@ def _dispatch_terminal_callback_from_message(job_id: str, message: dict, tier_fr
             source_domain=source_domain,
             source_id=source_id,
         )
+        # Also covers redelivery after a crash between commit and cleanup.
+        # Never derive a deletion target from the SQS envelope.
+        if (job.job_type == "problem_review_analysis" and job.tenant_id and job.source_id
+                and job.source_domain == "tools_problem_review"):
+            _cleanup_terminal_artifacts(prepared)
         return _dispatch_domain_callback(
             prepared,
             status=callback_status,
@@ -349,6 +354,14 @@ def _ack_persisted_terminal_message(queue, job_id: str, message: dict, tier: str
     if not _dispatch_terminal_callback_from_message(job_id, message, tier):
         return False
     return _delete_with_ack(queue=queue, message=message, tier=tier)
+
+
+def _finish_claimed_job(prepared: PreparedJob, message: dict, tier: str) -> bool | None:
+    # Some features scrub their storage keys at commit time. Review ZIPs
+    # retain their key and are cleaned from the persisted terminal row.
+    if prepared.job_type != "problem_review_analysis":
+        _cleanup_terminal_artifacts(prepared)
+    return _dispatch_terminal_callback_from_message(prepared.job_id, message, tier)
 
 
 def _cleanup_terminal_artifacts(prepared: PreparedJob) -> None:
@@ -375,6 +388,11 @@ def _cleanup_terminal_artifacts(prepared: PreparedJob) -> None:
         source_key = str(payload.get("source_archive_key") or "").strip()
         report_id = str(payload.get("report_id") or "").strip()
         expected_prefix = f"tenants/{prepared.tenant_id}/tools/problem-review/tmp/{report_id}/"
+        if (not report_id or report_id != str(prepared.source_id)
+                or prepared.source_domain != "tools_problem_review"
+                or str(payload.get("tenant_id", prepared.tenant_id)) != str(prepared.tenant_id)
+                or source_key != expected_prefix + "sources.zip"):
+            return
     else:
         source_key = str(payload.get("source_archive_key") or "").strip()
         expected_prefix = f"tenants/{prepared.tenant_id}/tools/problem-studio/tmp/"
@@ -383,7 +401,14 @@ def _cleanup_terminal_artifacts(prepared: PreparedJob) -> None:
     try:
         from apps.infrastructure.storage.r2 import delete_object_r2_storage
 
-        delete_object_r2_storage(key=source_key)
+        try:
+            delete_object_r2_storage(key=source_key)
+        except Exception:
+            if job_type != "problem_review_analysis":
+                raise
+            # Preserve the second deletion attempt only for a failed first one.
+            logger.warning("PROBLEM_REVIEW_SOURCE_CLEANUP_RETRY | job_id=%s", prepared.job_id)
+            delete_object_r2_storage(key=source_key)
         logger.info(
             "AI_JOB_TERMINAL_ARTIFACT_CLEANUP_DONE | job_id=%s | key=%s",
             prepared.job_id,
@@ -654,8 +679,7 @@ def run_ai_sqs_worker(
                             )
                         callback_ok = False
                         if ok:
-                            _cleanup_terminal_artifacts(prepared)
-                            callback_ok = _dispatch_terminal_callback_from_message(job_id, message, tier_from_msg)
+                            callback_ok = _finish_claimed_job(prepared, message, tier_from_msg)
                         try:
                             if ok and callback_ok and not _delete_with_ack(queue, message, tier_from_msg):
                                 logger.error(
@@ -686,8 +710,7 @@ def run_ai_sqs_worker(
                             )
                             consecutive_errors += 1
                             continue
-                        _cleanup_terminal_artifacts(prepared)
-                        callback_ok = _dispatch_terminal_callback_from_message(job_id, message, tier_from_msg)
+                        callback_ok = _finish_claimed_job(prepared, message, tier_from_msg)
                         if not callback_ok:
                             logger.error(
                                 "AI_JOB_DOMAIN_CALLBACK_RETRY_DEFERRED | job_id=%s | status=FAILED",
@@ -717,8 +740,7 @@ def run_ai_sqs_worker(
                             )
                             consecutive_errors += 1
                             continue
-                        _cleanup_terminal_artifacts(prepared)
-                        callback_ok = _dispatch_terminal_callback_from_message(job_id, message, tier_from_msg)
+                        callback_ok = _finish_claimed_job(prepared, message, tier_from_msg)
                         if not callback_ok:
                             logger.error(
                                 "AI_JOB_DOMAIN_CALLBACK_RETRY_DEFERRED | job_id=%s | status=DONE",
@@ -752,8 +774,7 @@ def run_ai_sqs_worker(
                             )
                             consecutive_errors += 1
                             continue
-                        _cleanup_terminal_artifacts(prepared)
-                        callback_ok = _dispatch_terminal_callback_from_message(job_id, message, tier_from_msg)
+                        callback_ok = _finish_claimed_job(prepared, message, tier_from_msg)
                         if not callback_ok:
                             logger.error(
                                 "AI_JOB_DOMAIN_CALLBACK_RETRY_DEFERRED | job_id=%s | status=FAILED",

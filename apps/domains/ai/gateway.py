@@ -29,11 +29,13 @@ def _publish_after_commit(job: AIJob, job_model) -> None:
             raise RuntimeError("SQS publisher rejected the job")
     except Exception as e:
         logger.exception("SQS publish failed after commit: job_id=%s error=%s", job.id, e)
-        _cleanup_publish_failure_artifact(job)
         try:
-            ai_repo.job_save_failed(job_model, str(e), str(e))
+            if not ai_repo.job_save_failed(job_model, str(e), str(e)):
+                return
         except Exception:
-            pass
+            logger.exception("AI_PUBLISH_FAILURE_STATE_UNCONFIRMED | job_id=%s", job.id)
+            return
+        _cleanup_publish_failure_artifact(job)
         _propagate_publish_failure(job_model, str(e))
 
 

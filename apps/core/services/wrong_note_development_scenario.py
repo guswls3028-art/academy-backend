@@ -260,7 +260,7 @@ def verify_segmentation_retry(exam, seal):
             with patch.object(gateway.logger, "exception") as signal:
                 failed = submit()
             require(failed.status_code == 202 and signal.called and publish.call_count == attempt
-                    and jobs.filter(job_id=failed.data["job_id"], status="FAILED").exists()
+                    and jobs.filter(job_id=failed.data["job_id"], status="FAILED", completed_at__isnull=False).exists()
                     and jobs.count() == attempt and exam.segmentation_status == "failed",
                     "Failed publication was not signalled or left segmentation processing")
         retry = submit()
@@ -1494,8 +1494,9 @@ def run(tenant, password):
         feedback = api(http, "GET", f"results/admin/exams/{exam.pk}/enrollments/{enrollments[0].pk}/feedback-context/")
         require(set(feedback) == {"history", "references"}, "Unexpected feedback preview")
         custom["teacher_draft_jobs"] = verify_teacher_drafts(http, tenant, seal, lessons[0])
-        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review
+        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review, verify_review_archive
         custom["conversion_review"] = verify_conversion_review(http, tenant, seal)
+        custom["review_archive"] = verify_review_archive(http, tenant, seal)
         require(grading_state() == before, "Form printing changed the approved keys or student grades")
 
         def verify_first_print():

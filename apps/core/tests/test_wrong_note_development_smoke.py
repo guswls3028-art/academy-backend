@@ -109,7 +109,10 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
                 ACADEMY_DEVELOPMENT_RELEASE_ID=f"sha-{'1' * 40}-run-51-1")
     def test_development_pair_requires_both_answers_and_exact_ack(self):
         from apps.core.management.commands.verify_development_wrong_notes import setup
-        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review
+        from apps.core.services.problem_conversion_development_scenario import verify_conversion_review, verify_review_archive
+        from apps.domains.ai.models import AIResultModel
+        from apps.domains.tools.problem_review.worker import handle_problem_review_analysis_job
+        from academy.framework.workers.ai_sqs_worker import _finish_claimed_job
         from apps.core.services.wrong_note_development_scenario import login
         from apps.domains.tools.problem_studio.conversion_worker import handle_conversion_job
 
@@ -126,11 +129,21 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             response = request(session, method, url.replace("http://127.0.0.1:8000", self.live_server_url, 1), **kwargs)
             if method == "POST" and response.status_code == 202:
                 delivery, job = publish.call_args.args
-                self.assertEqual(handle_conversion_job(delivery).status, "DONE")
+                if job.job_type == "problem_review_analysis":
+                    result = handle_problem_review_analysis_job(delivery)
+                    self.assertEqual(result.status, "DONE", result.error)
+                    self.assertIn(job.payload["source_archive_key"], storage)
+                    delete.assert_not_called()
+                    AIResultModel.objects.create(job=job, payload=result.result)
+                else:
+                    self.assertEqual(handle_conversion_job(delivery).status, "DONE")
                 AIJobModel.objects.filter(pk=job.pk).update(status="DONE", completed_at=timezone.now())
                 message = {"job_id": job.job_id, "job_type": job.job_type, "tenant_id": job.tenant_id,
                            "queue_name": QUEUES["CPU"], "message_id": str(uuid4())}
                 with patch.dict(os.environ, worker):
+                    if job.job_type == "problem_review_analysis":
+                        self.assertTrue(_finish_claimed_job(job, message, "basic"))
+                        delete.assert_called_once_with(key=job.payload["source_archive_key"])
                     with self.assertRaises(PermissionError):
                         record_ack({**message, "queue_name": QUEUES["TOOLS"]})
                     queue = Mock()
@@ -163,12 +176,18 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             patch.object(requests.Session, "request", loopback),
             patch("apps.domains.ai.gateway._publish_after_commit") as publish,
             patch(r2 + "upload_fileobj_to_r2_storage", side_effect=upload),
+            patch(r2 + "delete_object_r2_storage", side_effect=lambda key: storage.pop(key)) as delete,
+            patch(r2 + "head_object_r2_storage", side_effect=lambda key: (key in storage, len(storage.get(key, b"")))),
             patch(r2 + "generate_presigned_get_url_storage", return_value="https://storage.example/test"),
             patch(downloader + "download_r2_key_to_tmp", side_effect=download),
             patch(downloader + "cleanup_tmp_for_path", side_effect=lambda path: Path(path).unlink(missing_ok=True)),
             patch("apps.core.services.wrong_note_development_scenario.download_print_file",
                   side_effect=lambda url, key, label: storage[key]),
             patch("apps.domains.tools.problem_studio.conversion_ai._ask", side_effect=proposal) as ask,
+            patch("apps.domains.tools.problem_review.worker._record_progress"),
+            patch("academy.adapters.ai.problem.transcriber.transcribe_problem_image", return_value="") as ocr,
+            patch("academy.adapters.ai.problem.reviewer.generate_problem_review_report",
+                  side_effect=lambda **kwargs: kwargs["source_draft"]) as report,
         ):
             with self.assertRaises(CommandError):
                 verify_conversion_review(http, tenant, seal)
@@ -181,6 +200,11 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             ask.return_value = {"prompt": "proposal", "choices": [], "answer": "17", "explanation": "check"}
             with self.assertRaisesRegex(CommandError, "incorrect conversion proposal"):
                 verify_conversion_review(http, tenant, seal)
+            receipt = verify_review_archive(http, tenant, seal)
+            self.assertEqual(receipt["report_items"], 2)
+            self.assertTrue(receipt["archive_deleted"])
+            report.assert_called_once()
+            ocr.assert_not_called()
             self.assertTrue(storage)
             self.assertTrue(all(key.startswith(f"tenants/{tenant.pk}/") for key in storage))
 

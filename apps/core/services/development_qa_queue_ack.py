@@ -17,10 +17,9 @@ ACTION = "development.qa.sqs.ack"
 # The original three kinds are also the frozen receipt contract for development_1628.
 WORKERS = {"question_segmentation": "CPU", "matchup_index_exam": "CPU", "wrong_note_pdf_generation": "TOOLS"}
 CURRENT_WORKERS = {**WORKERS, "teacher_draft": "CPU"}
-# Only the backend smoke creates conversion receipts. Existing frontend QA
-# inventories can contain older transcription jobs that never emitted one.
-_CONVERSION = "problem_studio_transcription"
-_BACKEND_WORKERS = {**CURRENT_WORKERS, _CONVERSION: "CPU"}
+# Existing frontend QA inventories can contain older jobs without receipts.
+_BACKEND_ONLY = {"problem_studio_transcription": "CPU", "problem_review_analysis": "CPU"}
+_BACKEND_WORKERS = {**CURRENT_WORKERS, **_BACKEND_ONLY}
 QUEUES = {"CPU": "academy-v1-development-ai-queue", "TOOLS": "academy-v1-development-tools-queue"}
 RELEASE = re.compile(r"sha-[0-9a-f]{40}-run-[0-9]+-[0-9]+|manual-sha256-[0-9a-f]{64}")
 
@@ -59,7 +58,7 @@ def _record_ack(message):
     seal = seals[0]
     code = seal["target_tenant__code"]
     namespace = "wn" if seal["action"] == "development.wrong-note.setup" else "fe"
-    if namespace != "wn" and message["job_type"] == _CONVERSION:
+    if namespace != "wn" and message["job_type"] in _BACKEND_ONLY:
         return
     schemas = (WRONG_NOTE_SETUP_SCHEMA,) if namespace == "wn" else (STANDARD_SETUP_SCHEMA, MULTIPART_SETUP_SCHEMA)
     release = os.environ.get("ACADEMY_DEVELOPMENT_RELEASE_ID", "")
@@ -86,7 +85,7 @@ def _record_ack(message):
 def require_acks(seal, jobs, *, wait_seconds=12):
     workers = _BACKEND_WORKERS if seal.action == "development.wrong-note.setup" else CURRENT_WORKERS
     expected = {j.job_id: j.job_type for j in jobs if j.job_type in workers}
-    if not any(t in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft", _CONVERSION)
+    if not any(t in ("question_segmentation", "wrong_note_pdf_generation", "teacher_draft", *_BACKEND_ONLY)
                for t in expected.values()):
         return
     release = os.environ.get("ACADEMY_DEVELOPMENT_RELEASE_ID", "")
