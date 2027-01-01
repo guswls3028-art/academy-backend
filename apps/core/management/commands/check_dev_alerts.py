@@ -439,6 +439,26 @@ def rule_teacher_draft_failures():
     }
 
 
+def rule_excel_parsing_failures():
+    from django.apps import apps
+    from apps.shared.utils.excel_workbook import EXCEL_PROCESSING_ERROR
+
+    # Validation errors also end as FAILED. Only count the worker's technical
+    # failure message. Overlap the hourly full scan to catch bursts across scans.
+    failures = apps.get_model("ai_domain", "AIJobModel").objects.filter(
+        job_type="excel_parsing", status="FAILED", error_message=EXCEL_PROCESSING_ERROR,
+        completed_at__gte=timezone.now() - timedelta(minutes=90),
+    )
+    total = failures.count()
+    if total < 3:
+        return None
+    return {
+        "title": f"엑셀 명부 처리 오류 {total}건 (최근 90분)",
+        "total": total,
+        "rows": list(failures.order_by("-completed_at").values("job_id", "tenant_id")[:20]),
+    }
+
+
 def rule_wrong_note_batch_failures():
     from django.apps import apps
 
@@ -815,6 +835,7 @@ RULES: list[Rule] = [
     Rule("wrong_note_batch_failures", "차시 오답노트 출력 반복 실패", rule_wrong_note_batch_failures, "danger"),
     Rule("caption_failures", "영상 자막 반복 실패", rule_caption_failures, "danger"),
     Rule("teacher_draft_failures", "교사용 AI 초안 반복 실패", rule_teacher_draft_failures, "danger"),
+    Rule("excel_parsing_failures", "엑셀 명부 처리 오류 반복", rule_excel_parsing_failures, "danger"),
     Rule("circuit_open", "외부 API circuit open", rule_circuit_breaker_open, "danger"),
 ]
 

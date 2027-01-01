@@ -8,6 +8,7 @@ import os
 
 from apps.shared.contracts.ai_result import AIResult
 from apps.shared.contracts.ai_job import AIJob
+from apps.shared.utils.excel_workbook import EXCEL_PROCESSING_ERROR
 from academy.application.services.excel_parsing_service import ExcelParsingService, ExcelValidationError
 from academy.adapters.storage.r2_adapter import R2ObjectStorageAdapter
 
@@ -144,10 +145,7 @@ def handle_excel_parsing_job(job: AIJob) -> AIResult:
             payload.get("tenant_id"),
             e,
         )
-        message = (
-            str(e)[:2000] if isinstance(e, ExcelValidationError)
-            else "엑셀 처리 중 오류가 발생했습니다. 작업 상태를 확인한 뒤 다시 시도해 주세요."
-        )
+        message = str(e)[:2000] if isinstance(e, ExcelValidationError) else EXCEL_PROCESSING_ERROR
         return AIResult.failed(job.id, message)
     finally:
         # Current-claim cleanup only; the service removes its unique local input.

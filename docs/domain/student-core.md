@@ -320,6 +320,14 @@ the file-content checks. A renamed file, unrelated MIME, disguised ZIP, or
 corrupt workbook fails closed, and the worker parser remains the final workbook
 and row-validation boundary.
 
+For both roster actions, a missing display name on an Excel cell style is
+recoverable independently of the editor, template, sheet name or tenant. The
+Tools worker retries opening the validated upload once with temporary style
+names. It preserves number formats, original sheet data, the user's sheet
+selection and all merged-contact, account and row checks. No resave is needed.
+For an earlier failed job, check its final status before uploading the original
+again. This change neither replays jobs nor modifies existing accounts.
+
 Excel contacts and JSON student/enrollment imports use the same conservative
 `apps/shared/utils/excel_phone.py` normalization. Fullwidth ASCII digits and
 punctuation, presentation dashes, numeric cells missing the leading zero, and

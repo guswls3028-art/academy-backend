@@ -575,6 +575,48 @@ def _get_academy_parent_mapping(_academy_id: int, _headers: list[str]) -> int | 
     return None
 
 
+def _restore_missing_style_names(source, target) -> bool:
+    """Repair only unnamed display styles in a validated XLSX, never the uploaded file."""
+    from itertools import count
+    from shutil import copyfileobj
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    from openpyxl.xml.constants import ARC_STYLE, SHEET_MAIN_NS
+
+    with ZipFile(source) as original:
+        if ARC_STYLE not in original.namelist():
+            return False
+        root = ElementTree.fromstring(original.read(ARC_STYLE))
+        styles = root.findall("x:cellStyles/x:cellStyle", {"x": SHEET_MAIN_NS})
+        names = {style.get("name") for style in styles}
+        if None not in names:
+            return False
+        labels = (f"Style {n}" for n in count(1))
+        for style in styles:
+            if style.get("name") is not None:
+                continue
+            if style.get("builtinId") == "0" and "Normal" not in names:
+                name = "Normal"
+            else:
+                name = next(label for label in labels if label not in names)
+            style.set("name", name)
+            names.add(name)
+
+        # Preserve number/date formats and sheet XML, including merged contact ranges.
+        # Stream the already bounded members rather than expanding the archive in RAM.
+        with ZipFile(target, "w") as repaired:
+            for member in original.infolist():
+                with repaired.open(member.filename, "w") as output:
+                    if member.filename == ARC_STYLE:
+                        ElementTree.ElementTree(root).write(output, encoding="utf-8")
+                    else:
+                        with original.open(member) as data:
+                            copyfileobj(data, output)
+    target.seek(0)
+    return True
+
+
 def parse_student_excel_file(
     local_path: str,
     *,
@@ -592,6 +634,9 @@ def parse_student_excel_file(
     유효한 행은 계속 반환한다. 주어지지 않으면 기존 강의 등록 호환을 위해
     하나의 행 오류도 전체 파싱 오류로 처리한다.
     """
+    from contextlib import ExitStack
+    from tempfile import TemporaryFile
+
     import openpyxl
 
     path = Path(local_path)
@@ -601,16 +646,23 @@ def parse_student_excel_file(
     # Jobs can outlive API validation; verify archive/resource limits at the worker too.
     from apps.shared.utils.excel_workbook import validate_xlsx_archive
 
-    try:
-        validate_xlsx_archive(path)
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
-    except (ValueError, OSError, KeyError) as exc:
-        raise ExcelValidationError("엑셀 파일을 열 수 없습니다. 올바른 .xlsx 파일로 다시 저장해 주세요.") from exc
-    try:
+    with ExitStack() as stack:
+        try:
+            source = stack.enter_context(path.open("rb"))
+            validate_xlsx_archive(source)
+            try:
+                wb = openpyxl.load_workbook(source, read_only=True, data_only=True, keep_links=False)
+            except TypeError:
+                # Some editors omit cellStyle.name. Retry only for that structural defect.
+                repaired = stack.enter_context(TemporaryFile())
+                if not _restore_missing_style_names(source, repaired):
+                    raise
+                wb = openpyxl.load_workbook(repaired, read_only=True, data_only=True, keep_links=False)
+        except (ValueError, TypeError, OSError, KeyError, IndexError) as exc:
+            raise ExcelValidationError("엑셀 파일을 열 수 없습니다. 올바른 .xlsx 파일로 다시 저장해 주세요.") from exc
+        stack.callback(wb.close)
         worksheet = _select_worksheet(wb, worksheet_name)
         return _parse_student_worksheet(worksheet, validation_errors_out, validate_profile, student_first)
-    finally:
-        wb.close()
 
 
 def _parse_student_worksheet(
