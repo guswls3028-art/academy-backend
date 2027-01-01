@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from apps.core.services.jsw_academy import jsw_enabled
 from ..models import Student
-from apps.core.services.account_credentials import account_notice_password
+from apps.core.services.account_credentials import account_notice_password, current_notice_pair_matches
 from apps.shared.utils.student_contact import student_contact_phone
 
 logger = logging.getLogger(__name__)
@@ -54,16 +54,17 @@ def _decrypt(value: str) -> str:
         ) from exc
 
 
-def lock_account_notice_users(student: Student) -> None:
+def lock_account_notice_users(student: Student) -> dict:
     """Acquire account locks before Student, matching deletion/restoration order."""
     from django.contrib.auth import get_user_model
 
     user_ids = [student.user_id]
     if student.parent_id:
         user_ids.append(student.parent.user_id)
-    list(get_user_model().objects.select_for_update().filter(
+    users = get_user_model().objects.select_for_update().filter(
         pk__in=user_ids, tenant_id=student.tenant_id,
-    ).order_by("pk"))
+    ).order_by("pk")
+    return {user.pk: user for user in users}
 
 
 @transaction.atomic
@@ -76,10 +77,21 @@ def stage_pending_account_notice(
     origin_id: str = "",
 ) -> None:
     """Store only encrypted one-time notice values until first enrollment."""
-    lock_account_notice_users(student)
+    locked = lock_account_notice_users(student)
     Student.objects.select_for_update().only("id").get(pk=student.pk, tenant_id=student.tenant_id)
-    parent_password = account_notice_password(student.parent.user, parent_password, tenant_id=student.tenant_id) if student.parent_id else student_password
-    student_password = account_notice_password(student.user, student_password, tenant_id=student.tenant_id)
+    current_pair = (
+        origin_type == "excel_import" and origin_id and student.parent_id
+        and student.user_id and student.parent.user_id
+        and student.user.is_active and student.parent.user.is_active
+        and student.user.tenant_id == student.parent.user.tenant_id == student.tenant_id
+        and current_notice_pair_matches(
+            tenant_id=student.tenant_id, student=locked.get(student.user_id), student_password=student_password,
+            parent=locked.get(student.parent.user_id), parent_password=parent_password,
+        )
+    )
+    if not current_pair:
+        parent_password = account_notice_password(student.parent.user, parent_password, tenant_id=student.tenant_id) if student.parent_id else student_password
+        student_password = account_notice_password(student.user, student_password, tenant_id=student.tenant_id)
     student.pending_account_notice_student_password_ciphertext = _encrypt(
         student_password
     )

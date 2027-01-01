@@ -70,6 +70,29 @@ def test_scored_reassignment_moves_current_grade_and_keeps_original_facts(scored
     assert list(ResultFact.objects.filter(id__in=[row["id"] for row in original]).values()) == original
 
 
+def test_confirmed_sitting_stays_private_after_scored_paper_moves_and_returns(scored_paper):
+    from apps.domains.results.services.exam_sitting import confirm_sitting, history_sittings
+
+    tenant, exam, first, second, submission = scored_paper
+    attempt = ExamAttempt.objects.get(submission_id=submission.id)
+    original = history_sittings(tenant=tenant, attempts=[attempt])[attempt.pk]
+    assert original["kind"] == "unconfirmed" and len(original["choices"]) == 1
+    confirm_sitting(
+        tenant=tenant, actor_id=submission.user_id, exam_id=exam.pk, enrollment_id=first.pk,
+        attempt_id=attempt.pk, session_ids=[exam.sessions.get().pk], revision=original["revision"],
+    )
+    attempt.refresh_from_db()
+    assert history_sittings(tenant=tenant, attempts=[attempt])[attempt.pk]["kind"] == "single"
+    record = attempt.sitting_record
+    for target in (second, first):
+        response = correct_student(tenant, submission, target)
+        assert response.status_code == 200, response.data
+        attempt.refresh_from_db()
+        assert attempt.enrollment_id == target.pk
+        assert attempt.sitting_record == record
+        assert history_sittings(tenant=tenant, attempts=[attempt]) == {}
+
+
 def test_reassignment_round_trip_and_repeat_do_not_resurrect_old_facts(scored_paper):
     tenant, exam, first, second, submission = scored_paper
     for target in (second, first, first):

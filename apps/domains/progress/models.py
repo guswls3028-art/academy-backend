@@ -44,7 +44,7 @@ class ProgressPolicy(TimestampModel):
     video_required_rate = models.PositiveIntegerField(default=90)  # 0~100
 
     # ---------- Exam (n~m 주차) ----------
-    exam_start_session_order = models.PositiveIntegerField(default=2)
+    exam_start_session_order = models.PositiveIntegerField(default=1)
     exam_end_session_order = models.PositiveIntegerField(default=9999)
 
     # (레거시/정책형 커트라인)
@@ -65,7 +65,7 @@ class ProgressPolicy(TimestampModel):
     )
 
     # ---------- Homework (n~m 주차) ----------
-    homework_start_session_order = models.PositiveIntegerField(default=2)
+    homework_start_session_order = models.PositiveIntegerField(default=1)
     homework_end_session_order = models.PositiveIntegerField(default=9999)
     homework_pass_type = models.CharField(
         max_length=30,

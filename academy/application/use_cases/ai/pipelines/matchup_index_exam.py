@@ -12,6 +12,7 @@ payload: {exam_id, tenant_id}
 from __future__ import annotations
 
 import logging
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Dict
 
 from apps.shared.contracts.ai_job import AIJob
@@ -173,26 +174,64 @@ def _ocr_exam_questions(questions, job_id):
 
     texts = []
     downloaded = 0
-    # One synchronous exam job. Keep connections, never URLs, cookies or image data.
+    # Keep URL signing, OCR, cache access and tenant context on the job thread.
+    # Only one GET can run, overlapping recognition of the preceding image.
     with storage_request(), requests.Session() as session:
-        for q in questions:
-            if not q.get("image_key"):
-                texts.append("")
-                continue
-
-            local_path = None
+        def fetch(url, number):
             try:
-                url = generate_presigned_get_url_storage(key=q["image_key"], expires_in=3600)
-                local_path = download_to_tmp(download_url=url, job_id=job_id, session=session)
-                downloaded += 1
-                result = google_ocr(local_path)
-                texts.append(result.text if hasattr(result, "text") else "")
-            except Exception:
-                logger.warning("OCR failed for exam Q%d in job %s", q["number"], job_id, exc_info=True)
-                texts.append("")
+                return download_to_tmp(download_url=url, job_id=job_id, session=session)
+            except Exception as exc:
+                logger.warning("Exam image download failed Q%d (%s)", number, type(exc).__name__)
+                return None
             finally:
                 session.cookies.clear()
-                cleanup_tmp_for_path(local_path)
+
+        def schedule(pool, question):
+            key = question.get("image_key")
+            if not key:
+                return None
+            try:
+                url = generate_presigned_get_url_storage(key=key, expires_in=3600)
+            except Exception as exc:
+                logger.warning("Exam image signing failed Q%d (%s)", question["number"], type(exc).__name__)
+                return None
+            try:
+                return pool.submit(fetch, url, question["number"])
+            except RuntimeError:
+                # A failed thread start can leave an enqueued GET. Discard it before falling back.
+                pool.shutdown(wait=True, cancel_futures=True)
+                completed = Future()
+                completed.set_result(fetch(url, question["number"]))
+                return completed
+
+        def recognize(path, number):
+            try:
+                return getattr(google_ocr(path), "text", "")
+            except Exception as exc:
+                logger.warning("Exam OCR failed Q%d (%s)", number, type(exc).__name__)
+                return ""
+
+        pending = None
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = schedule(pool, questions[0]) if questions else None
+                for i, question in enumerate(questions):
+                    local_path = pending.result() if pending is not None else None
+                    pending = None
+                    try:
+                        if i + 1 < len(questions):
+                            pending = schedule(pool, questions[i + 1])
+                        if local_path:
+                            downloaded += 1
+                            texts.append(recognize(local_path, question["number"]))
+                        else:
+                            texts.append("")
+                    finally:
+                        cleanup_tmp_for_path(local_path)
+        finally:
+            # If recognition was interrupted, the next file can already be on disk.
+            if pending is not None and pending.done() and not pending.cancelled() and pending.exception() is None:
+                cleanup_tmp_for_path(pending.result())
 
     return texts, downloaded
 

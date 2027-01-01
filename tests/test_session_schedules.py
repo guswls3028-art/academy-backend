@@ -71,6 +71,123 @@ class TestSessionSchedules(LectureTestBase):
         action = {"get": "retrieve", "patch": "partial_update"}[method]
         return self.request(method, LectureViewSet.as_view({method: action}), data, pk=(lecture or self.lecture).pk)
 
+    def work(self, params=None, *, session=None, user=None):
+        path = f"/api/v1/results/admin/sessions/{(session or self.session).pk}/work-roster/"
+        match = resolve(path)
+        request = self.factory.get(path, params or {})
+        request.tenant = self.tenant
+        force_authenticate(request, user=user or self.admin)
+        return match.func(request, **match.kwargs)
+
+    def test_work_roster_respects_all_assigned_unassigned_and_reloads_actual_marks(self):
+        schedule = self.configure()["schedules"][0]["id"]
+        ids = [e.pk for e in self.enrollments]
+        before = list(Attendance.objects.order_by("pk").values())
+        with CaptureQueriesContext(connection) as queries:
+            for scope, expected in ((None, ids), (0, ids[2:]), (schedule, ids[:1])):
+                response = self.work({} if scope is None else {"schedule": scope})
+                self.assertEqual(response.status_code, 200, response.data)
+                data = response.data
+                self.assertEqual((data["session_id"], data["lecture_id"], data["schedule_id"]),
+                                 (self.session.pk, self.lecture.pk, scope))
+                self.assertEqual(data["grading"], [])
+                self.assertCountEqual([row["enrollment_id"] for row in data["unset"]], expected)
+        self.assertFalse(any(q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for q in queries))
+        self.assertEqual(list(Attendance.objects.order_by("pk").values()), before)
+        self.assertEqual(data["unset"][0]["attendance_id"], before[0]["id"])
+        Attendance.objects.filter(pk=data["unset"][0]["attendance_id"]).update(status="PRESENT")
+        self.assertEqual(self.work({"schedule": schedule}).data["unset"], [])
+        self.assertEqual(len(self.work().data["unset"]), 2)
+        Attendance.objects.filter(enrollment_id=ids[1]).delete()
+        Attendance.objects.filter(enrollment_id=ids[2]).update(status="SECESSION")
+        self.assertEqual(self.work().data["unset"], [])
+        self.assertEqual(Attendance.objects.count(), 2)
+
+    def test_work_roster_patch_only_changes_an_unset_row_once_and_preserves_normal_correction(self):
+        import urllib.parse
+
+        schedule = self.configure()["schedules"][0]["id"]
+        expected = self.work({"schedule": schedule}).data["unset"][0]
+        mark = Attendance.objects.get(pk=expected["attendance_id"])
+        mark.memo = "teacher memo"
+        mark.save(update_fields=["memo"])
+        path = f"/api/v1/lectures/attendance/{mark.pk}/"
+        route = resolve(path)
+        scope = {"work_unset": 1, "work_session": self.session.pk,
+                 "work_enrollment": mark.enrollment_id, "work_schedule": schedule}
+
+        def save(params, **data):
+            url = f"{path}?{urllib.parse.urlencode(params, doseq=True)}"
+            req = self.factory.patch(url, data, format="json")
+            req.tenant = self.tenant
+            force_authenticate(req, user=self.admin)
+            return route.func(req, **route.kwargs)
+
+        for change in ({"work_schedule": 0}, {"work_session": self.session.pk + 1},
+                       {"work_enrollment": self.enrollments[1].pk}):
+            self.assertEqual(save({**scope, **change}, status="LATE").status_code, 409)
+        for change in ({"work_unset": "x"}, {"work_schedule": -1}, {"work_session": [1, 2]}):
+            self.assertEqual(save({**scope, **change}, status="LATE").status_code, 400)
+        for data in ({"status": "UNSET"}, {"status": "SECESSION"}, {"status": "LATE", "memo": "overwrite"}):
+            self.assertEqual(save(scope, **data).status_code, 400)
+        self.assertEqual(save({"work_session": self.session.pk}, status="LATE").status_code, 400)
+        mark.refresh_from_db()
+        self.assertEqual((mark.status, mark.memo), ("UNSET", "teacher memo"))
+        saved = save(scope, status="PRESENT")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(self.work({"schedule": schedule}).data["unset"], [])
+        self.assertEqual(save(scope, status="LATE").status_code, 409)
+        self.assertEqual(save(scope, status="PRESENT").status_code, 409)
+        mark.refresh_from_db()
+        self.assertEqual((mark.status, mark.memo), ("PRESENT", "teacher memo"))
+        self.assertEqual(save({}, status="LATE").status_code, 200)
+        mark.refresh_from_db()
+        self.assertEqual((mark.status, mark.memo), ("LATE", "teacher memo"))
+
+    def test_work_roster_excludes_other_sections_inactive_and_foreign_students(self):
+        section = Section.objects.create(
+            tenant=self.tenant, lecture=self.lecture, label="B", day_of_week=0, start_time="10:00",
+        )
+        other = Session.objects.create(lecture=self.lecture, section=section, order=1)
+        for e in self.enrollments:
+            Attendance.objects.create(tenant=self.tenant, session=other, enrollment=e, status="UNSET")
+        for e in self.enrollments[:2]:
+            SectionAssignment.objects.create(tenant=self.tenant, class_section=section, enrollment=e)
+        Enrollment.objects.filter(pk=self.enrollments[0].pk).update(status="INACTIVE")
+        rows = self.work(session=other).data["unset"]
+        self.assertEqual([r["enrollment_id"] for r in rows], [self.enrollments[1].pk])
+        self.assertEqual(rows[0]["student_name"], self.students[1].name)
+        other_tenant = Tenant.objects.create(code="work-other", name="Other")
+        lecture = Lecture.objects.create(tenant=other_tenant, title="Other", name="Other")
+        hidden = Session.objects.create(lecture=lecture, order=1)
+        self.assertEqual(self.work(session=hidden).status_code, 404)
+        self.assertEqual(self.work(user=self.students[0].user).status_code, 403)
+
+    def test_work_roster_query_cost_independent_of_number_of_students(self):
+        self.work()
+        with CaptureQueriesContext(connection) as small:
+            self.assertEqual(len(self.work().data["unset"]), 3)
+        for index in range(4, 31):
+            user = User.objects.create_user(username=f"work-{index}", tenant=self.tenant)
+            student = Student.objects.create(
+                tenant=self.tenant, user=user, name=f"학생 {index}", ps_number=f"S{index}", omr_code=f"3333{index:04d}",
+            )
+            enrollment = Enrollment.objects.create(tenant=self.tenant, lecture=self.lecture, student=student)
+            if index <= 25:
+                Attendance.objects.create(tenant=self.tenant, session=self.session, enrollment=enrollment, status="UNSET")
+        with CaptureQueriesContext(connection) as large:
+            self.assertEqual(len(self.work().data["unset"]), 25)
+        self.assertEqual(len(small), len(large))
+        self.assertEqual(Attendance.objects.count(), 25)
+
+    def test_work_roster_invalid_filters_never_expand_to_all_students(self):
+        for value in ("", "-1", "invalid", str(2**63), ["0", "1"]):
+            self.assertEqual(self.work({"schedule": value}).status_code, 400)
+        self.assertEqual(self.work({"schedule": 9999999}).status_code, 404)
+        configured = self.configure()["schedules"][0]["id"]
+        other = Session.objects.create(lecture=self.lecture, order=2)
+        self.assertEqual(self.work({"schedule": configured}, session=other).status_code, 404)
+
     def test_lecture_schedule_defaults_persist_without_rewriting_existing_lesson(self):
         saved = self.configure()
         section = Section.objects.create(
@@ -630,6 +747,44 @@ class TestSessionScheduleConcurrencyPostgres(TransactionTestCase):
         if connection.vendor != "postgresql":
             raise unittest.SkipTest("Actual schedule write locks require PostgreSQL")
         super().setUpClass()
+
+    def test_work_roster_two_editors_only_one_fills_the_same_unset_mark(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from rest_framework.test import APIRequestFactory
+
+        tenant = Tenant.objects.create(code="work-concurrent", name="동시 출결")
+        teacher = User.objects.create_user(username="unset-teacher", tenant=tenant, is_staff=True)
+        TenantMembership.ensure_active(tenant=tenant, user=teacher, role="teacher")
+        lecture = Lecture.objects.create(tenant=tenant, title="강의", name="강의")
+        session = Session.objects.create(lecture=lecture, order=1, title="차시")
+        student = Student.objects.create(
+            tenant=tenant, user=User.objects.create_user(username="unset-student", tenant=tenant),
+            name="학생", ps_number="UNSET", omr_code="88882222",
+        )
+        enrollment = Enrollment.objects.create(tenant=tenant, student=student, lecture=lecture)
+        mark = Attendance.objects.create(tenant=tenant, enrollment=enrollment, session=session, status="UNSET")
+        path = f"/api/v1/lectures/attendance/{mark.pk}/"
+        url = f"{path}?work_unset=1&work_session={session.pk}&work_enrollment={enrollment.pk}"
+        match = resolve(path)
+        barrier = threading.Barrier(2, timeout=10)
+
+        def save(status):
+            close_old_connections()
+            try:
+                req = APIRequestFactory().patch(url, {"status": status}, format="json")
+                req.tenant = tenant
+                force_authenticate(req, user=teacher)
+                barrier.wait()
+                response = match.func(req, **match.kwargs)
+                return response.status_code, status
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = dict(pool.map(save, ("PRESENT", "LATE")))
+        self.assertEqual(set(outcomes), {200, 409})
+        mark.refresh_from_db()
+        self.assertEqual(mark.status, outcomes[200])
 
     def test_only_one_editor_can_save_the_same_version(self):
         tenant = Tenant.objects.create(code="schedule-concurrency", name="동시 수정")

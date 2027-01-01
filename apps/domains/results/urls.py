@@ -17,6 +17,7 @@ from apps.domains.results.views.admin_exam_objective_score_view import AdminExam
 from apps.domains.results.views.admin_exam_subjective_score_view import AdminExamSubjectiveScoreView
 from apps.domains.results.views.admin_representative_attempt_view import AdminRepresentativeAttemptView
 from apps.domains.results.views.admin_exam_attempts_view import AdminExamAttemptsView
+from apps.domains.results.views.admin_exam_sitting_view import AdminExamSittingView
 from apps.domains.results.views.admin_exam_result_excel_import_view import (
     AdminExamAnalysisExcelExportView,
     AdminExamResultExcelImportView,
@@ -98,6 +99,7 @@ from apps.domains.results.views.admin_clinic_targets_view import (
     AdminClinicTargetsView,
 )
 from apps.domains.results.views.admin_attempt_history_view import AdminAttemptHistoryView
+from apps.domains.results.views.session_work_roster_view import SessionWorkRosterView
 
 from apps.support.results.clinic_route_dependencies import AdminClinicBookingViewSet
 
@@ -189,6 +191,11 @@ urlpatterns = [
         AdminExamAttemptsView.as_view(),
         name="admin-exam-attempts",
     ),
+    path(
+        "admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/attempts/<int:attempt_id>/sitting/",
+        AdminExamSittingView.as_view(),
+        name="admin-exam-sitting",
+    ),
     path("admin/exams/<int:exam_id>/questions/", AdminExamQuestionStatsView.as_view(), name="admin-exam-question-stats"),
     path("me/exams/<int:exam_id>/scan/<int:page>/", StudentScanPageView.as_view()),
     path("admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/scan/", AdminScanDecisionView.as_view()),
@@ -218,6 +225,7 @@ urlpatterns = [
         name="session-score-summary",
     ),
     path("admin/sessions/<int:session_id>/scores/", SessionScoresView.as_view(), name="admin-session-scores"),
+    path("admin/sessions/<int:session_id>/work-roster/", SessionWorkRosterView.as_view(), name="admin-session-work"),
     path(
         "admin/sessions/<int:session_id>/score-correction/",
         SessionScoreCorrectionView.as_view(),

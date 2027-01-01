@@ -668,6 +668,20 @@ def verify_roster_and_homework(http, tenant, lesson, enrollment):
     api(http, "PATCH", detail, json={"status": "UNSET"})
     require(api(http, "GET", detail)["status"] == "UNSET", "Fixture attendance not reset")
 
+    work = f"results/admin/sessions/{lesson.pk}/work-roster/"
+    scope = {"work_unset": 1, "work_session": lesson.pk, "work_enrollment": enrollment.pk}
+    roster = api(http, "GET", work)
+    require(roster["session_id"] == lesson.pk and roster["lecture_id"] == lesson.lecture_id
+            and roster["schedule_id"] is None and not roster["grading"]
+            and [(row["enrollment_id"], row["attendance_id"]) for row in roster["unset"]]
+            == [(enrollment.pk, created[0]["id"])], "Lesson work does not match the pending mark")
+    api(http, "PATCH", detail, params=scope, json={"status": "PRESENT"})
+    require(api(http, "GET", work)["unset"] == [], "Saved mark remained in pending work")
+    api(http, "PATCH", detail, 409, params=scope, json={"status": "LATE"})
+    require(api(http, "GET", detail)["status"] == "PRESENT", "Stale work overwrote a saved attendance mark")
+    api(http, "PATCH", detail, json={"status": "UNSET"})
+    require(api(http, "GET", work) == roster, "Ordinary correction did not restore the same work row")
+
     assignments = f"homework/assignments/?homework_id={homework.pk}"
     original = homework.assignments.get(enrollment=enrollment)
     for step, ids in enumerate(([enrollment.pk], [], [enrollment.pk])):
@@ -678,6 +692,36 @@ def verify_roster_and_homework(http, tenant, lesson, enrollment):
             require(not homework.assignments.exists(), "Homework removal not persisted")
         elif step == 0:
             require(homework.assignments.get().pk == original.pk, "Unchanged homework assignment replaced")
+
+
+def verify_attempt_sitting(http, exam, enrollment, result):
+    """Confirm a single synthetic sitting without changing the representative grade."""
+    lesson = exam.sessions.get()
+    params = {"exam_id": exam.pk, "enrollment_id": enrollment.pk}
+
+    def sitting():
+        history = api(http, "GET", "results/admin/attempt-history/", params=params)
+        rows = [row for row in history["attempts"] if row["attempt_id"] == result.attempt_id]
+        require(len(rows) == 1, "Missing or duplicated representative attempt")
+        return rows[0]["sitting"]
+
+    grade = Result.objects.values().get(pk=result.pk)
+    attempt = result.attempt
+    original = (attempt.meta, attempt.is_representative, attempt.updated_at)
+    initial = sitting()
+    require(initial["kind"] == "unconfirmed" and not initial["sessions"]
+            and [s["id"] for s in initial["choices"]] == [lesson.pk], "Unexpected initial sitting")
+    path = f"results/admin/exams/{exam.pk}/enrollments/{enrollment.pk}/attempts/{attempt.pk}/sitting/"
+    payload = {"session_ids": [lesson.pk], "revision": initial["revision"], "confirmed": True}
+    saved = api(http, "POST", path, json=payload)
+    require(saved["attempt_id"] == attempt.pk and saved["sitting"]["kind"] == "single"
+            and saved["sitting"]["sessions"] == initial["choices"], "Wrong sitting confirmed")
+    require(api(http, "POST", path, json=payload) == saved and sitting() == saved["sitting"],
+            "Sitting retry or readback differed")
+    attempt.refresh_from_db()
+    require(Result.objects.values().get(pk=result.pk) == grade
+            and (attempt.meta, attempt.is_representative, attempt.updated_at) == original,
+            "Sitting confirmation changed the grade or representative attempt")
 
 
 def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
@@ -713,6 +757,7 @@ def verify_offline_answers(http, exam, enrollment, *, on_first_save=None):
     require(not withdrawn["published"] and withdrawn["items"] == state["items"],
             "Choice withdrawal changed the distribution")
     require(Result.objects.get(pk=result.pk).updated_at == result.updated_at, "Publication modified a grade")
+    verify_attempt_sitting(http, exam, enrollment, result)
 
 
 def verify_manual_grades(http, tenant, enrollment, lesson):
@@ -1721,5 +1766,6 @@ def run(tenant, password):
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)
     return {"exam_questions": 25, "homework_questions": 5, "approved_answers": 30, "students": 2, "pdf_members": 2,
             "student_exam": student_exam, "domain_lists_verified": True, "segmentation_retry_verified": True, "jsw": custom,
+            "lesson_work": {"stale_mark_rejected": True, "sitting_retry_preserved_grade": True},
             "segmentation_ms": timings,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}

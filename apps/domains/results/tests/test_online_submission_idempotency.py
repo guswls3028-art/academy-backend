@@ -95,6 +95,27 @@ class OnlineSubmissionIdempotencyTests(TestCase):
         self.assertEqual(self.submit(key, entry_session_id=other.pk).status_code, 409)
         self.assertEqual(self.attempts().count(), 2)
 
+    def test_sitting_for_shared_courses_does_not_infer_entry_or_move_score(self):
+        from apps.domains.results.services.exam_sitting import confirm_sitting, history_sittings
+
+        other = self.add_other_course()
+        response = self.submit(uuid.uuid4(), entry_session_id=other.pk)
+        self.assertEqual(response.status_code, 201, response.data)
+        attempt = self.attempts().get()
+        current = history_sittings(tenant=self.tenant, attempts=[attempt])[attempt.pk]
+        self.assertEqual(current["kind"], "unconfirmed")
+        self.assertEqual(current["sessions"], [])
+        ids = [self.session.pk, other.pk]
+        self.assertCountEqual([s["id"] for s in current["choices"]], ids)
+        saved = confirm_sitting(
+            tenant=self.tenant, actor_id=self.staff.pk, exam_id=self.exam.pk, enrollment_id=self.enrollment.pk,
+            attempt_id=attempt.pk, session_ids=ids, revision=current["revision"],
+        )
+        self.assertEqual(saved["kind"], "joint")
+        self.assertEqual(saved["sessions"][1]["lecture_title"], "Shared")
+        row = self.inbox(response.data["submission_id"])
+        self.assertEqual((row["session_id"], row["enrollment_id"]), (other.pk, self.enrollment.pk))
+
     def test_unrecorded_entry_shows_possible_courses_without_backfilling(self):
         other = self.add_other_course()
         key = uuid.uuid4()

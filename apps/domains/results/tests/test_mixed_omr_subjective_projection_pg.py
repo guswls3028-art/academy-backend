@@ -524,6 +524,47 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
         self.assertEqual(float(canonical.max_score), 100.0)
         dispatch.assert_called_once_with(submission_id=self.submission.id)
 
+    def test_sitting_waits_for_final_essay_and_keeps_prior_attempt_during_retake(self):
+        from apps.domains.results.services.exam_sitting import SittingConflict, confirm_sitting, history_sittings
+
+        legacy, canonical = self._grade_objective_only()
+        first_id = canonical.attempt_id
+        attempts = ExamAttempt.objects.filter(exam=self.exam, enrollment=self.enrollment)
+
+        def history():
+            return history_sittings(tenant=self.tenant, attempts=attempts.all())
+
+        def save(revision):
+            return confirm_sitting(
+                tenant=self.tenant, actor_id=self.staff.pk, exam_id=self.exam.pk,
+                enrollment_id=self.enrollment.pk, attempt_id=first_id,
+                session_ids=[self.session.pk], revision=revision,
+            )
+
+        self.assertEqual(legacy.status, ExamResult.Status.DRAFT)
+        self.assertEqual(history(), {})
+        self._patch_aggregate_score(0)
+        ScoreEditDraft.objects.filter(session=self.session, editor_user=self.staff).delete()
+        revision = history()[first_id]["revision"]
+        # The attempt itself is unchanged when a final submission goes back to review.
+        Submission.objects.filter(pk=self.submission.pk).update(meta={"manual_review": {"required": True}})
+        self.assertEqual(history(), {})
+        with self.assertRaises(SittingConflict):
+            save(revision)
+        Submission.objects.filter(pk=self.submission.pk).update(meta={})
+        ExamResult.objects.filter(pk=legacy.pk).update(status=ExamResult.Status.DRAFT)
+        with self.assertRaises(SittingConflict):
+            save(revision)
+        self.assertEqual(attempts.get().sitting_record, {})
+        ExamResult.objects.filter(pk=legacy.pk).update(status=ExamResult.Status.FINAL)
+        saved = save(revision)
+        self.exam.allow_retake = True
+        self.exam.max_attempts = 2
+        self.exam.save(update_fields=["allow_retake", "max_attempts", "updated_at"])
+        self.assertEqual(grade_submission(self._new_omr_submission().id).status, ExamResult.Status.DRAFT)
+        self.assertEqual(attempts.count(), 2)
+        self.assertEqual(history(), {first_id: saved})
+
     def test_new_pending_scan_retracts_prior_final_progress_and_recovers_after_subjective_save(self):
         self._grade_objective_only()
         draft = ScoreEditDraft.objects.create(
@@ -889,6 +930,70 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
             ).exists()
         )
 
+    def _work_grading(self, params=None):
+        from django.urls import resolve
+
+        url = f"/api/v1/results/admin/sessions/{self.session.pk}/work-roster/"
+        request = self.factory.get(url, params or {})
+        request.tenant = self.tenant
+        force_authenticate(request, user=self.staff)
+        match = resolve(url)
+        response = match.func(request, **match.kwargs)
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data["grading"]
+
+    def test_work_roster_differentiates_review_objective_absence_and_ordinary_grading(self):
+        _, result = self._grade_objective_only()
+        self._work_grading()
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(self._work_grading()[0]["reason"], "subjective_pending")
+        self.assertFalse(any(q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for q in queries))
+        self.assertFalse(ScoreEditDraft.objects.exists())
+        self.submission.refresh_from_db()
+        self.submission.meta = {**self.submission.meta, "manual_review": {"required": True}}
+        self.submission.save(update_fields=["meta"])
+        review = self._work_grading()[0]
+        self.assertEqual(review["reason"], "manual_review_required")
+        self.assertEqual(review["submission_id"], self.submission.pk)
+        attempt = result.attempt
+        attempt.meta = {**attempt.meta, "status": "NOT_SUBMITTED"}
+        attempt.save(update_fields=["meta"])
+        self.assertEqual(self._work_grading(), [])
+        attempt.submission_id = 0
+        attempt.meta = {"awaiting_omr_objective": {}}
+        attempt.save(update_fields=["submission_id", "meta"])
+        unmatched = self._work_grading()[0]
+        self.assertEqual(unmatched["reason"], "objective_pending")
+        self.assertNotIn("submission_id", unmatched)
+        attempt.meta = {"total_score": 0}
+        attempt.save(update_fields=["meta"])
+        self.assertEqual(self._work_grading(), [])
+
+    def test_work_roster_filters_to_assigned_exam_while_reusing_its_current_result(self):
+        from django.apps import apps
+
+        self._grade_objective_only()
+        other = Student.objects.create(
+            tenant=self.tenant, name="Other", ps_number="MIXED-OTHER", omr_code="11112222",
+            user=User.objects.create_user(tenant=self.tenant, username="work-peer"),
+        )
+        peer = Enrollment.objects.create(tenant=self.tenant, student=other, lecture=self.lecture)
+        ExamEnrollment.objects.create(exam=self.exam, enrollment=peer)
+        ExamEnrollment.objects.filter(exam=self.exam, enrollment=self.enrollment).delete()
+        self.assertEqual(self._work_grading(), [])
+        ExamEnrollment.objects.create(exam=self.exam, enrollment=self.enrollment)
+        self.assertEqual(len(self._work_grading()), 1)
+        mark = apps.get_model("attendance", "Attendance").objects.create(
+            tenant=self.tenant, session=self.session, enrollment=self.enrollment, status="ABSENT",
+        )
+        self.assertEqual(self._work_grading(), [])
+        mark.status = "ONLINE"
+        mark.save(update_fields=["status"])
+        self.assertEqual(len(self._work_grading()), 1)
+        mark.status = "SECESSION"
+        mark.save(update_fields=["status"])
+        self.assertEqual(self._work_grading(), [])
+
     def test_session_score_entry_shows_actionable_pending_without_clinic_or_correction(self):
         self._grade_objective_only()
         ClinicLink.objects.create(
@@ -922,6 +1027,14 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
             "subjective_pending",
         )
         self.assertEqual(float(exam_entry["block"]["objective_score"]), 80.0)
+        tasks = self._work_grading()
+        self.assertEqual(tasks, [{
+            "enrollment_id": self.enrollment.id, "student_name": self.student.name,
+            "exam_id": self.exam.id, "exam_title": self.exam.title,
+            "reason": exam_entry["block"]["grading_pending_reason"],
+        }])
+        self.assertEqual(tasks[0]["reason"], "subjective_pending")
+        self.assertEqual(self._work_grading({"schedule": 0}), tasks)
         self.assertEqual(float(exam_entry["block"]["score"]), 80.0)
         self.assertIsNone(exam_entry["block"]["subjective_score"])
         self.assertIsNone(exam_entry["block"]["passed"])
@@ -1420,7 +1533,9 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
         self.assertEqual(rankings[self.enrollment.id]["ranking_score"], 100.0)
 
     def test_subjective_score_endpoint_finalizes_pending_omr_and_dispatches_once(self):
+        self.assertEqual(self._work_grading(), [])
         legacy, canonical = self._grade_objective_only()
+        self.assertEqual(len(self._work_grading()), 1)
         ScoreEditDraft.objects.create(
             tenant=self.tenant,
             session=self.session,
@@ -1458,6 +1573,7 @@ class MixedOmrSubjectiveProjectionPostgresTests(TestCase):
         self.assertEqual(float(legacy.total_score), 100.0)
         self.assertEqual(float(canonical.total_score), 100.0)
         dispatch.assert_called_once_with(submission_id=self.submission.id)
+        self.assertEqual(self._work_grading(), [])
 
     def test_objective_quick_edit_saves_but_does_not_claim_final_success(self):
         legacy, _canonical = self._grade_objective_only()
