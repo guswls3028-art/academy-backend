@@ -32,7 +32,7 @@ def _mask_phone(phone: str) -> str:
     return f"{phone[:3]}****{phone[-4:]}"
 
 
-def _existing_student_ps_number(raw: dict) -> str:
+def existing_student_ps_number(raw: dict) -> str:
     direct = raw.get("ps_number") or raw.get("psNumber")
     if direct:
         return str(direct).strip()
@@ -98,7 +98,7 @@ def lecture_enroll_from_excel_rows(
         skipped_reasons: list[str] = []
         for row_index, item in enumerate(students_data, start=1):
             raw = dict(item) if isinstance(item, dict) else {}
-            ps_number = _existing_student_ps_number(raw)
+            ps_number = existing_student_ps_number(raw)
             name = str(raw.get("name") or "").strip()
             source_row = raw.get("_excel_row")
             display_row = source_row if type(source_row) is int and source_row > 0 else row_index

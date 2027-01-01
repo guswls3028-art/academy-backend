@@ -47,6 +47,7 @@ from apps.support.students.namespace_lock import (
 )
 
 from academy.adapters.db.django import repositories_students as student_repo
+from .course_import import CourseImportActions
 from ..models import STUDENT_LOGIN_ID_MAX_LENGTH, Student
 from ..filters import StudentFilter, StudentSearchFilter
 from ..ordering import student_name_codepoint_ordering
@@ -157,7 +158,7 @@ class StableStudentOrderingFilter(OrderingFilter):
         return student_name_codepoint_ordering(ordering, name_field="name")
 
 
-class StudentViewSet(ModelViewSet):
+class StudentViewSet(CourseImportActions, ModelViewSet):
     """
     학생 관리 ViewSet
 
@@ -622,6 +623,7 @@ class StudentViewSet(ModelViewSet):
         if not tenant:
             return Response({"detail": "tenant가 필요합니다."}, status=400)
         payload = get_excel_parsing_job_status_response(
+            user=request.user,
             job_id=job_id,
             tenant_id=str(tenant.id),
         )
