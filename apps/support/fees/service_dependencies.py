@@ -10,3 +10,9 @@ def send_event_notification(**kwargs: Any) -> Any:
 
     return _send(**kwargs)
 
+
+
+def persist_payment_receipt(payment: Any) -> None:
+    from apps.domains.messaging.jsw_receipt import persist_receipt
+
+    persist_receipt(payment)

@@ -48,8 +48,8 @@ SOLAPI_ATTENDANCE = "KA01TP260406121126868FGddLmrDFUC"       # 수업출석안�
 # NONE 2종 — emphasizeType=NONE, "안녕하세요, #{학원명}입니다. / #{학생이름2}학생님, ... / ... / #{사이트링크}"
 # 카카오 검수 통과 + 살아있는 양식만. (clinic/exam/assignment/generic 전용 NONE은 사용자가 정리하며 삭제했음)
 SOLAPI_NOTICE_WITHDRAWAL = "KA01TP260324051933087KD2pyRhJonv"   # [HakwonPlus] 퇴원 처리 완료
-# 2026-07-08 Solapi 실등록 감사 결과: 기존 결제 완료 SID가 provider 목록에 없음.
-# 논리 매핑은 유지하되, 재등록/재승인 전까지 fail-closed 상태로 둔다.
+# 수동·납부 예정·일반 학원에는 수납 양식을 열지 않는다.
+# 정성원영어 신규 완납 전용 승인은 jsw_receipt에서만 사용한다.
 SOLAPI_NOTICE_PAYMENT    = ""   # [HakwonPlus] 결제 완료 안내
 
 # ──────────────────────────────────────────
