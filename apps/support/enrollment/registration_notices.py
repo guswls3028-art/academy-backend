@@ -1,20 +1,16 @@
 """Register a lecture roster and its staff-selected account notices as one decision."""
 
 from django.db import transaction
-from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
-from apps.core.services.jsw_academy import jsw_enabled
-from apps.domains.enrollment.models import Enrollment, EnrollmentNoticeRecipient, EnrollmentNoticeRegistration
+from apps.domains.enrollment.models import EnrollmentNoticeRegistration
 from apps.domains.enrollment.selectors import get_lecture_for_tenant_or_404
 from apps.domains.enrollment.services.lifecycle import bulk_create_enrollments
 from apps.domains.messaging.models import ScheduledNotification
 from apps.domains.messaging.permissions import can_send_messages
-from apps.domains.messaging.security import build_recipient_fingerprint
 from apps.domains.messaging.selectors import notification_logs_for_business_tenant
 from apps.domains.students.models import Student
-from apps.domains.students.services.account_notice import PENDING_NOTICE_CLEARED
-from .notice_contacts import registration_notice_contact
+from .registration_decision import InvalidRoster, ReceiptConflict, record_registration
 
 
 class RegistrationRequestConflict(APIException):
@@ -26,79 +22,21 @@ def can_select_notice_modes(request):
     return can_send_messages(request, request.tenant)
 
 
-def _recipient(registration, student, role, first, now, *, student_first):
-    mode = getattr(registration, role + "_notice")
-    phone, account_id = registration_notice_contact(student, role, student_first=student_first)
-    status = "queued"
-    if mode == "skip" or (student_first and role == "parent" and mode == "auto"):
-        status = "skipped"
-    elif mode == "auto" and not first:
-        status = "not_first"
-    elif not phone or not account_id:
-        status = "no_recipient"
-    elif (role == "student" and mode == "auto" and registration.parent_notice != "skip"
-          and (not student_first or registration.parent_notice == "send")
-          and phone == registration_notice_contact(student, "parent", student_first=student_first)[0]):
-        status = "shared_recipient"
-    initial = mode == "auto" and first and status == "queued"
-    return EnrollmentNoticeRecipient(
-        registration=registration, student_id=student.pk, role=role, status=status,
-        recipient_fingerprint=build_recipient_fingerprint(phone) if status == "queued" else "",
-        account_id=account_id if status == "queued" else None,
-        initial_notice_since=student.pending_account_notice_since if initial else None,
-        source_origin_type=student.pending_account_notice_origin_type if initial else "",
-        source_origin_id=student.pending_account_notice_origin_id if initial else "",
-        next_attempt_at=now if status == "queued" else None,
-    )
-
-
 @transaction.atomic
 def register_with_notices(*, tenant, actor_id, lecture, students, request_id, student_notice, parent_notice):
     lecture_obj = get_lecture_for_tenant_or_404(tenant=tenant, lecture_id=lecture)
-    ids = sorted(set(students))
-    registration, new = EnrollmentNoticeRegistration.objects.get_or_create(
-        tenant=tenant, actor_id=actor_id, request_id=request_id,
-        defaults=dict(lecture=lecture_obj, student_ids=ids, student_notice=student_notice, parent_notice=parent_notice),
-    )
-    if not new:
-        if (registration.lecture_id, registration.student_ids, registration.student_notice, registration.parent_notice) != (
-            lecture, ids, student_notice, parent_notice,
-        ):
-            raise RegistrationRequestConflict()
-        return registration
 
-    # Serialize decisions across lectures and legacy write paths, before observing first enrollment.
-    roster = list(Student.objects.select_for_update(of=("self",)).select_related("parent")
-                  .filter(tenant=tenant, pk__in=ids, deleted_at__isnull=True).order_by("pk"))
-    if len(roster) != len(ids):
-        raise ValidationError({"students": "현재 학원의 활성 학생만 선택할 수 있습니다."})
-    already_active = set(Enrollment.objects.filter(
-        tenant=tenant, lecture__tenant=tenant, lecture__is_system=False, student_id__in=ids, status="ACTIVE",
-    ).values_list("student_id", flat=True))
-    bulk_create_enrollments(tenant=tenant, lecture_id=lecture, student_ids=ids, schedule_account_notice=False)
-    recipients = []
-    consumed = []
-    now = timezone.now()
-    student_first = jsw_enabled(tenant)
-    for student in roster:
-        first = not lecture_obj.is_system and student.pk not in already_active and bool(
-            student.pending_account_notice_since or student.pending_account_notice_student_password_ciphertext
-            or student.pending_account_notice_parent_password_ciphertext
-        )
-        if first:
-            consumed.append(student.pk)
-        for role in ("student", "parent"):
-            recipients.append(_recipient(registration, student, role, first, now, student_first=student_first))
-    EnrollmentNoticeRecipient.objects.bulk_create(recipients)
-    if consumed:
-        # A later lecture, retry of the old API, or initial-notice recovery must respect this decision.
-        Student.objects.filter(tenant=tenant, pk__in=consumed).update(**PENDING_NOTICE_CLEARED, updated_at=now)
-    if len(ids) == 1 and any(recipient.status == "queued" for recipient in recipients):
-        # Preserve prompt delivery for the ordinary single-student flow. A process restart
-        # or admission failure leaves the exact same durable jobs for the periodic consumer.
-        from .notice_dispatch import process_registration_notices
-        transaction.on_commit(lambda: process_registration_notices(registration=registration, limit=2), robust=True)
-    return registration
+    def enroll(ids):
+        bulk_create_enrollments(tenant=tenant, lecture_id=lecture, student_ids=ids, schedule_account_notice=False)
+
+    try:
+        return record_registration(tenant=tenant, actor_id=actor_id, lecture_obj=lecture_obj, students=students,
+                                   request_id=request_id, student_notice=student_notice, parent_notice=parent_notice,
+                                   enroll=enroll, eager=True)
+    except ReceiptConflict as exc:
+        raise RegistrationRequestConflict() from exc
+    except InvalidRoster as exc:
+        raise ValidationError({"students": "현재 학원의 활성 학생만 선택할 수 있습니다."}) from exc
 
 
 def find_registration(*, tenant, actor_id, lecture, request_id=None):

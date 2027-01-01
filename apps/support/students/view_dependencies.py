@@ -51,4 +51,8 @@ def get_excel_parsing_job_status_response(*, job_id: str, tenant_id: str) -> dic
     job = repo.get_job_model_for_status(job_id, tenant_id, job_type="excel_parsing")
     if not job:
         return None
-    return build_job_status_response(job, include_excel_credentials=True)
+    response = build_job_status_response(job, include_excel_credentials=True)
+    # The preview result is immutable. Add its submission receipt on readback.
+    if isinstance(response.get("result"), dict) and "course_preview" in response["result"] and job.payload.get("confirmed_job_id"):
+        response["result"]["course_preview"]["confirmed_job_id"] = job.payload["confirmed_job_id"]
+    return response

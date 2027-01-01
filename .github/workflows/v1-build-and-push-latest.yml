@@ -215,7 +215,8 @@ jobs:
             -e '^apps/(support/(ai/callback_dependencies\.py$|results/[^/]*wrong_note)|infrastructure/storage/(r2|exam_images|image_uploads)\.py$)' \
             -e '^academy/application/(services/excel_parsing_service|use_cases/ai/pipelines/excel_handler)\.py$' \
             -e '^apps/domains/tools/(problem_review/worker|problem_studio/conversion_(ai|worker))\.py$' \
-            -e '^apps/domains/(enrollment/(views|services/__init__)|students/(views/student_views|services/import_students))\.py$' \
+            -e '^apps/support/(students/(course_(upload|plan|worker)|view_dependencies)|enrollment/registration_(notices|decision))\.py$' \
+            -e '^apps/domains/(enrollment/(views|services/__init__)|students/(views/(student_views|course_import)|services/import_students))\.py$' \
             -e '^apps/core/(services/((wrong_note|excel_roster|problem_conversion)_development_scenario|development_qa_(ownership|ai_cleanup|queue_ack))|management/commands/verify_development_wrong_notes)\.py$' \
             -e '^scripts/v1/run-wrong-note-development-smoke\.ps1$' \
             <<< "$CHANGED_RELEASE"; then

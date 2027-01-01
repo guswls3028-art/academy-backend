@@ -1022,6 +1022,20 @@ class ExcelParsingService:
 
             with transaction.atomic():
                 self._lock_worker_claim(job_id, tenant_id, expected_locked_at)
+                if "course_import" in payload:
+                    from apps.support.students.course_worker import run_course_import
+
+                    result = run_course_import(
+                        job_id=job_id, payload=payload, rows=rows, errors=parsing_errors,
+                        file_title=lecture_title, file_path=local_path,
+                        initial_password=initial_password, parent_initial_password=parent_initial_password,
+                        on_row_progress=_row_progress if on_progress else None,
+                    )
+                    if not DjangoAIJobRepository().mark_done(
+                        job_id, timezone.now(), result_payload=result, expected_locked_at=expected_locked_at,
+                    ):
+                        raise RuntimeError("excel_job_atomic_completion_failed")
+                    return result
                 result = import_students_from_rows(
                     tenant_id=int(tenant_id),
                     students_data=rows,

@@ -4560,6 +4560,113 @@
         ],
         "type": "object"
       },
+      "CourseConfirmRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "initial_password": {
+            "oneOf": [
+              {
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ],
+            "writeOnly": true
+          },
+          "lecture": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "parent_initial_password": {
+            "oneOf": [
+              {
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "maxLength": 0,
+                "type": "string"
+              }
+            ],
+            "writeOnly": true
+          },
+          "parent_initial_password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "parent_notice": {
+            "$ref": "#/components/schemas/ParentNotice8ddEnum"
+          },
+          "password_mode": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccountPasswordModeEnum"
+              },
+              {
+                "$ref": "#/components/schemas/NullEnum"
+              }
+            ],
+            "writeOnly": true
+          },
+          "preview_job_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "student_notice": {
+            "$ref": "#/components/schemas/StudentNotice8ddEnum"
+          },
+          "worksheet_name": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "lecture",
+          "parent_notice",
+          "preview_job_id",
+          "student_notice"
+        ],
+        "type": "object"
+      },
+      "CoursePreviewRequest": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          },
+          "lecture": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "worksheet_name": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "lecture"
+        ],
+        "type": "object"
+      },
       "CurrentlyWorkingStaff": {
         "properties": {
           "break_minutes": {
@@ -13598,6 +13705,14 @@
           }
         },
         "type": "object"
+      },
+      "ParentNotice8ddEnum": {
+        "description": "* `auto` - auto\n* `skip` - skip",
+        "enum": [
+          "auto",
+          "skip"
+        ],
+        "type": "string"
       },
       "ParticipantRoleEnum": {
         "description": "* `target` - Target\n* `manual` - Manual",
@@ -30083,6 +30198,14 @@
           "user"
         ],
         "type": "object"
+      },
+      "StudentNotice8ddEnum": {
+        "description": "* `auto` - auto\n* `skip` - skip",
+        "enum": [
+          "auto",
+          "skip"
+        ],
+        "type": "string"
       },
       "StudentPermanentDeletionResult": {
         "properties": {
@@ -72767,6 +72890,104 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StudentDetail"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "students"
+        ]
+      }
+    },
+    "/api/v1/students/course-import-confirm/": {
+      "post": {
+        "description": "같은 파일과 검토 결과를 확인해 신규 학생과 강의 수강을 함께 등록합니다.",
+        "operationId": "students_course_import_confirm_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseConfirmRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseConfirmRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentExcelUploadAccepted"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "students"
+        ]
+      }
+    },
+    "/api/v1/students/course-import-preview/": {
+      "post": {
+        "description": "선택한 강의의 엑셀 명단을 변경 없이 검토합니다.",
+        "operationId": "students_course_import_preview_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePreviewRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePreviewRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CoursePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentExcelUploadAccepted"
                 }
               }
             },

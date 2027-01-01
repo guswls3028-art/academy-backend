@@ -167,7 +167,7 @@ def _validate_school_level(
         raise StudentImportRowError("허용되지 않는 학년입니다.")
 
 
-def _normalize_import_row(
+def normalize_import_row(
     *,
     tenant,
     raw: dict[str, Any],
@@ -308,7 +308,7 @@ def resolve_student_import_row(
 
     if student_first is None:
         student_first = jsw_enabled(tenant)
-    normalized = _normalize_import_row(
+    normalized = normalize_import_row(
         student_first=student_first, tenant=tenant,
         raw=row,
         valid_school_types=valid_school_types or student_import_valid_school_types(tenant),
@@ -482,23 +482,28 @@ def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_d
     if not transaction.get_connection().in_atomic_block:
         return None
     lock_student_creation_tenant_reference(tenant_id=tenant.id)
+    from .registration_approval import lock_registration_identities
+
     user_ids = set()
+    identities = []
     student_refs = Q(pk__in=[])
     parent_phones = set()
     for raw in rows:
         try:
-            normalized = _normalize_import_row(
+            normalized = normalize_import_row(
                 student_first=student_first, tenant=tenant, raw=dict(raw) if isinstance(raw, dict) else {},
                 valid_school_types=valid_school_types,
                 custom_field_definitions=custom_field_definitions,
             )
         except ValueError:
             continue  # The row loop keeps its original validation/reporting.
+        identities.append((normalized.name, normalized.parent_phone, normalized.phone, ""))
         if normalized.parent_phone:
             parent_phones.add(normalized.parent_phone)
             student_refs |= Q(name=normalized.name, parent_phone=normalized.parent_phone)
         if normalized.phone:
             student_refs |= Q(phone=normalized.phone)
+    lock_registration_identities(tenant, identities)
     for parent_phone in sorted(parent_phones):
         user = find_parent_account_user(tenant=tenant, parent_phone=parent_phone)
         if user is not None and user.tenant_id == tenant.id:
@@ -769,7 +774,7 @@ def resolve_student_import_conflicts(
                     "memo": deleted_student.memo,
                     **student_data,
                 }
-                normalized = _normalize_import_row(
+                normalized = normalize_import_row(
                     tenant=tenant,
                     student_first=student_first,
                     raw=restoration_row,
