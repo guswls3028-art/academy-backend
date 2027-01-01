@@ -74,6 +74,8 @@ from ..serializers import (
     StudentDetailSerializer,
     AddTagSerializer,
     StudentBulkCreateSerializer,
+    StudentExcelUploadSerializer,
+    StudentExcelUploadAcceptedSerializer,
     ActiveStudentDeletionSerializer,
     StudentPermanentDeletionResultSerializer,
 )
@@ -497,6 +499,10 @@ class StudentViewSet(ModelViewSet):
     # --------------------------------------------------
     # 엑셀 일괄 등록 (워커 전용) — 파일 업로드 → excel_parsing job
     # --------------------------------------------------
+    @extend_schema(
+        request={"multipart/form-data": StudentExcelUploadSerializer},
+        responses={202: StudentExcelUploadAcceptedSerializer},
+    )
     @action(detail=False, methods=["post"], url_path="bulk_create_from_excel")
     def bulk_create_from_excel(self, request):
         """
@@ -515,11 +521,13 @@ class StudentViewSet(ModelViewSet):
         upload_file = request.FILES.get("file")
         if not upload_file:
             raise ValidationError({"detail": "file(엑셀)은 필수입니다."})
-        options_serializer = StudentBulkCreateSerializer(
+        options_serializer = StudentExcelUploadSerializer(
             data=request.data, partial=True, context={"request": request},
         )
         options_serializer.is_valid(raise_exception=True)
         password_options = options_serializer.validated_data
+        if "worksheet_name" in request.data and not password_options.get("worksheet_name"):
+            raise ValidationError({"worksheet_name": "명단 시트를 선택해 주세요."})
         try:
             password_policy = build_student_import_password_policy(
                 password_mode=password_options.get("password_mode"),
@@ -553,6 +561,7 @@ class StudentViewSet(ModelViewSet):
                 "bucket": bucket,
                 "tenant_id": tenant.id,
                 "password_mode": password_policy.mode,
+                **({"worksheet_name": password_options["worksheet_name"]} if "worksheet_name" in password_options else {}),
                 **protect_excel_initial_password(password_policy.fixed_password),
                 "parent_initial_password_mode": password_options.get("parent_initial_password_mode"),
                 **protect_excel_initial_password(

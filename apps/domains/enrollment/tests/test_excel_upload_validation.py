@@ -81,6 +81,7 @@ class EnrollmentExcelUploadValidationTests(TestCase):
             data={
                 "file": _valid_xlsx_upload(),
                 "lecture_id": self.lecture.id,
+                "worksheet_name": "선택한 명단",
             },
             format="multipart",
         )
@@ -92,6 +93,7 @@ class EnrollmentExcelUploadValidationTests(TestCase):
         )(request)
 
         self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(mock_dispatch.call_args.kwargs["payload"]["worksheet_name"], "선택한 명단")
         uploaded_key = mock_upload.call_args.kwargs["key"]
         mock_get_s3_client.return_value.delete_object.assert_called_once_with(
             Bucket=getattr(settings, "R2_EXCEL_BUCKET", "academy-excel"),

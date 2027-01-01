@@ -193,7 +193,7 @@ class EnrollmentViewSet(ModelViewSet):
         강의 엑셀 수강등록 — 워커 전담.
         API는 파일 수신 → R2 엑셀 버킷 업로드 → SQS EXCEL_PARSING job 등록만 수행하며,
         파싱·등록 로직은 워커에서만 실행됩니다 (구조적으로 API에서 동기 처리 불가).
-        POST: multipart/form-data — file (엑셀), lecture_id, session_id(선택)
+        POST: multipart/form-data — file (엑셀), lecture_id, session_id(선택), worksheet_name(명단 시트)
         학생 명부에 이미 등록된 학생만 학생번호 exact 우선, 학생번호가 없으면
         exact 이름·정규화 학부모 전화번호로 매칭합니다.
         응답: { "job_id": str } → 클라이언트는 excel_job_status 로 폴링.
@@ -208,6 +208,11 @@ class EnrollmentViewSet(ModelViewSet):
         upload_file = request.FILES.get("file")
         lecture_id = request.data.get("lecture_id")
         session_id_raw = request.data.get("session_id")  # 선택: 있으면 해당 차시에만 등록
+        worksheet_name = None
+        if "worksheet_name" in request.data:
+            worksheet_name = EnrollmentExcelUploadRequestSerializer().fields["worksheet_name"].run_validation(
+                request.data["worksheet_name"],
+            )
         session_id = None
         if session_id_raw not in (None, ""):
             try:
@@ -259,6 +264,8 @@ class EnrollmentViewSet(ModelViewSet):
             "lecture_id": int(lecture_id),
             "student_match_mode": "existing_only",
         }
+        if worksheet_name is not None:
+            payload["worksheet_name"] = worksheet_name
         if session_id is not None:
             payload["session_id"] = session_id
         try:
