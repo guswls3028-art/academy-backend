@@ -51,6 +51,7 @@ def attach_paired_source_results(
     ).strip()
     explanation_filename = str(payload.get("explanation_filename") or "").lower()
     teacher_explanations: list[dict[str, Any]] = []
+    teacher_keys: list[dict[str, Any]] = []
     explanation_local_path = ""
     if explanation_download_url:
         try:
@@ -80,6 +81,9 @@ def attach_paired_source_results(
                 )
                 teacher_explanations = list(
                     (explanation_result.result or {}).get("explanations") or []
+                )
+                teacher_keys = list(
+                    (explanation_result.result or {}).get("teacher_key_candidates") or []
                 )
                 source_issues.extend(
                     (explanation_result.result or {}).get("source_issues") or []
@@ -151,11 +155,28 @@ def attach_paired_source_results(
         source_issues.append("answer_source_preserved_manual_review")
     else:
         answers = list(result_payload.get("answers") or [])
+        # Use explicit printed choices from the same numbered teacher sheet.
+        # Never fill gaps in a supplied or embedded key with another source.
+        if (teacher_keys and not answers and not result_payload.get("answer_source_mode")
+                and not result_payload.get("unmatched_answer_numbers")):
+            answers = [row for row in teacher_keys if row.get("source_image_key")]
+            result_payload["answer_source_mode"] = "teacher_numbered_key"
+            if len(answers) != len(teacher_keys):
+                source_issues.append("answer_source_processing_failed")
         source_issues.extend(issue for issue in result_payload.get("source_issues") or []
                              if not issue.startswith("explanation_"))
         ambiguous.update(result_payload.get("ambiguous_question_numbers") or [])
 
     matched_answers, ambiguous_answers, extra_answers = match_numbered_source(questions, answers)
+    if result_payload.get("answer_source_mode") == "teacher_numbered_key":
+        # A surplus complete key may be for another edition. Do not infer
+        # answers from ambiguously paired explanations either.
+        if extra_answers and len(matched_answers) == len(questions):
+            matched_answers = {}
+        else:
+            matched_answers = {
+                n: row for n, row in matched_answers.items() if n in matched_explanations and n not in ambiguous
+            }
     result_payload["answers"] = list(matched_answers.values())
     result_payload["ambiguous_question_numbers"] = sorted(ambiguous | ambiguous_answers)
     result_payload["answer_count"] = len(matched_answers)
@@ -166,7 +187,7 @@ def attach_paired_source_results(
     # The approval endpoint persists AnswerKey only for an identified answer
     # source. An embedded key has the same review and completeness contract.
     has_answer_source = answer_requested or bool(answer_download_url) or (
-        result_payload.get("answer_source_mode") == "embedded_numbered_key"
+        result_payload.get("answer_source_mode") in ("embedded_numbered_key", "teacher_numbered_key")
     )
     result_payload["answer_source_requested"] = has_answer_source
     result_payload["explanation_source_requested"] = explanation_requested
