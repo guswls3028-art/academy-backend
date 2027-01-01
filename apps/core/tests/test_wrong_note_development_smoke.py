@@ -283,8 +283,8 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         call_command("setup_ymath_realuse_scenario", tenant_code=tenant.code, destroy=True, stdout=out)
         cleanup = json.loads(out.getvalue().splitlines()[-1])
         # Registration already verified removal of the student's token during the
-        # permanent delete. The parent's login survives until scenario cleanup.
-        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 4)
+        # permanent delete. The parent and separate chat owner logins both survive until cleanup.
+        self.assertEqual(cleanup["deleted"]["outstanding_tokens"], 5)
         self.assertGreaterEqual(cleanup["deleted"]["activity_audits"], 1)
         self.assertEqual(cleanup["remaining"], {"tenants": 0, "users": 0})
         self.assertEqual(cleanup["residue"], {"outstanding_tokens": 0, "activity_audits": 0})

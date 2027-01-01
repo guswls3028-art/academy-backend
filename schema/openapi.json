@@ -21535,6 +21535,9 @@
       },
       "ReviewChatRoomData": {
         "properties": {
+          "can_send": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },

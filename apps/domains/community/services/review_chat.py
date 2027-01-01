@@ -7,6 +7,7 @@ from django.db.models.functions import Coalesce
 from django.http import Http404
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.core.services.learning_features import learning_features_enabled
 from apps.core.models import TenantMembership
 from apps.core.services.tenant_access import STAFF_ROLES
@@ -39,6 +40,7 @@ def actor(request):
     member = active_members(tenant.pk).filter(user_id=request.user.pk).first()
     if not member:
         raise PermissionDenied("대화에 접근할 수 없습니다.")
+    member.tenant = tenant
     return member
 
 
@@ -55,13 +57,33 @@ def with_people(query, prefix=""):
     return query.select_related(prefix + "user__student_profile", prefix + "user__staff_profile", prefix + "user__parent_profile")
 
 
-def contact_members(me):
+def student_direct_recipients(me, *, lock=False):
+    """None keeps normal contacts. An absent or ambiguous owner permits no student DMs."""
+    if me.role != "student" or not jsw_enabled(me.tenant):
+        return None
+    owners = TenantMembership.objects.filter(
+        tenant_id=me.tenant_id, role="owner", is_active=True, user__is_active=True,
+    )
+    if lock:
+        owners = owners.select_for_update()
+    ids = list(owners.values_list("pk", flat=True)[:2])
+    return ids if len(ids) == 1 else []
+
+
+def readable_peers(me):
     qs = active_members(me.tenant_id).exclude(pk=me.pk)
     return qs.filter(role__in=STAFF_ROLES) if me.role in {"student", "parent"} else qs
 
 
+def contact_members(me, recipients):
+    qs = readable_peers(me)
+    if recipients is not None:
+        return qs.filter(role="owner", pk__in=recipients)
+    return qs
+
+
 def contacts(me, query):
-    qs = contact_members(me)
+    qs = contact_members(me, student_direct_recipients(me))
     audience = query.get("audience")
     if audience == "staff":
         qs = qs.filter(role__in=STAFF_ROLES)
@@ -126,7 +148,7 @@ def groups(me, key=None):
 
 
 def direct_rooms(me):
-    eligible = contact_members(me).values("pk")
+    eligible = readable_peers(me).values("pk")
     qs = ReviewChatRoom.objects.filter(
         Q(first=me, second_id__in=eligible) | Q(second=me, first_id__in=eligible),
         tenant_id=me.tenant_id, lecture__isnull=True, section__isnull=True,
@@ -166,7 +188,11 @@ def messages_for(me):
     return ReviewChatMessage.objects.filter(room__tenant_id=me.tenant_id, sender__tenant_id=me.tenant_id)
 
 
-def summaries(me, targets, rooms):
+def peer_id(me, room):
+    return room.second_id if room.first_id == me.pk else room.first_id
+
+
+def summaries(me, targets, rooms, recipients):
     by_room = {room.pk: room.key for room in rooms}
     messages = messages_for(me).filter(room_id__in=by_room)
     latest_ids = messages.order_by().values("room_id").annotate(last=Max("id")).values("last")
@@ -174,9 +200,14 @@ def summaries(me, targets, rooms):
     cursor = ReviewChatRead.objects.filter(room_id=OuterRef("room_id"), member=me).values("last_read_id")[:1]
     unread = messages.exclude(sender=me).filter(pk__gt=Coalesce(Subquery(cursor), Value(0)))
     counts = {by_room[r["room_id"]]: r["n"] for r in unread.values("room_id").annotate(n=Count("id"))}
-    return [{"id": t.key, "kind": t.kind, "title": t.title, "lecture_id": t.lecture_id,
+    rows = [{"id": t.key, "kind": t.kind, "title": t.title, "lecture_id": t.lecture_id,
              "peer_role": t.peer_role, "last_message": latest.get(t.key), "unread_count": counts.get(t.key, 0)}
             for t in targets]
+    if recipients is not None:
+        writable = {r.key for r in rooms if r.first_id and peer_id(me, r) in recipients}
+        for row in rows:
+            row["can_send"] = row["id"] in writable
+    return rows
 
 
 def list_rooms(me):
@@ -190,12 +221,19 @@ def list_rooms(me):
     for room in direct_rooms(me):
         targets[room.key] = direct_target(me, room)
         existing.append(room)
-    rows = summaries(me, targets.values(), existing)
+    recipients = student_direct_recipients(me)
+    if recipients and chat_blocked(me):
+        recipients = []
+    rows = summaries(me, targets.values(), existing, recipients)
     return sorted(rows, key=lambda row: (-(row["last_message"] or {}).get("id", 0), row["title"], row["id"]))
 
 
+def chat_blocked(me):
+    return CommunityUserBlock.objects.filter(tenant_id=me.tenant_id, user_id=me.user_id).exists()
+
+
 def require_chat_write(me):
-    if CommunityUserBlock.objects.filter(tenant_id=me.tenant_id, user_id=me.user_id).exists():
+    if chat_blocked(me):
         raise PermissionDenied("커뮤니티 이용이 제한되어 메시지를 보낼 수 없습니다.")
 
 
@@ -204,7 +242,8 @@ def open_direct(me, ids):
     require_chat_write(me)
     if len(set(ids)) != len(ids):
         raise ValidationError("중복된 대화 상대입니다.")
-    peers = with_people(contact_members(me)).in_bulk(ids)
+    recipients = student_direct_recipients(me, lock=True)
+    peers = with_people(contact_members(me, recipients)).in_bulk(ids)
     if len(peers) != len(ids):
         raise Http404
     pairs = {}
@@ -216,7 +255,7 @@ def open_direct(me, ids):
         )
         peer = peers[pk]
         pairs[pk] = (Destination(key, "direct", name_of(peer), peer_role=peer.role), room)
-    return summaries(me, [pairs[pk][0] for pk in ids], [pair[1] for pair in pairs.values()])
+    return summaries(me, [pairs[pk][0] for pk in ids], [pair[1] for pair in pairs.values()], recipients)
 
 
 def history(me, key, before=None):
@@ -238,14 +277,15 @@ def send(me, key, client_id, body):
     require_chat_write(me)
     # Lock before assigning an ID so a read cursor cannot skip a later commit from this room.
     room = room_lookup(me, key, create=True)
+    recipients = student_direct_recipients(me, lock=True)
+    if recipients is not None and (not room.first_id or peer_id(me, room) not in recipients):
+        raise PermissionDenied("메시지는 정성원 선생님과의 1:1 대화에서만 보낼 수 있습니다.")
     message, created = ReviewChatMessage.objects.get_or_create(
         room=room, sender=me, client_id=client_id, defaults={"body": body},
     )
     if message.body != body:
         raise RetryConflict()
     if created and me.role in STAFF_ROLES and key != "staff":
-        from apps.core.services.jsw_academy import jsw_enabled
-
         if jsw_enabled(me.tenant):
             from apps.support.teacher_app.student_push import queue_chat_pushes
 
