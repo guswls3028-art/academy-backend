@@ -5,7 +5,7 @@
 
 ---
 
-## 1. 현재 상태 (2026-08-11 readback)
+## 1. 현재 상태 (2027-01-01 확인)
 
 ```
 RDS instance: academy-db
@@ -15,7 +15,7 @@ AZ:           ap-northeast-2b (Single-AZ)
 Storage:      20 GB
 Backup:       자동 7일 retention, 16:18-16:48 UTC (= 01:18-01:48 KST)
 Boundary:     encrypted=true, public=false, deletionProtection=true
-Network:      default-vpc-0831a2484f9b114c2 / sg-06cfb1f23372e2597
+Network:      DBSubnetGroup과 VpcSecurityGroups를 복구 직전에 조회
 PITR:         LatestRestorableTime을 AWS에서 실행 직전에 조회
 ```
 
@@ -33,7 +33,7 @@ aws rds describe-db-instances \
 | 시나리오 | RPO (잃을 수 있는 데이터) | RTO (복구 완료까지) |
 |----------|------------------------|---------------------|
 | **인스턴스 장애 (HW/네트워크 일시)** | 0 ~ 5분 (PITR) | 30분 (point-in-time restore) |
-| **데이터 손상/실수 DELETE** | 1분 (PITR 가능 한도) | 2시간 (RDS PITR + 검증) |
+| **데이터 손상/실수 DELETE** | 손상 직전 복구 가능 시점까지 | 2시간 (RDS PITR + 검증) |
 | **AZ 장애 (Single-AZ는 영향 받음)** | 0 ~ 5분 (같은 리전 PITR 로그 사용 가능 시) | 2시간 (PITR/스냅샷 → 새 인스턴스 + 검증) |
 | **Region 장애** | 사용 불가 (cross-region replica 없음) | 결정 필요 — 현재 미대응 |
 
@@ -43,7 +43,7 @@ cross-region 사본이 없어 현재 복구할 수 없다. 자동 백업과 PITR
 복구 가능 여부는 사고/훈련 시작 시 `LatestRestorableTime`으로 다시 확인한다.
 
 **개선 백로그 (사용자 결정 필요):**
-- Multi-AZ 전환 (비용 ~2배 증가, but RTO 5분).
+- Multi-AZ 전환은 추가 상시 비용과 동기 복제의 쓰기 지연 영향을 검토한 뒤 결정한다.
 - Cross-region read replica (비용 + traffic. 학원 SaaS 규모에선 보류 가능).
 - Retention 14일 (비용 미약, 권장).
 
@@ -67,54 +67,73 @@ aws rds create-db-snapshot \
 
 ## 4. 복구 절차
 
-### 4-A. PITR (Point-in-Time Restore) — 가장 흔한 경우
+### 4-A. 공통 사전 확인
 
-> 사용 시점: 실수 DELETE / 앱 버그로 데이터 손상 / 짧은 기간 롤백.
+운영자가 장애 시각과 범위, 복구할 시점(UTC), 허용할 데이터 손실을 먼저 기록한다.
+분기별 훈련에는 아래 사고 전환 절차 대신 7절의 격리 스크립트를 사용한다.
+
+1. 변경 사항이 없는 최신 main에서 `scripts/v1/assert-production-source-freshness.ps1`을
+   실행해 성공한 배포의 커밋이 포함됐는지 확인한다. [배포 절차](../deployment-modes.md)에 따라
+   현 실행자와 공유 잠금을 조율하고, 원본과 대상의 계정·리전·식별자를 고정한다.
+   작업마다 사용하지 않은 새 대상 이름을 사용한다. 생성 응답이 끊기면 대상 조회부터 한다.
+2. `describe-db-instance-automated-backups`의 원본 ARN과 `RestoreWindow`,
+   `describe-db-instances`의 `LatestRestorableTime`을 확인한다. 최신 시점이 지연되면
+   실제 손실 가능 시간을 기록한다. 자동 백업의 상태, 보존 기간, 최신 사용 가능
+   암호화 스냅샷의 원본·시각·KMS 키 활성 상태도 확인한다. 15분 이상 로그 지연,
+   30시간 이상 스냅샷 공백은 즉시 조사한다. 백업 상태가 불명확하면 성공으로 간주하지 않는다.
+3. AZ 장애 시 같은 리전의 정상 AZ를 선택한다. `describe-orderable-db-instance-options`로
+   해당 엔진 버전·클래스·스토리지·암호화 지원을 확인하고 DB subnet group의 활성
+   서브넷, 여유 IP, DB 개수·스토리지 할당량, 보안 그룹과 네트워크 ACL을 대조한다.
+   대상은 외부 비공개로 유지한다. 실제 DB 연결은 승인된 사설 경로에서만 확인한다.
+   리전 전체 장애는 같은 리전의 백업만으로 복구할 수 없다.
+
+### 4-B. 새 인스턴스 복구와 전환
+
+다음은 Bash에서 사용할 **서로 다른 두 경로**다. 승인한 한 경로만 실행한다.
+사전에 현재 원본 ID, 새 복구 ID, 복구 AZ, 운영과 호환되는 클래스, DB 서브넷 그룹,
+검증된 복구용 보안 그룹, 파라미터 그룹을 환경변수에 지정한다. 보안 그룹은
+검증 전 일반 애플리케이션 쓰기를 허용하지 않는다. 원본과 동일한 ID를 재사용하지 않는다.
+
+**시점 복구**에는 손상 직전 또는 승인한 최신 복구 가능 시각을 사용한다.
+[AWS CLI 시점 복구 옵션](https://docs.aws.amazon.com/cli/latest/reference/rds/restore-db-instance-to-point-in-time.html)
 
 ```bash
-# 1) 복구할 시간 결정 — 손상 직전 (UTC).
-TARGET_TIME="2026-04-30T07:30:00Z"
-
-# 2) 새 인스턴스로 PITR (기존 인스턴스는 건드리지 않음).
 aws rds restore-db-instance-to-point-in-time \
-  --source-db-instance-identifier academy-db \
-  --target-db-instance-identifier academy-db-restore \
-  --restore-time "$TARGET_TIME" \
-  --db-instance-class db.t4g.medium \
-  --region ap-northeast-2
-
-# 3) 인스턴스가 available 될 때까지 대기 (~10-15분).
-aws rds wait db-instance-available \
-  --db-instance-identifier academy-db-restore --region ap-northeast-2
-
-# 4) 데이터 검증 (별도 admin 접속, count + sanity check).
-#    아래 5번 검증 체크리스트 실행.
-
-# 5) 검증 OK면 endpoint 스왑:
-#    옵션 A) 앱 SSM env DB_HOST를 신규 endpoint로 변경 + ASG refresh.
-#    옵션 B) RDS rename (downtime 짧음, but proxy 재설정 필요).
-
-# 6) 옛 인스턴스 5분 이상 idle 확인 후 manual snapshot → 삭제.
+  --source-db-instance-identifier "${SOURCE_DB:?}" \
+  --target-db-instance-identifier "${RESTORE_DB:?}" \
+  --restore-time "${RESTORE_TIME_UTC:?}" \
+  --db-instance-class "${DB_CLASS:?}" --availability-zone "${RECOVERY_AZ:?}" \
+  --db-subnet-group-name "${DB_SUBNET_GROUP:?}" --vpc-security-group-ids "${RECOVERY_SG:?}" \
+  --db-parameter-group-name "${DB_PARAMETER_GROUP:?}" \
+  --no-publicly-accessible --no-multi-az --deletion-protection --region ap-northeast-2
 ```
 
-### 4-B. 스냅샷 복구 — Region/AZ 장애 또는 PITR 한도 외
+**스냅샷 복구**는 필요한 시점이 PITR 범위 밖이거나 PITR을 사용할 수 없을 때 선택한다.
+원본과 시각을 검증한 스냅샷 ARN을 쓴다. 시점 복구와 대상 인자 이름이 다르다.
+[AWS CLI 스냅샷 복구 옵션](https://docs.aws.amazon.com/cli/latest/reference/rds/restore-db-instance-from-db-snapshot.html)
 
 ```bash
-# 1) 사용할 스냅샷 ID 선택.
-aws rds describe-db-snapshots \
-  --db-instance-identifier academy-db \
-  --query 'DBSnapshots[?Status==`available`].{ID:DBSnapshotIdentifier,Time:SnapshotCreateTime}' \
-  --output table --region ap-northeast-2
-
-# 2) 새 인스턴스로 restore.
 aws rds restore-db-instance-from-db-snapshot \
-  --source-db-snapshot-identifier <SNAPSHOT_ID> \
-  --target-db-instance-identifier academy-db-restore \
-  --db-instance-class db.t4g.medium \
-  --region ap-northeast-2
-
-# 3) 동일하게 wait → 검증 → endpoint 스왑.
+  --db-snapshot-identifier "${SNAPSHOT_ARN:?}" \
+  --db-instance-identifier "${RESTORE_DB:?}" \
+  --db-instance-class "${DB_CLASS:?}" --availability-zone "${RECOVERY_AZ:?}" \
+  --db-subnet-group-name "${DB_SUBNET_GROUP:?}" --vpc-security-group-ids "${RECOVERY_SG:?}" \
+  --db-parameter-group-name "${DB_PARAMETER_GROUP:?}" \
+  --no-publicly-accessible --no-multi-az --deletion-protection --region ap-northeast-2
 ```
+
+1. `aws rds wait db-instance-available --db-instance-identifier "${RESTORE_DB:?}" --region ap-northeast-2`
+   후 실제 AZ·암호화·비공개·삭제 보호·파라미터·백업 보존·엔드포인트를 다시 확인한다.
+   시간 초과 시 조회로 상태를 확인한다. 5절 검증과 대표 조회의 지연·오류 검사를 마칠 때까지 전환하지 않는다.
+2. 쓰기 전환 전 원본에 대한 API·워커·예약 작업·진행 중 Batch 쓰기를 차단하고
+   미반영 작업과 외부 발송의 중복 가능성을 대조한다. 원본이 다시 살아나도 동시에
+   쓰지 않도록 분리한다. 단일 쓰기 경계를 보장할 수 없으면 전환을 중단한다.
+3. 검증한 대상에만 접근을 허용하고 승인된 경로로 API와 워커의 `DB_HOST`를 갱신한다.
+   ASG 교체와 신규 Batch 작업의 연결 대상, 큐 처리·저장, 권한, 재조회, 경보와
+   백업 상태를 확인하고 쓰기를 재개한다. 이후 복구 대상 식별자와 운영 설정도 일치시킨다.
+4. 전환 실패 시 쓰기를 차단하고 양쪽 반영 범위를 확인한다. 새 쓰기가 생겼다면
+   정합성 확인 없이 원본으로 되돌리지 않는다. 원본 DB와 스냅샷은 보존하고,
+   폐기는 별도 승인과 복구 가능성 확인 후에만 진행한다.
 
 ### 4-C. RDS Proxy 재구성
 
