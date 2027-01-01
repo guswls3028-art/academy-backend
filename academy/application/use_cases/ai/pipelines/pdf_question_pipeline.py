@@ -22,6 +22,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from apps.infrastructure.storage.image_uploads import image_upload_batch
 from apps.shared.contracts.ai_job import AIJob
 from apps.shared.contracts.ai_result import AIResult
 from academy.application.use_cases.ai.pipelines.exam_image_storage import upload_exam_png
@@ -83,6 +84,7 @@ _CHOICE_TABLE = re.compile(
 )
 
 
+@image_upload_batch()
 def run_pdf_question_pipeline(
     *,
     job: AIJob,

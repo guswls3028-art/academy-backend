@@ -183,15 +183,66 @@ def _question_image(row, question, *, prefer_page=False):
     return None, None
 
 
+def _initial_proposals(row, questions):
+    """Keep only the last verified source page, scoped to this conversion snapshot."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from academy.adapters.ai.config import AIConfig
+    from apps.domains.tools.problem_studio.conversion_ai import prepare_question_proposal, propose_question
+
+    if row.options["level"] == "questions":
+        for question in questions:
+            yield question, None
+        return
+
+    last_index, last_image = None, None
+
+    def source(question):
+        nonlocal last_index, last_image
+        index = question.get("page_index")
+        if not isinstance(index, int):
+            return _question_image(row, question, prefer_page=True)
+        if index != last_index:
+            last_image = _question_image(row, question, prefer_page=True)
+            last_index = index
+        return last_image
+
+    options = dict(instruction="원문의 정답·해설을 대조하고 없으면 풀이를 작성하세요.",
+                   thorough=row.options["level"] == "thorough")
+    if len(questions) < 2 or row.options.get("redraw") or not AIConfig.load().OPENAI_API_KEY:
+        for question in questions:
+            yield question, propose_question(question, *source(question), **options)
+        return
+
+    # Only immutable provider inputs enter the pool. A failing pair is drained so
+    # its successful sibling gets a checkpoint, but no later pair is charged.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for start in range(0, len(questions), 2):
+            pending = {}
+            error = None
+            for question in questions[start:start + 2]:
+                try:
+                    request = prepare_question_proposal(question, *source(question), **options)
+                    pending[pool.submit(request)] = question
+                except Exception as exc:
+                    error = exc
+                    break
+            for future in as_completed(pending):
+                try:
+                    proposal = future.result()
+                except Exception as exc:
+                    error = error or exc
+                else:
+                    yield pending[future], proposal
+            if error is not None:
+                raise error
+
+
 def _review_initial(job, row):
-    from apps.domains.tools.problem_studio.conversion_ai import propose_question, redraw_figure
+    from apps.domains.tools.problem_studio.conversion_ai import redraw_figure
     document = copy.deepcopy(row.document)
-    for question in document["questions"]:
-        if question.get("analysis_complete"):
-            continue
-        if row.options["level"] != "questions":
-            image, mime = _question_image(row, question, prefer_page=True)
-            proposal = propose_question(question, image, mime, instruction="원문의 정답·해설을 대조하고 없으면 풀이를 작성하세요.", thorough=row.options["level"] == "thorough")
+    questions = [q for q in document["questions"] if not q.get("analysis_complete")]
+    for question, proposal in _initial_proposals(row, questions):
+        if proposal is not None:
             question["answer"] = proposal["answer"]
             question["explanation"] = proposal["explanation"]
             question["review_flags"] = list(dict.fromkeys([*question.get("review_flags", []), *proposal.get("review_flags", []), "AI 정답·해설 대조 필요"]))

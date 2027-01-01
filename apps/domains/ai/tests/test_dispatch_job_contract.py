@@ -6,6 +6,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.domains.ai.gateway import _publish_after_commit, dispatch_job
+from apps.domains.ai.models import AIJobModel
 from apps.shared.contracts.ai_job import AIJob
 
 
@@ -108,6 +109,29 @@ class EnrollmentExcelPublishFailureCleanupTests(TestCase):
 
         self.assertTrue(result["ok"])
         delete_excel_object.assert_called_once_with(key=file_key)
+        job = AIJobModel.objects.get(job_id=result["job_id"])
+        self.assertEqual(job.status, "FAILED")
+        self.assertIsNotNone(job.completed_at)
+
+    @patch("apps.domains.ai.gateway._propagate_publish_failure")
+    @patch("apps.domains.ai.gateway._cleanup_publish_failure_artifact")
+    @patch("apps.domains.ai.gateway.publish_job", side_effect=TimeoutError("late send timeout"))
+    def test_late_send_failure_preserves_winning_claim_and_source(self, publish, cleanup, propagate):
+        from django.utils import timezone
+
+        for status in ("RUNNING", "DONE", "FAILED", "CANCELLED"):
+            with self.subTest(status=status):
+                delivery = AIJob.new(type="ocr", tenant_id="17", payload={"tenant_id": "17"})
+                job = AIJobModel.objects.create(job_id=delivery.id, tenant_id="17", job_type="ocr", status="PENDING")
+                claimed = timezone.now() if status == "RUNNING" else None
+                AIJobModel.objects.filter(pk=job.pk).update(status=status, locked_at=claimed)
+                _publish_after_commit(delivery, job)
+                job.refresh_from_db()
+                self.assertEqual((job.status, job.locked_at), (status, claimed))
+        with patch("apps.domains.ai.gateway.ai_repo.job_save_failed", side_effect=RuntimeError("no DB")):
+            _publish_after_commit(delivery, job)
+        cleanup.assert_not_called()
+        propagate.assert_not_called()
 
     @patch("apps.infrastructure.storage.r2.delete_object_r2_excel")
     @patch("apps.domains.ai.gateway.ai_repo.job_save_failed")
