@@ -4381,6 +4381,21 @@
         ],
         "type": "object"
       },
+      "ConfirmedSitting": {
+        "properties": {
+          "attempt_id": {
+            "type": "integer"
+          },
+          "sitting": {
+            "$ref": "#/components/schemas/Sitting"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "sitting"
+        ],
+        "type": "object"
+      },
       "CorrectionStatusEnum": {
         "description": "* `PENDING` - PENDING\n* `COMPLETED` - COMPLETED\n* `NOT_REQUIRED` - NOT_REQUIRED",
         "enum": [
@@ -25428,6 +25443,99 @@
           "down"
         ],
         "type": "string"
+      },
+      "Sitting": {
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/SittingSession"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SittingSession"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "choices",
+          "kind",
+          "revision",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "SittingSelectionRequest": {
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          },
+          "revision": {
+            "minLength": 1,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "session_ids": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "confirmed",
+          "revision",
+          "session_ids"
+        ],
+        "type": "object"
+      },
+      "SittingSession": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "lecture_title": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer"
+          },
+          "section_label": {
+            "nullable": true,
+            "type": "string"
+          },
+          "session_type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "id",
+          "lecture_title",
+          "order",
+          "section_label",
+          "session_type",
+          "title"
+        ],
+        "type": "object"
       },
       "SolapiStatusEnum": {
         "description": "* `` - 미신청\n* `PENDING` - 검수 대기\n* `APPROVED` - 승인\n* `REJECTED` - 반려",
@@ -63087,6 +63195,80 @@
         "responses": {
           "200": {
             "description": "No response body"
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "results"
+        ]
+      }
+    },
+    "/api/v1/results/admin/exams/{exam_id}/enrollments/{enrollment_id}/attempts/{attempt_id}/sitting/": {
+      "post": {
+        "operationId": "results_admin_exams_enrollments_attempts_sitting_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attempt_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "enrollment_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "exam_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SittingSelectionRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/SittingSelectionRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/SittingSelectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmedSitting"
+                }
+              }
+            },
+            "description": ""
           }
         },
         "security": [

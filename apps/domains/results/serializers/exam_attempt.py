@@ -8,4 +8,4 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     class Meta:
         model = ExamAttempt
         # Internal attribution boundary; preserve the existing public schema.
-        exclude = ("current_fact_after_id",)
+        exclude = ("current_fact_after_id", "sitting_record")

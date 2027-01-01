@@ -83,6 +83,10 @@ class ExamAttempt(BaseModel):
     # attribution. They remain readable for audit, never for current grading.
     current_fact_after_id = models.PositiveBigIntegerField(default=0, db_default=0)
 
+    # NULL means an older writer. Only newly created attempts start unconfirmed ({}).
+    # Keep this outside mutable scoring meta and out of generic/student APIs.
+    sitting_record = models.JSONField(null=True, default=dict, editable=False)
+
     status = models.CharField(
         max_length=20,
         choices=[

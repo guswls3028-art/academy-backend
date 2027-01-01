@@ -17,6 +17,7 @@ from apps.domains.results.views.admin_exam_objective_score_view import AdminExam
 from apps.domains.results.views.admin_exam_subjective_score_view import AdminExamSubjectiveScoreView
 from apps.domains.results.views.admin_representative_attempt_view import AdminRepresentativeAttemptView
 from apps.domains.results.views.admin_exam_attempts_view import AdminExamAttemptsView
+from apps.domains.results.views.admin_exam_sitting_view import AdminExamSittingView
 from apps.domains.results.views.admin_exam_result_excel_import_view import (
     AdminExamAnalysisExcelExportView,
     AdminExamResultExcelImportView,
@@ -188,6 +189,11 @@ urlpatterns = [
         "admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/attempts/",
         AdminExamAttemptsView.as_view(),
         name="admin-exam-attempts",
+    ),
+    path(
+        "admin/exams/<int:exam_id>/enrollments/<int:enrollment_id>/attempts/<int:attempt_id>/sitting/",
+        AdminExamSittingView.as_view(),
+        name="admin-exam-sitting",
     ),
     path("admin/exams/<int:exam_id>/questions/", AdminExamQuestionStatsView.as_view(), name="admin-exam-question-stats"),
     path("me/exams/<int:exam_id>/scan/<int:page>/", StudentScanPageView.as_view()),
