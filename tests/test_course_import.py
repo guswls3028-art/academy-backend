@@ -99,7 +99,9 @@ class CourseImportTests(TestCase):
         self.assertEqual(key, self.send(preview, student_notice="auto"))
         self.send(preview, expected=400)
         self.assertEqual(self.put.call_count, 2)
-        response = get_excel_parsing_job_status_response(job_id=preview, tenant_id=str(self.school.pk))
+        response = get_excel_parsing_job_status_response(
+            job_id=preview, tenant_id=str(self.school.pk), user=self.actor,
+        )
         self.assertEqual(response["result"]["course_preview"]["confirmed_job_id"], key)
         final = self.process(key)
         self.assertEqual(final["course_registration"]["enrolled_count"], 2)
@@ -307,3 +309,32 @@ class CourseImportTests(TestCase):
             user_lock = next(i for i, sql in enumerate(locks) if f'FROM "{get_user_model()._meta.db_table}"' in sql)
             student_lock = next(i for i, sql in enumerate(locks) if f'FROM "{Student._meta.db_table}"' in sql)
             self.assertLess(user_lock, student_lock)
+
+    def test_review_and_private_result_are_owner_only_on_all_job_routes(self):
+        from apps.core.views.job_progress import JobProgressView as CoreProgress
+        from apps.domains.ai.views.job_progress_view import JobProgressView
+        from apps.domains.ai.views.job_status_view import JobStatusView
+        from apps.domains.enrollment.views import EnrollmentViewSet
+
+        other = self.staff("other-operator")
+        preview = self.send()
+        self.process(preview)
+        confirm = self.send(preview)
+        self.process(confirm)
+        views = [StudentViewSet.as_view({"get": "excel_job_status"}),
+                 EnrollmentViewSet.as_view({"get": "excel_job_status"}),
+                 JobProgressView.as_view(), JobStatusView.as_view(), CoreProgress.as_view()]
+        for key in (preview, confirm):
+            cached = {"job_type": "excel_parsing", "status": "DONE"}
+            for cache in (None, cached):
+                with patch("apps.domains.ai.views.job_progress_view.get_job_status_from_redis", return_value=cache):
+                    for view in views:
+                        with self.subTest(job=key, cached=bool(cache), view=view.cls.__name__):
+                            request = APIRequestFactory().get("/")
+                            request.tenant = self.school
+                            force_authenticate(request, user=other)
+                            self.assertEqual(view(request, job_id=key).status_code, 404)
+            request = APIRequestFactory().get("/")
+            request.tenant = self.school
+            force_authenticate(request, user=self.actor)
+            self.assertEqual(views[0](request, job_id=key).status_code, 200)

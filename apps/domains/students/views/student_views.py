@@ -623,6 +623,7 @@ class StudentViewSet(CourseImportActions, ModelViewSet):
         if not tenant:
             return Response({"detail": "tenant가 필요합니다."}, status=400)
         payload = get_excel_parsing_job_status_response(
+            user=request.user,
             job_id=job_id,
             tenant_id=str(tenant.id),
         )

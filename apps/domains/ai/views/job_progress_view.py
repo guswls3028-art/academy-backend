@@ -8,7 +8,7 @@ from apps.core.permissions import TenantResolvedAndMember
 from apps.domains.ai.redis_status_cache import get_job_status_from_redis
 from academy.adapters.db.django.repositories_ai import get_job_model_for_status
 from academy.adapters.cache.redis_progress_adapter import RedisProgressAdapter
-from apps.domains.ai.services.job_access import user_can_read_job, user_can_read_ppt_job
+from apps.domains.ai.services.job_access import can_read_course_import, user_can_read_job, user_can_read_ppt_job
 
 
 class JobProgressView(APIView):
@@ -36,7 +36,8 @@ class JobProgressView(APIView):
             # PENDING까지 폴백해야 워커 cold start 동안 UI가 UNKNOWN/0%로 멈춰 보이지 않는다.
             job_model = get_job_model_for_status(job_id, tenant_id)
             if job_model:
-                if not user_can_read_job(user=request.user, tenant=tenant, job_type=job_model.job_type):
+                if (not user_can_read_job(user=request.user, tenant=tenant, job_type=job_model.job_type)
+                        or not can_read_course_import(user=request.user, job=job_model)):
                     return Response(
                         {"detail": "해당 job을 찾을 수 없습니다."},
                         status=status.HTTP_404_NOT_FOUND,
@@ -76,6 +77,12 @@ class JobProgressView(APIView):
                 {"detail": "해당 job을 찾을 수 없습니다."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        excel_job = None
+        if cached_status.get("job_type") == "excel_parsing":
+            # The cache intentionally contains neither the actor nor credentials.
+            excel_job = get_job_model_for_status(job_id, tenant_id, job_type="excel_parsing")
+            if not excel_job or not can_read_course_import(user=request.user, job=excel_job):
+                return Response({"detail": "해당 job을 찾을 수 없습니다."}, status=status.HTTP_404_NOT_FOUND)
         ppt_job = None
         if cached_status.get("job_type") == "ppt_generation":
             ppt_job = get_job_model_for_status(job_id, tenant_id, job_type="ppt_generation")
@@ -99,24 +106,12 @@ class JobProgressView(APIView):
         }
 
         if job_status in ["DONE", "FAILED", "REJECTED_BAD_INPUT", "FALLBACK_TO_GPU", "REVIEW_REQUIRED"]:
-            if (
-                cached_status.get("job_type") == "excel_parsing"
-                and job_status == "DONE"
-            ):
-                job_model = get_job_model_for_status(
-                    job_id,
-                    tenant_id,
-                    job_type="excel_parsing",
-                )
-                if job_model:
-                    from apps.domains.ai.services.job_status_response import (
-                        build_job_status_response,
-                    )
+            if excel_job and job_status == "DONE":
+                from apps.domains.ai.services.job_status_response import build_job_status_response
 
-                    response_data["result"] = build_job_status_response(
-                        job_model,
-                        include_excel_credentials=True,
-                    ).get("result")
+                response_data["result"] = build_job_status_response(
+                    excel_job, include_excel_credentials=True,
+                ).get("result")
             elif ppt_job and job_status == "DONE":
                 from apps.domains.ai.services.job_status_response import build_job_status_response
 
