@@ -375,6 +375,7 @@ class PdfQuestionExtractView(APIView):
                         "explanation_source_requested": explanation_source_requested,
                         "jsw_workbook": bool(
                             can_process_explanation and exam is not None
+                            and request.data.get("workbook_answers") == "ordered_v1"
                             and exam.grading_mode != Exam.GradingMode.WRITTEN and jsw_enabled(tenant)
                         ),
                     },

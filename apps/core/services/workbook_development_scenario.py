@@ -104,7 +104,8 @@ def verify_workbook(http, tenant, seal, password, lesson, enrollments):
     ExamEnrollment.objects.bulk_create([ExamEnrollment(exam=exam, enrollment=e) for e in enrollments])
     files = workbook_files(Path(settings.BASE_DIR) / "domains/assets/omr/renderer/fonts/NotoSansKR-Regular.ttf")
     start = monotonic()
-    upload = api(http, "POST", "exams/pdf-extract/", 202, data={"exam_id": exam.pk}, files=files)
+    upload = api(http, "POST", "exams/pdf-extract/", 202,
+                 data={"exam_id": exam.pk, "workbook_answers": "ordered_v1"}, files=files)
     path = f"exams/{exam.pk}/segmentation-review/"
     review = poll(lambda: api(http, "GET", path), lambda r: r["status"] == "review_required",
                   lambda r: r["status"] == "failed", "Workbook segmentation", 420)
