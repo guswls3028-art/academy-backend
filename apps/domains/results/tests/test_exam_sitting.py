@@ -81,6 +81,7 @@ class ExamSittingTests(SittingFixture, TestCase):
         self.assertEqual(first["sitting"]["sessions"], [])
         self.assertEqual(first["attempt_id"], self.first.pk)
         self.assertEqual(second["attempt_id"], retake.pk)
+        self.assertEqual([first["source"], second["source"]], ["grade", "grade"])
         original_result = Result.objects.values().get(pk=self.result.pk)
         before = list(ExamAttempt.objects.order_by("pk").values("pk", "meta", "updated_at", "is_representative"))
         one = self.confirm(self.first, [self.regular.pk], first["sitting"]["revision"])
@@ -279,6 +280,17 @@ class ExamSittingTests(SittingFixture, TestCase):
         self.assertEqual(Result.objects.get().attempt_id, first.pk)
         link.refresh_from_db()
         self.assertIsNone(link.resolved_at)
+
+        # ClinicLink is nullable. Its removal must not rewrite how this score was earned.
+        grade_before = Result.objects.values().get()
+        rows_before = self.history()
+        self.assertEqual([(a["source"], a["score"]) for a in rows_before], [("grade", 0), ("clinic", 45)])
+        link.delete()
+        retake.refresh_from_db()
+        self.assertIsNone(retake.clinic_link_id)
+        self.assertEqual(retake.meta["source"], "clinic_remediation")
+        self.assertEqual(self.history(), rows_before)
+        self.assertEqual(Result.objects.values().get(), grade_before)
 
 
 @skipUnless(connection.vendor == "postgresql", "Row locks require PostgreSQL")

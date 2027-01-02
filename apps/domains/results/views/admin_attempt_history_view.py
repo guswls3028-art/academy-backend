@@ -180,9 +180,6 @@ class AdminAttemptHistoryView(APIView):
             if score is not None and attempt_pass_score > 0:
                 passed = float(score) >= attempt_pass_score
 
-            # ✅ source: clinic_link 유무 기준 (is_retake는 당일 직접 재시도에도 True)
-            source = "clinic" if a.clinic_link_id else "grade"
-
             entry: dict = {
                 "attempt_index": a.attempt_index,
                 "score": score,
@@ -190,7 +187,7 @@ class AdminAttemptHistoryView(APIView):
                 "pass_score": attempt_pass_score,
                 "passed": passed,
                 "at": a.created_at,
-                "source": source,
+                "source": a.history_source,
             }
             if meta_status:
                 entry["meta_status"] = meta_status
