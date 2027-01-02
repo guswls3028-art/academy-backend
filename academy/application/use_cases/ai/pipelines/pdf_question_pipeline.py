@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from hashlib import sha256
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -345,19 +346,9 @@ def run_pdf_question_pipeline(
     )
 
     exam_id = payload.get("exam_id")
-    question_image_keys = _crop_and_upload_question_images(
-        questions=questions,
-        pages=pages,
-        tenant_id=tenant_id,
-        exam_id=exam_id,
-        job_id=job.id,
-    )
-    explanation_image_keys = _crop_and_upload_explanation_images(
-        explanations=explanations,
-        pages=pages,
-        tenant_id=tenant_id,
-        exam_id=exam_id,
-        job_id=job.id,
+    question_image_keys, explanation_image_keys = _store_exam_crops(
+        questions=questions, explanations=explanations, pages=pages, is_pdf=is_pdf,
+        tenant_id=tenant_id, exam_id=exam_id, job_id=job.id,
     )
     for explanation in explanations:
         number = explanation.get("question_number")
@@ -370,6 +361,7 @@ def run_pdf_question_pipeline(
     if tenant_id and exam_id:
         for question in questions:
             if question["number"] not in question_image_keys:
+                question.pop("shared_passage_v1", None)
                 question["quality_flags"] = sorted(set(question.get("quality_flags", [])) | {"image_missing"})
 
     # 실제 분리된 문항과 번호가 일치하는 해설만 결과에 포함한다. 번호가
@@ -1192,6 +1184,34 @@ def _record_passage(q, *, pages_by_id, parts, origin, crop, png, tenant_id, exam
     }
 
 
+def _store_exam_crops(*, questions, explanations, pages, is_pdf, tenant_id, exam_id, job_id):
+    """Render in order. Only encoded PNGs may overlap, and only confirmed keys leave this scope."""
+    with ExitStack() as stack:
+        submit = None
+        failed = set()
+
+        def enqueue(**kwargs):
+            nonlocal submit, failed
+            if submit is None:
+                # No client for empty crops. Setup failures stay local to the
+                # failed image and the next crop can try opening the batch.
+                from apps.infrastructure.storage.exam_images import exam_png_uploads
+
+                submit, failed = stack.enter_context(exam_png_uploads())
+            submit(**kwargs)
+
+        target = dict(pages=pages, tenant_id=tenant_id, exam_id=exam_id, job_id=job_id,
+                      upload=enqueue if is_pdf else None)
+        keys = _crop_and_upload_question_images(questions=questions, **target)
+        solutions = _crop_and_upload_explanation_images(explanations=explanations, **target)
+
+    if failed:
+        keys = {number: key for number, key in keys.items() if key not in failed}
+        solutions = {number: key for number, key in solutions.items() if key not in failed}
+    logger.info("CROP_DONE | job_id=%s | uploaded=%d/%d", job_id, len(keys), len(questions))
+    return keys, solutions
+
+
 def _crop_and_upload_question_images(
     *,
     questions: List[Dict],
@@ -1199,6 +1219,7 @@ def _crop_and_upload_question_images(
     tenant_id: Optional[str],
     exam_id: Optional[str],
     job_id: str,
+    upload: Optional[Callable] = None,
 ) -> Dict[int, str]:
     """
     각 문항의 bbox를 페이지 이미지에서 크롭하여 R2 Storage에 업로드.
@@ -1237,11 +1258,12 @@ def _crop_and_upload_question_images(
 
     result_keys: Dict[int, str] = {}
 
-    try:
-        from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
-    except Exception as e:
-        logger.warning("CROP_R2_IMPORT_FAILED | job_id=%s | error=%s", job_id, e)
-        return {}
+    if upload is None:
+        try:
+            from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage as upload
+        except Exception as e:
+            logger.warning("CROP_R2_IMPORT_FAILED | job_id=%s | error=%s", job_id, e)
+            return {}
 
     loaded_page = False
     for q in questions:
@@ -1307,7 +1329,7 @@ def _crop_and_upload_question_images(
         )
         try:
             result_keys[q_num] = upload_exam_png(
-                upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+                upload, tenant_id=tenant_id, exam_id=exam_id,
                 category="questions", filename=f"q{q_num:03d}.png", png=png,
             )
         except Exception as e:
@@ -1318,10 +1340,6 @@ def _crop_and_upload_question_images(
 
     if questions and not loaded_page:
         logger.warning("CROP_NO_PAGE_IMAGES | job_id=%s", job_id)
-    logger.info(
-        "CROP_DONE | job_id=%s | uploaded=%d/%d",
-        job_id, len(result_keys), len(questions),
-    )
     return result_keys
 
 
@@ -1333,6 +1351,7 @@ def _crop_and_upload_explanation_images(
     exam_id: Optional[str],
     job_id: str,
     paired: bool = False,
+    upload: Optional[Callable] = None,
 ) -> Dict[int, str]:
     """Preserve numbered teacher solution regions as images when available."""
     if not tenant_id or not exam_id or not explanations:
@@ -1342,10 +1361,11 @@ def _crop_and_upload_explanation_images(
 
     from academy.adapters.ai.detection.exam_pdf_regions import solution_regions, trim_exam_box
 
-    try:
-        from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage
-    except Exception:
-        return {}
+    if upload is None:
+        try:
+            from apps.infrastructure.storage.r2 import upload_fileobj_to_r2_storage as upload
+        except Exception:
+            return {}
 
     pages_by_index = {int(page.get("page_index", 0)): page for page in pages}
     numbers_by_page = defaultdict(list)
@@ -1402,7 +1422,7 @@ def _crop_and_upload_explanation_images(
             continue
         try:
             result[int(number)] = upload_exam_png(
-                upload_fileobj_to_r2_storage, tenant_id=tenant_id, exam_id=exam_id,
+                upload, tenant_id=tenant_id, exam_id=exam_id,
                 category="explanations", filename=f"q{int(number):03d}.png", png=buffer.tobytes(),
             )
         except Exception:

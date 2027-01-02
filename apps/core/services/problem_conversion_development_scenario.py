@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import time
 import zipfile
 
 from reportlab.pdfgen.canvas import Canvas
@@ -89,12 +90,14 @@ def verify_review_archive(http, tenant, seal):
 
     _check_scope(http, tenant, seal)
     root = "tools/problem-review/reports/"
+    submitted = time.monotonic()
     ticket = api(http, "POST", root, 202, data={"external_ai_confirmed": "true",
                  "metadata": json.dumps({"title": "QA arithmetic", "subject": "Math"})},
                  files={"source_files": ("qa-review.pdf", _paper(), "application/pdf")})
     path = f"{root}{ticket['id']}/"
     review = poll(lambda: api(http, "GET", path), lambda r: r["status"] == "draft",
                   lambda r: r["status"] == "failed", "Report analysis", 480)
+    elapsed_ms = round((time.monotonic() - submitted) * 1000)
     report = ProblemReviewReport.objects.get(pk=ticket["id"], tenant=tenant)
     job = AIJobModel.objects.get(job_id=report.analysis_job_id, tenant_id=str(tenant.pk),
                                  job_type="problem_review_analysis", status="DONE")
@@ -112,4 +115,15 @@ def verify_review_archive(http, tenant, seal):
     require(len(questions) == 2 and all(q["source_number"] == i and prompt in q["source_excerpt"]
             for i, (q, (prompt, _)) in enumerate(zip(questions, _QUESTIONS, strict=True), 1)),
             "Incorrect report source excerpts")
-    return {"acknowledged_job": job.job_id, "report_items": len(questions), "archive_deleted": True}
+    draft = review["draft"]
+    require(all(q["key_point"] and q["review_status"] == "unverified" and not q["answer"] and not q["points"]
+                for q in questions) and not draft["summary"]["total_points"]
+            and 3 <= len(draft["assessment_axes"]) <= 5 and draft["key_items"]
+            and all(item["evidence"] and len(item["collapse_branches"]) == 3 and len(item["recovery_steps"]) == 4
+                    and item["question_numbers"] and set(item["question_numbers"]) <= {"1", "2"}
+                    for item in draft["key_items"])
+            and all(draft["recovery_protocol"].values()) and all(draft["parent_guidance"].values())
+            and all(draft["conclusion"].values()), "Missing or ungrounded report sections")
+    return {"acknowledged_job": job.job_id, "report_items": len(questions), "archive_deleted": True,
+            "upload_to_review_ms": elapsed_ms, "assessment_axes": len(draft["assessment_axes"]),
+            "key_items": len(draft["key_items"])}
