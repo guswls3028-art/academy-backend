@@ -67,6 +67,15 @@ class EnrollmentJourneyTests(CardApiTestBase):
         self.assertEqual(PaymentTransaction.objects.get(invoice=self.bill).status, "SUCCESS")
         self.assertEqual(self.subscription()["subscription_expires_at"], str(self.bill.period_end))
 
+    def test_registration_requires_object_payloads(self):
+        for endpoint in ("prepare", "callback"):
+            response = self.client.post(
+                f"/api/v1/billing/card/register/{endpoint}/", [], format="json", **self.headers,
+            )
+            self.assertEqual(response.status_code, 400)
+        self.assertFalse(BillingProfile.objects.exists())
+        self.issue.assert_not_called()
+
     def test_wrong_state_customer_and_stale_price_fail_before_provider(self):
         self.assertEqual(self.prepare(consent=False).status_code, 400)
         self.assertEqual(self.prepare(monthly_total_amount=1).status_code, 409)

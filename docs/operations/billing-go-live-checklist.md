@@ -279,6 +279,8 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
    [웹훅 이벤트](https://docs.tosspayments.com/reference/using-api/webhook-events)를 확인한다.
    `https://api.hakwonplus.com/api/v1/billing/webhooks/toss/`에
    `PAYMENT_STATUS_CHANGED`와 `BILLING_DELETED`를 연결한다.
+   등록과 웹훅은 객체 요청만 처리한다. 형식이 잘못된 이벤트와 명시한 data가 객체가 아닌 요청은
+   400으로 거절하고 발급·삭제·주문 조회를 실행하지 않는다.
    결제 상태는 주문 재조회로, 카드 삭제는 일치하는 활성 키의 지문으로 확인한다.
    승인 웹훅 수신을 기다리지 않고 자동결제 응답의 주문·유형·금액·결제키·완료 상태를 검증한다.
 4. 격리 검증과 개통 지시 후 최신 clean main과 성공 manifest를 검증하고 공유 잠금,

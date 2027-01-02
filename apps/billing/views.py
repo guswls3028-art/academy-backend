@@ -766,6 +766,8 @@ class CardRegisterPrepareView(APIView):
 
         if not enrollment.configured():
             return Response({"detail": "현재 계좌이체로 결제할 수 있습니다."}, status=503)
+        if not isinstance(request.data, dict):
+            return Response({"detail": "등록 요청을 확인해 주세요."}, status=400)
         amount = request.data.get("monthly_total_amount")
         if request.data.get("consent") is not True or type(amount) is not int:
             return Response({"detail": "자동결제 금액과 첫 결제일을 확인하고 동의해 주세요."}, status=400)
@@ -812,6 +814,8 @@ class CardRegisterCallbackView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndOwner]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({"detail": "등록 요청을 확인해 주세요."}, status=400)
         auth_key = request.data.get("authKey")
         if not isinstance(auth_key, str) or not auth_key.strip() or len(auth_key) > 1024:
             return Response({"detail": "authKey is required"}, status=status.HTTP_400_BAD_REQUEST)
@@ -959,13 +963,12 @@ class TossWebhookView(APIView):
         if not isinstance(event, dict):
             return Response({"detail": "Invalid event payload"}, status=status.HTTP_400_BAD_REQUEST)
 
-        event_type = event.get("eventType") or event.get("type") or ""
-        data = event.get("data") or event  # Toss 일부 이벤트는 data 없이 flat 페이로드
+        event_type = event.get("eventType", event.get("type", ""))
+        if not isinstance(event_type, str) or len(event_type) > 128:
+            return Response({"detail": "Invalid event type"}, status=status.HTTP_400_BAD_REQUEST)
+        data = event.get("data", event)
         if not isinstance(data, dict):
             return Response({"detail": "Invalid payment payload"}, status=status.HTTP_400_BAD_REQUEST)
-
-        logger.info("Toss webhook received: event=%s orderId=%s status=%s",
-                    event_type, data.get("orderId"), data.get("status"))
 
         normalized_event_type = event_type.upper()
         if normalized_event_type == "BILLING_DELETED":
@@ -1025,5 +1028,5 @@ class TossWebhookView(APIView):
             return Response({"ok": True, **result})
 
         # 알 수 없는 이벤트: 200 OK (Toss가 재시도하지 않도록) + 로그만
-        logger.info("Toss webhook unhandled event: %s", event_type)
+        logger.info("Toss webhook unhandled event")
         return Response({"ok": True, "result": "unhandled_event_type", "event_type": event_type})
