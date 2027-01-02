@@ -422,6 +422,7 @@ def verify_exam_indexes(seal, jobs, exam, homework_exam, *, index_stats=None):
             index_stats["homework" if exam.pk == homework_exam.pk else "exam"] = {
                 "worker_ms": round((index.completed_at - index.started_at).total_seconds() * 1000),
                 "indexed": len(rows), "nonempty_texts": sum(bool(text.strip()) for text in texts),
+                **{key: result[key] for key in ("read_ocr_ms", "embedding_ms") if key in result},
             }
     for job in jobs:
         if job.job_type != "question_segmentation" or not job.started_at:

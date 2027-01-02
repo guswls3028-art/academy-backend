@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import Case, CharField, Count, Exists, F, Max, OuterRef, Q, Subquery, Value, When
-from django.db.models.functions import Coalesce, NullIf
+from django.db.models.functions import Coalesce
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
@@ -230,15 +230,6 @@ def _submitted_at(rows):
     return latest.isoformat() if latest else None
 
 
-def _school_name(student):
-    current = {
-        "ELEMENTARY": student.elementary_school,
-        "MIDDLE": student.middle_school,
-        "HIGH": student.high_school,
-    }.get(student.school_type)
-    return current or student.high_school or student.middle_school or student.elementary_school or ""
-
-
 def _serialize_score(row):
     score = serialize_reported_score(row)
     if row.status == DIRECT_ENTRY_STATUS:
@@ -284,7 +275,7 @@ def term_detail(tenant, student, term, *, staff=False):
         **term.as_dict(),
         "student_id": student.pk,
         "student_name": student.name,
-        "school": _school_name(student),
+        "school": student.current_school_name,
         "grade": student.grade,
         "status": "submitted" if files or (rows and not required) else "missing",
         "require_evidence": required,
@@ -357,7 +348,7 @@ def save_direct_scores(tenant, student, user, term, subjects):
 
 
 def _filterable_students(tenant):
-    # Mirror _school_name for rows with a missing current school or a previous school.
+    # Mirror Student.current_school_name, including when the current school is blank.
     current = Case(
         When(school_type="ELEMENTARY", then="elementary_school"),
         When(school_type="MIDDLE", then="middle_school"),
@@ -365,11 +356,8 @@ def _filterable_students(tenant):
         output_field=CharField(),
     )
     return _active_students(tenant).annotate(
-        report_school=Coalesce(
-            NullIf(current, Value("")), NullIf("high_school", Value("")),
-            NullIf("middle_school", Value("")), "elementary_school", Value(""),
-        ),
-        report_class=Coalesce("high_school_class", Value("")),
+        report_school=Coalesce(current, Value("")),
+        report_class=Coalesce(Case(When(school_type="HIGH", then="high_school_class")), Value("")),
         report_grade=Coalesce("grade", Value(0)),
     )
 
@@ -426,10 +414,7 @@ def roster_query(tenant, term, filters):
 
 def roster_page(tenant, term, roster, search=None, status=None, *, require_evidence=False):
     if search:
-        roster = roster.filter(
-            Q(name__icontains=search) | Q(elementary_school__icontains=search)
-            | Q(middle_school__icontains=search) | Q(high_school__icontains=search)
-        )
+        roster = roster.filter(Q(name__icontains=search) | Q(report_school__icontains=search))
     if status:
         roster = roster.filter(report_submitted=status == "submitted")
     requests = _term_requests(tenant, term).filter(recipient_id=OuterRef("user_id"))

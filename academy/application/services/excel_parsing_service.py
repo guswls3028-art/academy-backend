@@ -850,6 +850,8 @@ def _parse_student_worksheet(
             "school": school,
             "grade": grade,
             "school_type": school_type,
+            # Creation may infer a default level; a blank cell must not change an existing profile.
+            "_school_type_supplied": bool(_cell_str(row, col.get("school_type"))),
             "schoolClass": _cell_str(row, col.get("school_class")),
             "major": _cell_str(row, col.get("major")),
             "memo": _cell_str(row, col.get("memo")),
@@ -1048,6 +1050,7 @@ class ExcelParsingService:
                     password_mode=password_mode,
                     parent_initial_password=parent_initial_password,
                     parent_initial_password_mode=parent_initial_password_mode,
+                    existing_student_mode=payload.get("existing_student_mode", "keep"),
                     on_row_progress=_row_progress if on_progress else None,
                     source_job_id=str(job_id),
                 )

@@ -93,6 +93,23 @@ class SchoolReportCollectionTests(TestCase):
             **{"source": "school_exam", **term, **metrics},
         )
 
+    def test_level_change_never_selects_a_student_by_an_older_school_or_class(self):
+        student = self.student
+        student.school_type, student.high_school, student.high_school_class = "MIDDLE", "이전고", "구반"
+        student.save(update_fields=["school_type", "high_school", "high_school_class"])
+
+        def roster(**filters):
+            return self.call("school-report-roster", self.teacher, query={**TERM, **filters}).data
+
+        self.assertEqual(self.get_own().data["school"], "")
+        for filters in (dict(search="이전고"), dict(school="이전고"), dict(school_class="구반")):
+            self.assertEqual(roster(**filters)["results"], [])
+        student.middle_school = "현재중"
+        student.save(update_fields=["middle_school"])
+        self.assertEqual(self.get_own().data["school"], "현재중")
+        entry, = roster(search="현재중")["results"]
+        self.assertEqual((entry["school"], entry["school_class"]), ("현재중", ""))
+
     def test_student_save_reload_staff_detail_and_legacy_evidence_preserved(self):
         legacy = self.evidence_score()
         saved = self.put([{**MATH, "grade_rank": 3, "grade_scale": "five"}, KOREAN])

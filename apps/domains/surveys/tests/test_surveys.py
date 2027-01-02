@@ -67,6 +67,15 @@ class SurveyJourneyTests(TestCase):
         force_authenticate(request, user=user or self.teacher)
         return view.as_view()(request, **kwargs)
 
+    def test_student_choices_use_only_the_current_school_after_a_level_change(self):
+        self.student.school_type, self.student.high_school = "MIDDLE", "이전고"
+        self.student.save(update_fields=["school_type", "high_school"])
+        for value in ("", "현재중"):
+            self.student.middle_school = value
+            self.student.save(update_fields=["middle_school"])
+            selected, = self.call(views.SurveyStudentChoicesView, data={"search": self.student.name}).data["results"]
+            self.assertEqual(selected["school"], value)
+
     def draft(self, **values):
         data = {"title": "보강 시간 조사", "kind": "general", "audience": {"mode": "all"}, "questions": [{"id": "time", "label": "시간", "type": "single_choice", "required": True, "options": ["토요일", "일요일"]}], **values}
         response = self.call(views.SurveyListView, "post", data)

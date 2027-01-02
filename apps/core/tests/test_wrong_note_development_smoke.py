@@ -173,7 +173,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
         ):
             login(http, tenant, "ymath-qa-teacher", password)
             jobs = verify_excel_roster(http, tenant, seal, *pair)
-        self.assertEqual(len(set(jobs)), 5)
+        self.assertEqual(len(set(jobs)), 6)
         self.assertFalse(storage)
 
     host = "127.0.0.1"

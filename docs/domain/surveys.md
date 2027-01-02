@@ -18,7 +18,7 @@
 
 `/api/v1/surveys/` 아래에 목록/생성, `student-choices/`, `{id}/` 조회/수정, `{id}/publish/`, `{id}/close/`, `{id}/responses/`, `{id}/statistics/`, `{id}/export/`, `students/{student_id}/responses/`를 둔다. 학생은 `student/`, `student/{id}/`, `student/{id}/response/`(PUT)를 사용한다.
 
-목록은 `offset`(0..100000)·`limit`(1..100, 기본30)을 검증한다. 교직원 목록은 제목·상태, 응답 목록과 CSV는 `response_status=all|answered|unanswered` 및 학생 이름 검색을 지원한다. 직원의 학생 검색은 이름 기준 최대100명이다.
+목록은 `offset`(0..100000)·`limit`(1..100, 기본30)을 검증한다. 교직원 목록은 제목·상태, 응답 목록과 CSV는 `response_status=all|answered|unanswered` 및 학생 이름 검색을 지원한다. 직원의 학생 검색은 이름 기준 최대100명이다. 학교명은 [학생 명부](student-creation.md)의 현재 학교급을 따른다.
 
 생성 요청은 학원별 UUID `creation_key`로 중복 저장을 방지한다. 수정/배포/마감은 `expected_version`, 응답은 `answers`, `attachment_ids`, `score_submission_ids`, `expected_version`을 받는다. 최초 응답 버전은0, 저장 후1이다. 동일 응답 재전송은 마감 후에도 기존 성공 결과를 돌려주며 변경·오래된 버전은409다.
 

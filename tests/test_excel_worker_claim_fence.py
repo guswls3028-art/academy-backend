@@ -77,6 +77,78 @@ class ExcelWorkerClaimTests(_ExcelClaimFixtures, TestCase):
         self.assertEqual(result["created"], 1)
         self.assertFalse(Path(self.storage.download_to_path.call_args.args[2]).exists())
 
+    def test_workbook_school_level_matches_on_creation_and_opt_in_update(self):
+        from openpyxl import Workbook
+
+        def run(rows):
+            book = Workbook()
+            book.active.append(["이름", "학생전화번호", "학부모전화번호", "학교명", "학교유형", "학년"])
+            for row in rows:
+                book.active.append(row)
+            self.storage.download_to_path.side_effect = lambda bucket, key, path: book.save(path)
+            job, claim, _ = self._job()
+            result = ExcelParsingService(self.storage).run(
+                job.job_id, self.payload, expected_locked_at=claim.claim_locked_at,
+            )
+            job.refresh_from_db()
+            self.assertEqual(job.status, "DONE")
+            self.assertEqual(result["failed"], [])
+            return result
+
+        original = [
+            ["기존중등", "01090007101", "01090007201", "가상고", "고등", 1],
+            ["기존초등", "01090007102", "01090007202", "가상고", "고등", 1],
+        ]
+        self.assertEqual(run(original)["created"], 2)
+        students = Student.objects.filter(tenant=self.tenant)
+        identities = dict(students.values_list("pk", "user_id"))
+        rows = [
+            [*original[0][:3], "고양중학교", None, 2],
+            [*original[1][:3], "중앙", "초등", 5],
+            ["신규중등", "01090007103", "01090007203", "고양중학교", None, 2],
+            ["신규초등", "01090007104", "01090007204", "중앙", "초등", 5],
+        ]
+        self.payload["existing_student_mode"] = "update"
+        changed = run(rows)
+        self.assertEqual(changed["created"], 2)
+        self.assertEqual({item["student_id"] for item in changed["updated"]}, set(identities))
+        self.assertEqual(students.count(), 4)
+        self.assertEqual(dict(students.filter(pk__in=identities).values_list("pk", "user_id")), identities)
+        for name, _, _, school, _, grade in rows:
+            with self.subTest(name=name):
+                student = students.get(name=name)
+                self.assertEqual(student.grade, grade)
+                self.assertEqual(student.school_type, "ELEMENTARY" if grade == 5 else "MIDDLE")
+                self.assertEqual(student.elementary_school if grade == 5 else student.middle_school, school)
+
+    def test_profile_update_and_result_commit_together_and_retry_is_safe(self):
+        service = ExcelParsingService(self.storage)
+
+        def run(job, claim):
+            with self._parser():
+                return service.run(job.job_id, self.payload, expected_locked_at=claim.claim_locked_at)
+
+        created, initial, _ = self._job()
+        run(created, initial)
+        student = Student.objects.get(tenant=self.tenant)
+        self.rows[0]["grade"] = 2
+        kept, claim, _ = self._job()
+        self.assertEqual(run(kept, claim)["duplicates"][0]["student_id"], student.pk)
+        self.payload["existing_student_mode"] = "update"
+        job, claim, _ = self._job()
+        with patch("academy.adapters.db.django.repositories_ai.DjangoAIJobRepository.mark_done", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "excel_job_atomic_completion_failed"):
+                run(job, claim)
+        student.refresh_from_db()
+        self.assertEqual(student.grade, 1)
+        self.assertFalse(AIResultModel.objects.filter(job=job).exists())
+        result = run(job, claim)
+        self.assertEqual(result["updated"], [{"student_id": student.pk, "row": 2, "name": student.name}])
+        self.assertNotIn("credentials", result)
+        student.refresh_from_db()
+        self.assertEqual((student.grade, student.pending_account_notice_origin_id), (2, created.job_id))
+        self.assertEqual(AIResultModel.objects.get(job=job).payload["updated"], result["updated"])
+
     def test_old_handler_preserves_input_and_new_claim_can_finish_normally(self):
         job, old, started = self._job()
         new = prepare_ai_job(DjangoUnitOfWork(), job_id=job.job_id, receipt_handle="new", tier="basic", payload=self.payload, job_type=job.job_type, tenant_id=str(self.tenant.id), source_domain="tools", worker_id="qa-tools-new", lease_seconds=60, now=started + timedelta(seconds=61))

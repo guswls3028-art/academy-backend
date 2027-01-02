@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
@@ -167,14 +168,7 @@ def _validate_school_level(
         raise StudentImportRowError("허용되지 않는 학년입니다.")
 
 
-def normalize_import_row(
-    *,
-    tenant,
-    raw: dict[str, Any],
-    student_first: bool,
-    valid_school_types: frozenset[str],
-    custom_field_definitions=None,
-) -> _NormalizedImportRow:
+def _import_contacts(raw: dict[str, Any], *, student_first: bool) -> tuple[str, str, str | None]:
     name = str(raw.get("name") or "").strip()
     if not name:
         raise StudentImportRowError("학생 이름은 필수입니다.")
@@ -193,7 +187,18 @@ def normalize_import_row(
         except StudentIdentityError as exc:
             raise StudentImportRowError(next(iter(exc.detail.values()))) from exc
     phone = canonical_student_phone(phone=phone, parent_phone=parent_phone)
+    return name, parent_phone, phone
 
+
+def normalize_import_row(
+    *,
+    tenant,
+    raw: dict[str, Any],
+    student_first: bool,
+    valid_school_types: frozenset[str],
+    custom_field_definitions=None,
+) -> _NormalizedImportRow:
+    name, parent_phone, phone = _import_contacts(raw, student_first=student_first)
     school_val = str(raw.get("school") or "").strip() or None
     school_type, elementary_school, high_school, middle_school = normalize_school_from_name(
         school_val,
@@ -496,7 +501,7 @@ def _lock_import_batch_users(*, tenant, rows, valid_school_types, custom_field_d
     return lock_import_accounts(tenant, identities, parent_phones={i[1] for i in identities if i[1]})
 
 
-def lock_import_accounts(tenant, identities, *, parent_phones):
+def lock_import_accounts(tenant, identities, *, parent_phones, matched_student_ids=None):
     """After the tenant gate, lock identities and all affected users before Student rows."""
     from .registration_approval import lock_registration_identities
 
@@ -511,13 +516,107 @@ def lock_import_accounts(tenant, identities, *, parent_phones):
     # Avoid an OR expression per cell. Only exact family pairs contribute locks.
     matches = student_repo.student_filter_tenant(tenant).filter(
         Q(phone__in=phones) | Q(name__in={n for n, _ in families}, parent_phone__in={p for _, p in families}),
-    ).values_list("name", "parent_phone", "phone", "user_id", "parent__user_id")
-    for name, parent, phone, student_user_id, parent_user_id in matches:
+    ).values_list("pk", "name", "parent_phone", "phone", "user_id", "parent__user_id")
+    for pk, name, parent, phone, student_user_id, parent_user_id in matches:
         if phone in phones or (name, parent) in families:
+            if matched_student_ids is not None:
+                matched_student_ids.add(pk)
             user_ids.update({student_user_id, parent_user_id} - {None})
     return set(get_user_model().objects.select_for_update().filter(
         Q(tenant=tenant) | Q(tenant__isnull=True), pk__in=user_ids,
     ).order_by("pk").values_list("pk", flat=True))
+
+
+def _plan_profile_updates(tenant, rows, *, student_first):
+    """Match against the roster before creation. Never let file order decide an update."""
+    lock_student_creation_tenant_reference(tenant_id=tenant.pk)
+    contacts = {}
+    targets = {}
+    for index, raw in enumerate(rows, 1):
+        try:
+            contacts[index] = _import_contacts(
+                raw if isinstance(raw, dict) else {}, student_first=student_first,
+            )
+        except StudentImportRowError as exc:
+            targets[index] = exc
+
+    matched_ids = set()
+    locked_users = lock_import_accounts(
+        tenant, [(*key, "") for key in contacts.values()], matched_student_ids=matched_ids,
+        parent_phones={parent for _, parent, _ in contacts.values() if parent},
+    )
+    # Lock only exact matches, in stable order, after the batch's account locks.
+    candidates = student_repo.student_filter_tenant(tenant).filter(
+        pk__in=matched_ids, deleted_at__isnull=True,
+    ).only("name", "tenant_id", "phone", "parent_phone", "school_type", "grade").order_by("pk").select_for_update()
+    by_phone, by_family = defaultdict(set), defaultdict(set)
+    for student in candidates:
+        if student.phone:
+            by_phone[student.phone].add(student)
+        if student.parent_phone:
+            by_family[student.name, student.parent_phone].add(student)
+
+    matches = {
+        index: by_phone.get(phone, set()) | by_family.get((name, parent), set())
+        for index, (name, parent, phone) in contacts.items()
+    }
+    occurrences = Counter(student.pk for group in matches.values() for student in group)
+    for index, group in matches.items():
+        if not group:
+            continue  # Ordinary creation or restoration.
+        if len(group) != 1:
+            targets[index] = StudentImportRowError("여러 학생과 일치합니다. 이름과 전화번호를 확인해 주세요.")
+            continue
+        student = next(iter(group))
+        name, parent, phone = contacts[index]
+        if (name != student.name or (parent and parent != student.parent_phone)
+                or (phone and phone != student.phone)):
+            targets[index] = StudentImportRowError("기존 학생의 이름 또는 전화번호와 다릅니다. 학생 정보를 확인해 주세요.")
+        elif occurrences[student.pk] > 1:
+            targets[index] = StudentImportRowError("파일에 같은 학생이 여러 번 있습니다. 한 행으로 합쳐 주세요.")
+        else:
+            targets[index] = student
+    return targets, locked_users
+
+
+def _update_import_profile(*, tenant, student, row, locked_user_ids, **options):
+    from .profile import STRING_LIMITS, StudentProfileUpdateError, update_student_profile
+
+    # A parser default (HIGH or an inferred grade-only level) is not an edit.
+    if not row.get("_school_type_supplied", bool(row.get("school_type"))):
+        row = {**row, "school_type": student.school_type}
+    profile = normalize_import_row(tenant=tenant, raw=row, **options).student_data
+    if not is_valid_grade(profile["school_type"], profile["grade"] or student.grade):
+        raise StudentImportRowError("학교급에 맞는 학년을 함께 입력해 주세요.")
+    if profile["school_type"] != "HIGH" and any(
+        str(row.get(key) or "").strip() for key in ("high_school_class", "schoolClass", "major")
+    ):
+        raise StudentImportRowError("반과 계열은 고등학생만 입력할 수 있습니다.")
+    patch = {}
+    for key in ("elementary_school", "middle_school", "high_school", "high_school_class",
+                "major", "grade", "gender", "memo"):
+        value = profile[key]
+        if value is None or value == "":
+            continue
+        limit = STRING_LIMITS.get(key)
+        if limit and len(value) > limit:
+            raise StudentImportRowError("학교명·반은 100자, 계열은 50자까지 입력할 수 있습니다.")
+        patch[key] = value
+    if profile["school_type"] != student.school_type:
+        patch["school_type"] = profile["school_type"]
+    custom = {k: v for k, v in profile["custom_fields"].items() if v is not None}
+    if custom:
+        patch["custom_fields"] = custom
+    if not patch:
+        return ()
+    try:
+        return update_student_profile(
+            student=student, tenant=tenant, data=patch, allow_parent_phone_change=False,
+            locked_user_ids=locked_user_ids,
+        ).changed_fields
+    except StudentProfileUpdateError as exc:
+        detail = next(iter(exc.detail.values())) if isinstance(exc.detail, dict) else exc.detail
+        raise StudentImportRowError(detail) from exc
 
 
 def import_students_from_rows(
@@ -531,6 +630,7 @@ def import_students_from_rows(
     on_row_progress: Callable[[int, int], None] | None = None,
     source_job_id: str = "",
     locked_user_ids: set[int] | None = None,
+    existing_student_mode: Literal["keep", "update"] = "keep",
 ) -> dict:
     """
     Import parsed student rows without lecture enrollment.
@@ -541,6 +641,7 @@ def import_students_from_rows(
       "created_rows": [{"row", "name", "student_id"}],
       "failed": [{"row", "name", "error", "conflict_student_id"?}],
       "duplicates": [{"row", "name", "student_id"}],
+      "updated": [{"row", "name", "student_id"}],  # opt-in only
       "restored": [{"row", "name", "student_id"}],
       "total": int,
       "processed_by": "worker",
@@ -566,7 +667,15 @@ def import_students_from_rows(
     valid_school_types = student_import_valid_school_types(tenant)
     student_first = jsw_enabled(tenant)
     custom_field_definitions = active_custom_field_definitions(tenant)
-    if locked_user_ids is None:
+    updated: list[dict[str, Any]] = []
+    targets = {}
+    if existing_student_mode == "update":
+        if locked_user_ids is not None or not transaction.get_connection().in_atomic_block:
+            raise RuntimeError("Profile updates require a dedicated atomic roster import")
+        targets, locked_user_ids = _plan_profile_updates(tenant, students_data, student_first=student_first)
+    elif existing_student_mode != "keep":
+        raise ValueError("기존 학생 정보 처리 방식을 확인해 주세요.")
+    elif locked_user_ids is None:
         locked_user_ids = _lock_import_batch_users(
             student_first=student_first, tenant=tenant, rows=students_data, valid_school_types=valid_school_types,
             custom_field_definitions=custom_field_definitions,
@@ -589,6 +698,20 @@ def import_students_from_rows(
             continue
 
         try:
+            target = targets.get(row_index)
+            if isinstance(target, StudentImportRowError):
+                raise target
+            if target is not None:
+                changed = _update_import_profile(
+                    tenant=tenant, student=target, row=row, locked_user_ids=locked_user_ids,
+                    student_first=student_first, valid_school_types=valid_school_types,
+                    custom_field_definitions=custom_field_definitions,
+                )
+                (updated if changed else duplicates).append({
+                    "row": display_row, "name": display_name, "student_id": target.pk,
+                })
+                continue
+
             row_password = password_policy.password_for_row(row)
             row_user_ids = set(locked_user_ids) if locked_user_ids is not None else None
             resolved = resolve_student_import_row(
@@ -667,7 +790,7 @@ def import_students_from_rows(
                 "student_id": resolved.student.id,
             })
 
-    if not created_students and not failed and not duplicates and not restored and total > 0:
+    if not (created_students or failed or duplicates or restored or updated) and total > 0:
         logger.error(
             "[student_import] ALL students skipped: total=%s skipped_empty=%s",
             total,
@@ -688,6 +811,8 @@ def import_students_from_rows(
         "total": total,
         "processed_by": "worker",
     }
+    if existing_student_mode == "update":
+        result["updated"] = updated
     if random_credentials:
         result["credentials"] = random_credentials
     return result
@@ -761,12 +886,7 @@ def resolve_student_import_conflicts(
                 continue
 
             if action == "restore":
-                existing_school = (
-                    deleted_student.elementary_school
-                    or deleted_student.middle_school
-                    or deleted_student.high_school
-                    or ""
-                )
+                existing_school = deleted_student.current_school_name
                 restoration_row = {
                     "name": deleted_student.name,
                     "parent_phone": deleted_student.parent_phone,
@@ -781,6 +901,14 @@ def resolve_student_import_conflicts(
                     "memo": deleted_student.memo,
                     **student_data,
                 }
+                # A legacy name may imply another level today. Validate the grade
+                # against the stored level without reclassifying an unchanged school.
+                keep_school = (
+                    (restoration_row["school"] or "") == existing_school
+                    and restoration_row["school_type"] == deleted_student.school_type
+                )
+                if keep_school:
+                    restoration_row["school"] = None
                 normalized = normalize_import_row(
                     tenant=tenant,
                     student_first=student_first,
@@ -788,6 +916,9 @@ def resolve_student_import_conflicts(
                     valid_school_types=valid_school_types,
                     custom_field_definitions=custom_field_definitions,
                 )
+                if keep_school:
+                    normalized.restore_data.pop("school")
+                    normalized.restore_data.pop("school_type")
                 with transaction.atomic():
                     restored_result = restore_student(
                         deleted_student,

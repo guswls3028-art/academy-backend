@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from apps.core.models import Tenant
 from apps.core.models.user import user_internal_username
-from apps.domains.students.models import Student
+from apps.domains.students.models import Student, StudentCustomFieldDefinition
 from apps.domains.students.services import import_students_from_rows
 from apps.domains.students.services.identity import derive_student_omr_code
 
@@ -203,6 +203,86 @@ class StudentImportIdentityTests(TestCase):
                 },
                 before[student.id],
             )
+
+    def test_partial_update_keeps_blank_and_unrelated_fields_and_only_issues_new_credentials(self):
+        args = dict(name="가학생", phone="01031000001", parent_phone="01032000001")
+        student = self._student(**args)
+        peer = self._student(tenant=self.other_tenant, **args)
+        sibling = self._student(name="나학생", phone=None, parent_phone=student.parent_phone)
+        StudentCustomFieldDefinition.objects.create(tenant=self.tenant, label="점수", key="score", field_type="number")
+        StudentCustomFieldDefinition.objects.create(tenant=self.tenant, label="상담", key="note")
+        student.custom_fields = {"score": 5, "note": "유지", "archived": "이전 항목"}
+        student.memo, student.high_school_class, student.major = "기존", "3반", "자연"
+        student.save(update_fields=["custom_fields", "memo", "high_school_class", "major"])
+        before = Student.objects.filter(pk=student.pk).values().get()
+        user_before = User.objects.filter(pk=student.user_id).values().get()
+        rows = [
+            dict(args, _excel_row=9, grade=2, school="테스트고", memo="  ", gender="F",
+                 _extra_columns={"점수": "0", "상담": " "}, is_managed=False, ps_number="ignored"),
+            dict(name=sibling.name, parent_phone=sibling.parent_phone, memo="추가", _excel_row=12),
+        ]
+        params = dict(tenant_id=self.tenant.pk, password_mode="random", students_data=rows)
+        kept = import_students_from_rows(**params)
+        self.assertNotIn("updated", kept)
+        self.assertEqual(len(kept["duplicates"]), 2)
+        self.assertEqual(Student.objects.filter(pk=student.pk).values().get(), before)
+        rows.append(dict(name="신규", parent_phone="01032000004", phone="01031000004"))
+        result = import_students_from_rows(**params, existing_student_mode="update")
+        self.assertEqual(result["failed"], [])
+        self.assertEqual([r["row"] for r in result["updated"]], [9, 12])
+        self.assertEqual([r["name"] for r in result["credentials"]], ["신규"])
+        self.assertEqual(result["created"], 1)
+        expected = dict(before, grade=2, high_school="테스트고", gender="F",
+                        custom_fields={"score": 0, "note": "유지", "archived": "이전 항목"})
+        self.assertEqual(Student.objects.filter(pk=student.pk).values().get(), expected)
+        self.assertEqual(User.objects.filter(pk=student.user_id).values().get(), user_before)
+        peer.refresh_from_db()
+        sibling.refresh_from_db()
+        self.assertEqual((peer.grade, peer.custom_fields, sibling.memo), (1, {}, "추가"))
+        retried = import_students_from_rows(**params, existing_student_mode="update")
+        self.assertEqual((retried["updated"], len(retried["duplicates"])), ([], 3))
+        self.assertNotIn("credentials", retried)
+
+    def test_update_rejects_mismatches_repeated_targets_and_invalid_fields_without_partial_writes(self):
+        first = self._student(name="가학생", phone="01031000001", parent_phone="01032000001")
+        second = self._student(name="나학생", phone="01031000002", parent_phone="01032000002")
+        StudentCustomFieldDefinition.objects.create(tenant=self.tenant, label="점수", key="score", field_type="number")
+        row = dict(name=first.name, parent_phone=first.parent_phone, phone=first.phone, grade=3, memo="변경")
+        cases = [
+            [dict(row, name=second.name, parent_phone=second.parent_phone)],
+            [dict(row, name="다른이름")], [dict(row, parent_phone="01032000003")],
+            [dict(row, phone="01031000003")], [row, dict(row, phone=None, memo="중복")],
+            [dict(row, phone=None), row], [dict(row, _extra_columns={"점수": "오류"})],
+            [dict(row, school="장" * 101 + "고")],
+        ]
+        for rows in cases:
+            with self.subTest(rows=rows):
+                result = import_students_from_rows(
+                    tenant_id=self.tenant.pk, students_data=rows, password_mode="random", existing_student_mode="update",
+                )
+                self.assertEqual(len(result["failed"]), len(rows))
+                self.assertEqual(result["updated"], [])
+                self.assertEqual(result["created"], 0)
+                self.assertEqual(Student.objects.filter(tenant=self.tenant, grade=1, memo__isnull=True).count(), 2)
+
+    def test_update_uses_current_level_when_blank_and_preserves_grade_unless_supplied(self):
+        student = self._student(name="초등학생", phone=None, parent_phone="01032000001")
+        student.school_type, student.elementary_school, student.grade = "ELEMENTARY", "테스트초", 5
+        student.save(update_fields=["school_type", "elementary_school", "grade"])
+        row = dict(name=student.name, parent_phone=student.parent_phone, _school_type_supplied=False, school_type="HIGH")
+        for fields, expected in [({"memo": "추가"}, ("ELEMENTARY", 5)),
+                                 ({"grade": 6}, ("ELEMENTARY", 6)),
+                                 ({"school": "테스트중"}, ("ELEMENTARY", 6)),
+                                 ({"school": "테스트중", "grade": 1}, ("MIDDLE", 1))]:
+            result = import_students_from_rows(
+                tenant_id=self.tenant.pk, students_data=[dict(row, **fields)], existing_student_mode="update",
+                password_mode="phone_last4",
+            )
+            student.refresh_from_db()
+            self.assertEqual(len(result["failed"]), int(fields == {"school": "테스트중"}))
+            self.assertEqual((student.school_type, student.grade), expected)
+            self.assertEqual((student.memo, student.elementary_school), ("추가", "테스트초"))
+        self.assertEqual(student.middle_school, "테스트중")
 
     def test_phone_match_wins_without_mutating_a_distinct_name_parent_candidate(self):
         by_phone = self._student(
