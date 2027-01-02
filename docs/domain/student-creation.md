@@ -108,6 +108,9 @@ ELEMENTARY/MIDDLE/HIGH를 읽는다. 명시한 유형 오타는 행 오류다.
 학교명·유형이 모두 비면 4~6학년은 초등으로 판별하고 나머지는 기존 HIGH 기본값을
 유지한다. 이름만으로 학교급을 구분할 수 없는 초등 1~3학년은 유형을 적는다.
 학교명 끝의 ‘초’는 중앙초처럼 중·고 글자가 앞에 있어도 초등으로 처리한다.
+학생 목록에서 학교명이 없어도 `school_type`과 `grade`로 찾을 수 있다. 학교명 검색은
+초등도 포함하며 `elementary_school`, `middle_school`, `high_school` 필터는 각 이름의
+부분 일치로 현재 학원의 목록을 좁힌다(`test_student_list_ordering.py`).
 미리보기와 등록 결과가 일치하는지, 실패 행 재등록과 타 학원 분리, 개별 등록 후
 수정과 범위 오류 보존은 `test_student_import_followup.py`에서 확인한다.
 화면 흐름은 [학생 등록](https://github.com/guswls3028-art/academy-frontend/blob/main/docs/USER-GUIDE-ADMIN.md)을 참조한다.
