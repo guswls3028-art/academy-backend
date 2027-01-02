@@ -1,3 +1,4 @@
+from .qna_trash import QnaTrashEntry
 from .scope_node import ScopeNode
 from .post import (
     PostEntity,
@@ -24,6 +25,7 @@ from .resources import ResourceFolder, ResourceRead, ResourceUse
 
 __all__ = [
     "ScopeNode",
+    "QnaTrashEntry",
     "PostEntity",
     "PostMapping",
     "PostTemplate",

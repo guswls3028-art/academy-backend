@@ -48,7 +48,9 @@ class QnaReplyImageTests(TestCase):
         request = getattr(self.factory, method)(path, data=data, format="multipart" if method == "post" else "json")
         force_authenticate(request, user or self.staff)
         request.tenant = tenant or self.tenant
-        return PostViewSet.as_view({method: action})(request, pk=self.post.id, **kwargs)
+        if action not in ("list_qna_trash", "restore_qna"):
+            kwargs["pk"] = self.post.id
+        return PostViewSet.as_view({method: action})(request, **kwargs)
 
     def post_photos(self, content="", files=None, user=None, tenant=None):
         return self.request("post", "photo_reply", self.photo_path, user, {
@@ -98,12 +100,30 @@ class QnaReplyImageTests(TestCase):
             original_name="question.png", content_type="image/png",
         )
         deleted = self.request("delete", "destroy", f"/api/v1/community/posts/{self.post.id}/")
-        self.assertEqual(deleted.status_code, 502)
-        self.assertEqual(deleted.data["deleted"]["attachments"], 2)
-        self.assertFalse(PostReplyAttachment.objects.filter(pk=photo["id"]).exists())
-        self.assertEqual(set(SubmissionStorageCleanupIntent.objects.filter(
-            tenant=self.tenant,
-        ).values_list("object_key", flat=True)), {photo_key, question_file.r2_key})
+        self.assertEqual(deleted.status_code, 204)
+        self.assertTrue(PostReplyAttachment.objects.filter(pk=photo["id"], r2_key=photo_key).exists())
+        self.assertTrue(PostAttachment.objects.filter(pk=question_file.pk).exists())
+        self.assertFalse(SubmissionStorageCleanupIntent.objects.filter(tenant=self.tenant).exists())
+        self.assertEqual(self.request("get", "replies", self.replies_path, self.student_user).status_code, 404)
+        self.restore_photos("question", 1)
+        restored = self.request("get", "replies", self.replies_path, self.student_user)
+        self.assertEqual(restored.data[0]["attachments"], [photo])
+        self.assertEqual(self.request("get", "retrieve", self.replies_path).data["attachments"][0]["id"], question_file.pk)
+        notification.return_value.assert_called_once()
+        upload.assert_called_once()
+
+    def restore_photos(self, kind, replies):
+        path = "/api/v1/community/posts/qna-trash/"
+        [item] = self.request("get", "list_qna_trash", path).data["results"]
+        self.assertEqual(item["kind"], kind)
+        self.assertEqual(item["attachment_count"], 2)
+        self.assertEqual(item["reply_count"], replies)
+        self.assertNotIn("download_url", str(item))
+        self.assertNotIn("r2_key", str(item))
+        response = self.request(
+            "post", "restore_qna", f"{path}{item['id']}/restore/", entry_id=str(item["id"]),
+        )
+        self.assertEqual(response.status_code, 200, response.data)
 
     @patch("apps.domains.community.api.views._reply_images.upload_fileobj_to_r2_storage")
     def test_corrupt_file_never_creates_a_reply(self, upload):
@@ -140,8 +160,12 @@ class QnaReplyImageTests(TestCase):
         notification.return_value.assert_called_once()
 
         deleted = self.request("delete", "reply_detail", f"{self.replies_path}{reply.id}/", reply_id=reply.id)
-        self.assertEqual(deleted.status_code, 502)
-        self.assertEqual(deleted.data["code"], "community_storage_cleanup_pending")
-        self.assertEqual(deleted.data["deleted"]["attachments"], 2)
+        self.assertEqual(deleted.status_code, 204)
         self.assertFalse(PostReply.objects.filter(post=self.post).exists())
-        self.assertFalse(PostReplyAttachment.objects.exists())
+        self.assertEqual(PostReplyAttachment.objects.count(), 2)
+        self.assertEqual(self.post_photos(content="풀이를 확인해 주세요.", files=files()).status_code, 409)
+        self.assertEqual(self.request("get", "retrieve", self.replies_path).data["replies_count"], 0)
+        self.restore_photos("reply", 0)
+        self.assertEqual(self.request("get", "retrieve", self.replies_path).data["replies_count"], 1)
+        self.assertEqual(self.post_photos(content="풀이를 확인해 주세요.", files=files()).status_code, 200)
+        notification.return_value.assert_called_once()

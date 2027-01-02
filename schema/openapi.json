@@ -19144,6 +19144,22 @@
         ],
         "type": "object"
       },
+      "QnaRestored": {
+        "properties": {
+          "post_id": {
+            "type": "integer"
+          },
+          "reply_id": {
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "post_id",
+          "reply_id"
+        ],
+        "type": "object"
+      },
       "QnaStudentLectures": {
         "properties": {
           "lectures": {
@@ -19170,6 +19186,70 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "QnaTrashItem": {
+        "properties": {
+          "attachment_count": {
+            "type": "integer"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "description": "question 또는 reply",
+            "type": "string"
+          },
+          "post_id": {
+            "type": "integer"
+          },
+          "preview": {
+            "type": "string"
+          },
+          "reply_count": {
+            "type": "integer"
+          },
+          "reply_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_count",
+          "deleted_at",
+          "id",
+          "kind",
+          "post_id",
+          "preview",
+          "reply_count",
+          "reply_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "QnaTrashPage": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/QnaTrashItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "results"
         ],
         "type": "object"
       },
@@ -40197,11 +40277,103 @@
         ]
       }
     },
+    "/api/v1/community/posts/qna-trash/": {
+      "get": {
+        "description": "Post CRUD. tenant from request. list: ?node_id= or admin list.",
+        "operationId": "community_posts_qna_trash_retrieve",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QnaTrashPage"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/posts/qna-trash/{entry_id}/restore/": {
+      "post": {
+        "description": "Post CRUD. tenant from request. list: ?node_id= or admin list.",
+        "operationId": "community_posts_qna_trash_restore_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QnaRestored"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "community"
+        ]
+      }
+    },
     "/api/v1/community/posts/{id}/": {
       "delete": {
         "description": "학생/학부모는 현재 학생 컨텍스트의 본인 글만 삭제 가능.",
         "operationId": "community_posts_destroy",
         "parameters": [
+          {
+            "description": "질문을 삭제하기 전 확인한 답변 번호(예시 ids:3,9)",
+            "in": "query",
+            "name": "expected_reply_version",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "description": "Post을 식별하는 고유한 정수 값.",
             "in": "path",

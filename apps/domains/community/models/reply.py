@@ -1,10 +1,16 @@
 from django.db import models
 from apps.core.models import Tenant
+from .qna_trash import VisibleContentManager
 from .post import PostEntity
 
 
 class PostReply(models.Model):
     """PostEntity(예: QNA)에 대한 답변. tenant 필수."""
+    objects = VisibleContentManager()
+    all_objects = models.Manager()
+    trash = models.ForeignKey(
+        "community.QnaTrashEntry", null=True, editable=False, related_name="+", on_delete=models.RESTRICT,
+    )
     tenant = models.ForeignKey(
         Tenant,
         on_delete=models.CASCADE,

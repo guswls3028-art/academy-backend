@@ -36,7 +36,7 @@ from apps.domains.community.selectors import (
     get_posts_by_type_for_tenant,
     get_post_counts_by_node,
 )
-from apps.domains.community.services import CommunityService
+from apps.domains.community.services import CommunityService, qna_trash
 from apps.domains.community.services.qna_assignments import QnaRouting, create_routed_question
 from apps.domains.community.models import PostEntity, PostReply, PostAttachment, PostLike, PostReplyLike, CommunityReport, CommunityUserBlock, CommunityNotification
 from apps.core.permissions import TenantResolvedAndMember
@@ -119,6 +119,9 @@ class PostViewSet(viewsets.ModelViewSet):
             return Response({"detail": "권한이 없습니다."}, status=status.HTTP_403_FORBIDDEN)
         return super().update(request, *args, **kwargs)
 
+    @extend_schema(parameters=[
+        OpenApiParameter("expected_reply_version", str, description="질문을 삭제하기 전 확인한 답변 번호(예시 ids:3,9)"),
+    ])
     def destroy(self, request, *args, **kwargs):
         """학생/학부모는 현재 학생 컨텍스트의 본인 글만 삭제 가능."""
         try:
@@ -143,10 +146,43 @@ class PostViewSet(viewsets.ModelViewSet):
                         {"detail": "지원 문의 기록은 제출 후 삭제할 수 없습니다."},
                         status=status.HTTP_403_FORBIDDEN,
                     )
+                if instance.post_type == "qna":
+                    qna_trash.move_to_trash(request, instance)
+                    return Response(status=status.HTTP_204_NO_CONTENT)
                 deleted, intent_ids = delete_post_content(post=instance)
         except CommunityDeleteScopeError:
             return self._delete_scope_mismatch_response()
         return self._content_deleted_response(request.tenant.id, deleted, intent_ids)
+
+    @extend_schema(
+        parameters=[OpenApiParameter("page", int), OpenApiParameter("page_size", int)],
+        responses=inline_serializer(name="QnaTrashPage", fields={
+            "count": serializers.IntegerField(),
+            "results": inline_serializer(name="QnaTrashItem", many=True, fields={
+                "id": serializers.IntegerField(), "kind": serializers.CharField(help_text="question 또는 reply"),
+                "post_id": serializers.IntegerField(), "reply_id": serializers.IntegerField(allow_null=True),
+                "title": serializers.CharField(), "preview": serializers.CharField(allow_blank=True),
+                "deleted_at": serializers.DateTimeField(), "attachment_count": serializers.IntegerField(),
+                "reply_count": serializers.IntegerField(),
+            }),
+        }),
+    )
+    @action(detail=False, methods=["get"], url_path="qna-trash")
+    def list_qna_trash(self, request):
+        page = parse_query_int(request.query_params, "page", default=1, min_value=1, max_value=1000000)
+        size = parse_query_int(request.query_params, "page_size", default=20, min_value=1, max_value=100)
+        return Response(qna_trash.list_trash(request, page, size))
+
+    @extend_schema(request=None, parameters=[
+        OpenApiParameter("entry_id", int, location=OpenApiParameter.PATH),
+    ], responses=inline_serializer(name="QnaRestored", fields={
+        "post_id": serializers.IntegerField(), "reply_id": serializers.IntegerField(allow_null=True),
+    }))
+    @action(detail=False, methods=["post"], url_path=r"qna-trash/(?P<entry_id>[0-9]{1,19})/restore")
+    def restore_qna(self, request, entry_id=None):
+        if not 0 < int(entry_id) < 2**63:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(qna_trash.restore(request, int(entry_id)))
 
     @staticmethod
     def _delete_scope_mismatch_response():
@@ -730,6 +766,13 @@ class PostViewSet(viewsets.ModelViewSet):
             serializer.validated_data["content"] = sanitize_html(
                 serializer.validated_data["content"]
             )
+        if serializer.instance.post_type == "qna":
+            # A stale serializer must never clear a trash marker or publish a private thread.
+            serializer.instance = get_object_or_404(
+                PostEntity.objects.select_for_update(), tenant=request.tenant, pk=serializer.instance.pk, post_type="qna",
+            )
+            if serializer.validated_data.get("post_type", "qna") != "qna":
+                raise ValidationError({"post_type": "질문을 다른 게시판으로 변경할 수 없습니다."})
         if serializer.instance.post_type in ("notice", "materials"):
             # A concurrent edit to the body must not revert a newer folder selection.
             current = get_object_or_404(
@@ -1092,10 +1135,8 @@ class PostViewSet(viewsets.ModelViewSet):
             # Serialize attachment batches per post. This makes a concurrent retry
             # wait until the first transaction can be reused or rolled back.
             with transaction.atomic():
-                PostEntity.objects.select_for_update().get(
-                    pk=post.pk,
-                    tenant=tenant,
-                )
+                if not PostEntity.objects.select_for_update().filter(pk=post.pk, tenant=tenant).exists():
+                    return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
                 existing_batch = list(
                     PostAttachment.objects.filter(
                         post=post,
@@ -1205,7 +1246,7 @@ class PostViewSet(viewsets.ModelViewSet):
             # Reacquire the same post lock before cleanup. A waiting retry either
             # uploads after cleanup, or commits first and makes us skip its key.
             with transaction.atomic():
-                PostEntity.objects.select_for_update().get(
+                PostEntity.all_objects.select_for_update().get(
                     pk=post.pk,
                     tenant=tenant,
                 )
@@ -1313,6 +1354,9 @@ class PostViewSet(viewsets.ModelViewSet):
                     return Response({"detail": "권한이 없습니다."}, status=status.HTTP_403_FORBIDDEN)
 
                 if request.method == "DELETE":
+                    if locked_post.post_type == "qna":
+                        qna_trash.move_to_trash(request, locked_post, reply)
+                        return Response(status=status.HTTP_204_NO_CONTENT)
                     deleted, intent_ids = delete_reply_content(post=locked_post, reply=reply)
                 else:
                     serializer = PostReplySerializer(

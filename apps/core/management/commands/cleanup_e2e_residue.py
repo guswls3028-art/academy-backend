@@ -207,7 +207,7 @@ class Command(BaseCommand):
 
         # 2. 커뮤니티 게시글 — title
         posts = [
-            p for p in PostEntity.objects.filter(tenant_id=tenant_id)
+            p for p in PostEntity.all_objects.filter(tenant_id=tenant_id)
             if matches_residue(p.title or "")
         ]
 

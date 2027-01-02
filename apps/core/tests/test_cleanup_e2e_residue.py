@@ -67,6 +67,19 @@ class CleanupE2EResidueTests(TestCase):
             stdout=StringIO(),
         )
 
+    def test_trash_does_not_hide_explicit_qa_residue_from_exact_cleanup(self):
+        from django.apps import apps
+
+        posts = apps.get_model("community", "PostEntity")
+        entries = apps.get_model("community", "QnaTrashEntry")
+        for title in ["[E2E-123456] Smoke question", "Keep this question"]:
+            post = posts.objects.create(tenant=self.tenant, post_type="qna", title=title)
+            entry = entries.objects.create(tenant=self.tenant, post=post, by_staff=True)
+            posts.objects.filter(tenant=self.tenant, pk=post.pk).update(trash=entry)
+        self.execute_cleanup()
+        self.assertEqual(posts.all_objects.get(tenant=self.tenant).title, "Keep this question")
+        self.assertEqual(entries.objects.get(tenant=self.tenant).pk, entry.pk)
+
     def test_fee_templates_delete_only_when_unreferenced(self):
         unreferenced = FeeTemplate.objects.create(
             tenant=self.tenant,

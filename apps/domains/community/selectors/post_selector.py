@@ -28,7 +28,7 @@ def _base_queryset(qs: QuerySet) -> QuerySet:
     return (
         qs
         .annotate(
-            replies_count=Count("replies", distinct=True),
+            replies_count=Count("replies", filter=Q(replies__trash__isnull=True), distinct=True),
             like_count_anno=Count("likes", distinct=True),
         )
         .select_related("created_by")

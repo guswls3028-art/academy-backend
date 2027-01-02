@@ -53,12 +53,12 @@ def student_activity_rank(*, tenant: Any, since: Any, my_score: int) -> tuple[in
         .annotate(
             pc=Count(
                 "post_entities",
-                filter=Q(post_entities__created_at__gte=since),
+                filter=Q(post_entities__created_at__gte=since, post_entities__trash__isnull=True),
                 distinct=True,
             ),
             rc=Count(
                 "post_replies",
-                filter=Q(post_replies__created_at__gte=since),
+                filter=Q(post_replies__created_at__gte=since, post_replies__trash__isnull=True),
                 distinct=True,
             ),
         )
@@ -82,12 +82,12 @@ def top_active_students_by_community_activity(*, tenant: Any, since: Any, limit:
         .annotate(
             post_count=Count(
                 "post_entities",
-                filter=Q(post_entities__created_at__gte=since),
+                filter=Q(post_entities__created_at__gte=since, post_entities__trash__isnull=True),
                 distinct=True,
             ),
             reply_count=Count(
                 "post_replies",
-                filter=Q(post_replies__created_at__gte=since),
+                filter=Q(post_replies__created_at__gte=since, post_replies__trash__isnull=True),
                 distinct=True,
             ),
         )
