@@ -78,6 +78,19 @@ def test_25_questions_use_five_calls_and_keep_original_text_and_per_image_usage(
         ]
 
 
+def test_prepared_miss_cannot_rebill_bytes_already_confirmed_in_this_job(adapter):
+    module, client = adapter
+    batch = module.ExamTextOCR(7)
+    ahead = batch.prepare(b"a")
+    for position, data in enumerate([b"a", b"b", b"c", b"d", b"e"]):
+        batch.add(position, data)
+    batch.add_prepared(5, ahead)
+    batch.add_prepared(6, (b"x", None))
+    assert batch.finish() == ["a", "b", "c", "d", "e", "a", "x"]
+    assert module._track_ocr_usage.call_count == module._ocr_cache_put.call_count == 6
+    assert client.batch_annotate_images.call_count == client.text_detection.call_count == 1
+
+
 def test_cache_gaps_duplicate_bytes_and_oversized_single_do_not_shift_numbers(adapter):
     module, client = adapter
     module._EXAM_BATCH_BYTES = 6

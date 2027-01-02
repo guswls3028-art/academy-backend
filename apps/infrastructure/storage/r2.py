@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 import logging
 from typing import Callable
 from urllib.parse import quote
@@ -38,6 +38,19 @@ def storage_request():
                 client.close()
             except Exception:
                 logging.getLogger(__name__).warning("R2_REQUEST_CLIENT_CLOSE_FAILED")
+
+
+def storage_read_context() -> Context:
+    """Borrow the current request's initialized client until its readers have joined.
+
+    Do not copy Django, tenant or database context into an I/O thread. The signing
+    caller owns the client and closes it after the readers exit.
+    """
+    ctx = Context()
+    clients = _request_clients.get()
+    if clients:
+        ctx.run(_request_clients.set, [clients[0]])
+    return ctx
 
 
 def _get_s3_client(*, timeout_seconds: int | None = None):

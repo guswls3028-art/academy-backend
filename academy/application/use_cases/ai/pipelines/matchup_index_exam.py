@@ -12,7 +12,10 @@ payload: {exam_id, tenant_id}
 from __future__ import annotations
 
 import logging
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
+from time import perf_counter
 from typing import Any, Callable, Dict
 
 from apps.shared.contracts.ai_job import AIJob
@@ -96,7 +99,9 @@ def run_matchup_index_exam(
         step_percent=0, tenant_id=tenant_id,
     )
 
+    started = perf_counter()
     texts, downloaded = _ocr_exam_questions(questions, job_id)
+    read_ocr_ms = round((perf_counter() - started) * 1000)
 
     record_progress(
         job_id, "ocr", 50,
@@ -113,7 +118,9 @@ def run_matchup_index_exam(
         step_percent=0, tenant_id=tenant_id,
     )
 
+    started = perf_counter()
     embeddings = _generate_embeddings_for_texts(texts, job_id)
+    embedding_ms = round((perf_counter() - started) * 1000)
 
     record_progress(
         job_id, "embedding", 80,
@@ -148,6 +155,8 @@ def run_matchup_index_exam(
         "exam_id": str(exam_id),
         "indexed": len(problems),
         "downloaded_images": downloaded,
+        "read_ocr_ms": read_ocr_ms,
+        "embedding_ms": embedding_ms,
     })
 
 
@@ -160,7 +169,9 @@ def _ocr_exam_questions(questions, job_id):
         return [""] * len(questions), 0
 
     try:
-        from apps.infrastructure.storage.r2 import generate_presigned_get_url_storage, storage_request
+        from apps.infrastructure.storage.r2 import (
+            generate_presigned_get_url_storage, storage_read_context, storage_request,
+        )
     except ImportError:
         logger.warning("R2 storage not available for exam indexing")
         return [""] * len(questions), 0
@@ -174,19 +185,26 @@ def _ocr_exam_questions(questions, job_id):
 
     batch = ExamTextOCR(len(questions))
     downloaded = 0
-    # Keep URL signing, OCR, cache access and tenant context on the job thread.
-    # Only one GET can run, overlapping recognition of the preceding image.
-    with storage_request(), requests.Session() as session:
-        def fetch(url, number):
+    # One slot owns one HTTP session and at most one pending image. Its only
+    # thread never signs URLs, records usage, writes caches or calls Vision.
+    width = min(4, len(questions))
+    with storage_request(), ExitStack() as stack:
+        slots = {}
+        pending = deque()
+
+        def fetch(session, url, number):
+            path = None
             try:
-                return download_to_tmp(download_url=url, job_id=job_id, session=session)
+                path = download_to_tmp(download_url=url, job_id=job_id, session=session)
+                return True, batch.prepare(path)
             except Exception as exc:
-                logger.warning("Exam image download failed Q%d (%s)", number, type(exc).__name__)
-                return None
+                logger.warning("Exam image read failed Q%d (%s)", number, type(exc).__name__)
+                return bool(path), None
             finally:
+                cleanup_tmp_for_path(path)
                 session.cookies.clear()
 
-        def schedule(pool, question):
+        def schedule(slot, question):
             key = question.get("image_key")
             if not key:
                 return None
@@ -195,37 +213,38 @@ def _ocr_exam_questions(questions, job_id):
             except Exception as exc:
                 logger.warning("Exam image signing failed Q%d (%s)", question["number"], type(exc).__name__)
                 return None
-            try:
-                return pool.submit(fetch, url, question["number"])
-            except RuntimeError:
-                # A failed thread start can leave an enqueued GET. Discard it before falling back.
-                pool.shutdown(wait=True, cancel_futures=True)
-                completed = Future()
-                completed.set_result(fetch(url, question["number"]))
-                return completed
 
-        pending = None
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                pending = schedule(pool, questions[0]) if questions else None
-                for i, question in enumerate(questions):
-                    local_path = pending.result() if pending is not None else None
-                    pending = None
-                    try:
-                        if i + 1 < len(questions):
-                            pending = schedule(pool, questions[i + 1])
-                        if local_path:
-                            downloaded += 1
-                            try:
-                                batch.add(i, local_path)
-                            except Exception as exc:
-                                logger.warning("Exam OCR failed Q%d (%s)", question["number"], type(exc).__name__)
-                    finally:
-                        cleanup_tmp_for_path(local_path)
-        finally:
-            # If recognition was interrupted, the next file can already be on disk.
-            if pending is not None and pending.done() and not pending.cancelled() and pending.exception() is None:
-                cleanup_tmp_for_path(pending.result())
+            if slot not in slots:
+                session = stack.enter_context(requests.Session())
+                pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="exam-read"))
+                slots[slot] = session, pool
+            session, pool = slots[slot]
+            if pool is not None:
+                try:
+                    return pool.submit(storage_read_context().run, fetch, session, url, question["number"])
+                except RuntimeError:
+                    # This slot has no other worker that can race a failed thread
+                    # start. Discard the queued task before synchronous recovery.
+                    pool.shutdown(wait=True, cancel_futures=True)
+                    slots[slot] = session, None
+            completed = Future()
+            completed.set_result(fetch(session, url, question["number"]))
+            return completed
+
+        for i in range(width):
+            pending.append(schedule(i, questions[i]))
+        for i, question in enumerate(questions):
+            current = pending.popleft()
+            received, prepared = current.result() if current else (False, None)
+            downloaded += int(received)
+            if prepared is not None:
+                try:
+                    batch.add_prepared(i, prepared)
+                except Exception as exc:
+                    logger.warning("Exam OCR failed Q%d (%s)", question["number"], type(exc).__name__)
+            del current, prepared
+            if i + width < len(questions):
+                pending.append(schedule(i % width, questions[i + width]))
         texts = batch.finish()
 
     return texts, downloaded
