@@ -10,7 +10,7 @@ from apps.domains.lectures.models import Session
 from apps.domains.students.models import Student
 
 
-def _workbook(current, previous=None, *, unnamed_style=False, extra=()):
+def _workbook(current, previous=None, *, unnamed_style=False, extra=(), school_column=False):
     from openpyxl import Workbook
 
     workbook = Workbook()
@@ -23,7 +23,7 @@ def _workbook(current, previous=None, *, unnamed_style=False, extra=()):
         if len(row) >= 5:
             headers.extend(["학교급", "학년"])
         if len(row) == 6:
-            headers.append("메모")
+            headers.append("학교명" if school_column else "메모")
         sheet.append(headers)
         sheet.append(row)
         if title == "현재":
@@ -194,8 +194,9 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
         member_ids.append(member.pk)
     require(member_ids[0] == member_ids[1], "Excel retry replaced a session membership")
     # Mixed roster, one review, one durable receipt. Never send a real QA notice.
-    combined = _workbook([name, "01000009764", None], unnamed_style=True,
-                         extra=(["합성통합등록", "01000009766", None], current, ["잘못된번호", "123", None]))
+    combined = _workbook([name, "01000009764", None, "초등", 6, None], unnamed_style=True, school_column=True,
+                         extra=(["합성통합등록", "01000009766", None, None, 2, "고양중학교"],
+                                current, ["잘못된번호", "123", None]))
     fields = {"lecture": enrollment.lecture_id}
     reviewed = upload("students/course-import-preview/", "students", combined, fields)["course_preview"]
     preview_id = receipts[-1]
@@ -208,6 +209,12 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
     require(registered["created"] == 1 and registered["course_registration"]["enrolled_count"] == 2
             and registered["course_registration"]["request_id"] == preview_id, "Combined roster import failed")
     new_id = registered["created_rows"][0]["student_id"]
+    middle = api(http, "GET", f"students/{new_id}/")
+    require(middle["school_type"] == "MIDDLE" and middle["grade"] == 2
+            and middle["middle_school"] == "고양중학교" and not middle["high_school"]
+            and Student.objects.filter(tenant=tenant, pk=new_id, school_type="MIDDLE", grade=2,
+                                       middle_school="고양중학교", high_school__isnull=True).exists(),
+            "School level did not survive course review and registration")
     persisted = api(http, "GET", f"students/excel_job_status/{preview_id}/")
     require(persisted["result"]["course_preview"]["confirmed_job_id"] == receipts[-1], "Lost confirmation link")
     notice = api(http, "GET", "enrollments/registration-notices/",

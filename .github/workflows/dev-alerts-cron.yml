@@ -1,5 +1,5 @@
 # ==============================================================================
-# /dev 콘솔 운영 알림 cron — check_dev_alerts (5분 주기).
+# /dev 콘솔 수동 점검. 5분·매시 2분 예약은 AWS EventBridge에서만 시작한다.
 #
 # 룰: 사용자 5xx·화면 오류·문제 신고 / 만료 D-3 / 결제·worker 운영 위험 / 미답변 BUG/FB
 # 단일 운영자 구독을 검증하고 문의 내용은 암호화해 실행자에게 전달한다.
@@ -13,9 +13,6 @@
 name: Dev Alerts Cron
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
-    - cron: "2 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -62,6 +59,10 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN_FOR_ECR_BUILD }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Serialize manual runs with the AWS clock
+        id: lease
+        run: python3 scripts/v1/dev_alert_clock/clock_state.py acquire
+
       - name: Resolve InService API instance
         id: instance
         run: |
@@ -89,7 +90,6 @@ jobs:
         env:
           DRY_RUN_INPUT: ${{ github.event.inputs.dry_run }}
           FULL_RULES_INPUT: ${{ github.event.inputs.full_rules }}
-          SCHEDULE_EXPRESSION: ${{ github.event.schedule }}
         run: |
           INSTANCE_ID="${{ steps.instance.outputs.id }}"
           DRY_RUN="${DRY_RUN_INPUT:-false}"
@@ -100,9 +100,6 @@ jobs:
               exit 1
             fi
           done
-          if [ "$SCHEDULE_EXPRESSION" = "2 * * * *" ]; then
-            FULL_RULES=true
-          fi
 
           # 검증에 실패한 latest alias는 실행하지 않는다. 저장소의 마지막
           # complete/successful release manifest가 가리키는 digest만 허용한다.
@@ -197,3 +194,7 @@ jobs:
           ECR_IMAGE: ${{ steps.run.outputs.mail_image }}
           ACADEMY_MAIL_SUBSCRIPTION_SHA256: ${{ vars.ACADEMY_MAIL_SUBSCRIPTION_SHA256 }}
         run: /usr/bin/python3 scripts/v1/send_developer_mail.py
+
+      - name: Release the manual clock lease
+        if: always() && steps.lease.outcome == 'success'
+        run: python3 scripts/v1/dev_alert_clock/clock_state.py release

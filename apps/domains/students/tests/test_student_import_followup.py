@@ -102,6 +102,43 @@ class StudentImportResultContractTests(TestCase):
             ("HIGH", 3, None, None),
         ])
 
+    def test_school_suffix_and_explicit_level_survive_course_review_and_import(self):
+        from apps.support.students.course_plan import normalize_rows
+
+        Program.objects.update_or_create(
+            tenant=self.tenant, defaults={"feature_flags": {"school_level_mode": "elementary_middle"}},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schools.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(["이름", "학부모전화번호", "학교급", "학교명", "학년"])
+            sheet.append(["정식명", "01070000001", "고등", "고양중학교", 2])
+            sheet.append(["약칭", "01070000002", "", "고려중", 3])
+            sheet.append(["영재반", "01070000003", "초등", "중앙", 5])
+            sheet.append(["고등제외", "01070000004", "", "중동고", 1])
+            workbook.save(path)
+            rows, _ = parse_student_excel_file(str(path))
+
+        self.assertEqual([row["school_type"] for row in rows], ["MIDDLE", "MIDDLE", "ELEMENTARY", "HIGH"])
+        accepted, excluded, _ = normalize_rows(self.tenant, rows, [])
+        self.assertEqual([item.row for item in accepted], [2, 3, 4])
+        self.assertEqual([item["row"] for item in excluded], [5])
+        self.assertFalse(Student.objects.filter(tenant=self.tenant).exists())
+        kwargs = dict(tenant_id=self.tenant.id, students_data=rows, initial_password="chosen-student")
+        result = import_students_from_rows(**kwargs)
+        self.assertEqual(result["created"], 3)
+        self.assertEqual([item["row"] for item in result["failed"]], [5])
+        rows[0].update(school="다른초", school_type="ELEMENTARY")
+        self.assertEqual(len(import_students_from_rows(**kwargs)["duplicates"]), 3)
+        self.assertEqual(list(Student.objects.filter(tenant=self.tenant).order_by("id").values_list(
+            "school_type", "grade", "middle_school", "elementary_school", "high_school",
+        )), [
+            ("MIDDLE", 2, "고양중학교", None, None),
+            ("MIDDLE", 3, "고려중", None, None),
+            ("ELEMENTARY", 5, None, "중앙", None),
+        ])
+
     def test_staff_creates_and_edits_elementary_without_expanding_elementary_middle(self):
         admin = _staff(tenant=self.tenant, username="school-admin")
         factory = APIRequestFactory()

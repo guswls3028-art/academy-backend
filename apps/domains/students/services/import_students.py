@@ -906,6 +906,14 @@ def resolve_student_import_conflicts(
                     "memo": deleted_student.memo,
                     **student_data,
                 }
+                # A legacy name may imply another level today. Validate the grade
+                # against the stored level without reclassifying an unchanged school.
+                keep_school = (
+                    (restoration_row["school"] or "") == existing_school
+                    and restoration_row["school_type"] == deleted_student.school_type
+                )
+                if keep_school:
+                    restoration_row["school"] = None
                 normalized = normalize_import_row(
                     tenant=tenant,
                     student_first=student_first,
@@ -913,6 +921,9 @@ def resolve_student_import_conflicts(
                     valid_school_types=valid_school_types,
                     custom_field_definitions=custom_field_definitions,
                 )
+                if keep_school:
+                    normalized.restore_data.pop("school")
+                    normalized.restore_data.pop("school_type")
                 with transaction.atomic():
                     restored_result = restore_student(
                         deleted_student,
