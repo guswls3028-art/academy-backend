@@ -41,9 +41,48 @@ rollback·변경 후 재조회 조건을 따른다. 특히 OMR 정답표가 없�
 
 ## 0. 사용자 오류 및 운영 상태 점검
 
-`Dev Alerts Cron`은 사용자 오류 신호를 5분마다, 결제·worker 등 전체 운영 룰을
-매시 2분에 평가하도록 예약된다. GitHub 스케줄은 지연될 수 있으므로 실제 평가
-주기는 workflow 실행시각과 `cron.check_dev_alerts` 감사 로그로 확인한다.
+서울 리전의 EventBridge 규칙 `academy-v1-dev-alerts-fast`는 5분마다 사용자 오류와
+메시징 상태를, `academy-v1-dev-alerts-full`은 매시 2분에 전체 규칙을 점검한다.
+2027-01-02 GitHub 예약이 4시간 16분 29초 동안 생성되지 않은 사례가 있어
+예약 시작을 AWS로 옮겼다. [GitHub 예약 지연 안내](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows)와
+[EventBridge 예약 규칙](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-rule-schedule.html)을 참고한다.
+GitHub `Dev Alerts Cron`은 main에서 명시한 수동 실행에만 사용한다. 예약 시각과 실제
+완료 시각은 다를 수 있다. Lambda 로그 `/aws/lambda/academy-v1-dev-alerts`의 UTC slot과
+release, SSM 숫자 출력, 운영 감사 `cron.check_dev_alerts`의 실제 성공 시각과
+`dry_run=false`, `rules`를 대조한다. 시각 비교 시 한국 시간으로 맞춘다.
+수동·모의 실행은 자동 주기 증거에서 제외한다.
+
+V1이 검증 성공 manifest를 main에 올린 뒤 API digest와 Git SHA만 기존 DynamoDB
+잠금 테이블의 전용 행 `__dev_alerts_release_v1__`에 복제한다. Lambda는 이 행을
+읽기만 하며 운영 API 그룹의 Healthy/InService 한 대에 고정 SSM 문서만 실행한다.
+ECR 승격 결과와 복제본이 다르면 실행을 중단한다. 태그는 대조에만 쓰며 이미지
+선택에 사용하지 않는다. 마지막 성공 manifest와 복제 단계를 함께 확인한다.
+수동 실행과 예약 모두 `__dev_alerts_lease_v1__`의 조건부 잠금을 사용한다.
+처리한 예약 시각은 보존하고 중복·역순 실행은 생략한다. 중단된 잠금은 10분 뒤에
+회수할 수 있다. 지연 이벤트를 일괄 재생하거나 잠금을 직접 삭제하지 않는다.
+
+**설치·갱신과 장애 복구**
+
+1. 담당자는 배포 대기열과 잠금, 마지막 V1의 운영 검증 및 manifest 복제를 확인한다.
+   API 변경 없이도 실행자·메일 어댑터·고정 SSM 스크립트 변경 시 같은 절차로 재배포한다.
+   Linux에서 `python3.12 scripts/v1/dev_alert_clock/bundle.py clock.zip`으로 패키지를
+   검증하고 출력된 SHA-256을 보관한다. 단위·계약 검사는 `tests/test_dev_alert_clock.py`,
+   `tests/test_dev_alert_infrastructure.py`와 운영자 메일 검사를 사용한다.
+2. 승인된 운영 계정, 최신 clean main과 검증된 패키지에서
+   `python -B scripts/v1/dev_alert_clock/deploy.py paused --sha256 <검증한 SHA-256>`을
+   실행한다. CloudFormation은 비공개 패키지 저장소, 최소 권한 실행 역할, 고정 문서,
+   함수, 비활성 규칙과 경보를 관리한다. 도구는 공용 배포 잠금과 source freshness를
+   확인한다. 같은 도구에 `live`를 지정하면 실제 발송·예약 없는 전체 점검과 구독 및
+   봉인된 합성 문의 검증을 통과한 뒤 두 규칙을 활성화한다.
+3. 실제 두 종류의 성공 로그·감사와 `Academy/DevAlerts`의 `FastSuccess`,
+   `FullSuccess`를 확인한다. 두 경보가 OK일 때만 같은 도구의 `monitored`로
+   기존 운영 SNS 경보를 켠다. 각 주기 두 구간 연속 성공 신호가 없으면 누락으로
+   처리한다. 예약·권한·실행기 자체의 장애도 관측한다. 경보를 수동 해제하지 않는다.
+4. 장애 시 규칙의 대상과 상태, Lambda 오류·호출, API 가용 상태, digest와 승격 기록,
+   잠금과 메일 대기·완료 기록을 대조한다. 실패한 단계만 복구한다. 잘못된 배포는
+   `paused`로 중단하고 검증된 소스를 정상 PR로 복원해 위 절차를 반복한다.
+   대기 중인 메일과 과제 복구 기록은 유지한다. 새 예약을 병행하거나 이미 처리한
+   안내를 재발송하지 않는다.
 
 크론은 성공한 릴리스 manifest의 API digest가 호스트에 있으면 그대로 실행한다.
 새 digest이거나 로컬 이미지가 정리됐으면 ECR 인증 후 해당 digest를 받는다.
@@ -120,26 +159,29 @@ PDF 정리·푸시·메일 등록과 발송을 생략하고 알림 규칙을 평
 
 운영 AWS의 서울 리전 `academy-ops-alerts`에 본인의 확인된 이메일 구독만 있는지
 확인하고, 백엔드 저장소 변수 `ACADEMY_DEVELOPER_MAIL`을 `enabled`로 켠다.
-기존 인프라 경보와 배포 실패 알림도 이 주제를 쓴다. 구독 변경 전 발송을 끄고
+기존 인프라 경보와 배포 실패 알림도 이 주제를 쓴다. 저장소 변수는 수동 실행에서 직접 읽고
+AWS 예약은 배포 시 Lambda에 복사한 스위치와 고정값을 사용한다. 변수만 바꾸면 AWS 예약에는
+반영되지 않는다. 구독 변경 전 두 경로의 발송을 끄고 AWS 쪽도 paused로 전환한 뒤
 진행 중인 실행이 끝날 때까지 기다린다. 다른 수신처를 공유하지 않는다.
 확인된 운영자 구독 ARN의 SHA-256 소문자 16진수(UTF-8, 줄바꿈 제외)를 저장소 변수
 `ACADEMY_MAIL_SUBSCRIPTION_SHA256`에 설정한다. 주소나 ARN 자체는 기록하지 않는다.
 실행자의 `sns:ListSubscriptionsByTopic`은 해당 주제에만 허용한다. 상세 메일 발행 직전
 단 하나의 확정 email 구독과 고정값이 일치하지 않으면 발행·완료 처리를 중단한다.
-구독 상태와 권한을 복구한 뒤 다시 켠다. 변수 제거 시 기존 건수 전용 방식으로 복귀한다.
+구독 상태와 권한을 복구한 뒤 AWS 설정을 다시 반영하고 검증한다. 수동 실행에서만
+고정값 제거 시 건수 전용 방식으로 복귀한다. AWS 예약은 건수만 있어도 구독을 검증한다.
 발송 중지 중에도 대기 기록은 보존된다. 구독이 해지되거나 반송되면 SNS 접수만으로
 수신을 보장할 수 없다.
 
-검증된 API 이미지가 최대 500개까지 15분 동안 예약하고 main 실행자가 OIDC로 발행한다.
+검증된 API 이미지가 최대 500개까지 15분 동안 예약하고 예약은 Lambda 실행 역할, 수동은 main 실행자가 OIDC로 발행한다.
 본문 합계는 14,000바이트 이내로 묶는다. 매 실행의 임시 공개키로 본문을 봉인하고
-실행자 메모리에서만 열어 발행 명령의 표준 입력으로 넘긴다. SSM과 실행 로그에
+실행자 메모리에서만 열어 SNS SDK 또는 수동 발행 명령의 표준 입력으로 넘긴다. SSM과 실행 로그에
 고객 원문을 출력하지 않는다. API 인스턴스에 발행 권한을 추가하지 않는다. 이전 이미지는
 건수만 발행하고 명령이 없으면 발행을 생략한다. 배포 후 발송과 구독 고정을 켜고
 `dry_run=true`로 실행하면 구독 검증과 합성 문의의 연락처 표시, 인증번호 가림,
 봉인·복호화·본문 조립을 확인한다.
 실제 예약·발행·완료 기록은 하지 않는다.
 SNS 접수 성공 후에만 해당 예약에 완료 시각을 기록한다. 완료 응답이 유실되면
-같은 예약의 완료 기록만 재시도한다. 처리 실패는 `Dev Alerts Cron` 실패로 드러난다.
+같은 예약의 완료 기록만 재시도한다. 처리 실패는 Lambda 또는 수동 실행 실패로 드러난다.
 연속 실패 시 해당 실행의 전달 단계, 활성 구독, 발행 권한, API 상태를 확인한다.
 미완료 예약은 만료 후 다음 정상 실행이 회수한다. 발행 성공 직후 장애로 완료 기록이
 남지 않으면 같은 안내가 다시 올 수 있다. 수신 확인은 메일함의 실제 도착으로 판정한다.

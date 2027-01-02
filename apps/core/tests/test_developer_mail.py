@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from datetime import timedelta
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.core.management import call_command
@@ -15,6 +15,7 @@ from django.utils import timezone
 from apps.core.management.commands import check_dev_alerts as alerts
 from apps.core.models import DeveloperMailEvent, LandingConsultRequest, OpsAuditLog, Tenant
 from apps.core.services import developer_mail as mail
+from apps.core.services.developer_mail_content import seal_details
 from apps.core.services.platform_inbox import (
     SUPPORT_REMINDER_ACK, acknowledge_support_reminder, platform_inbox_summary,
 )
@@ -347,3 +348,83 @@ class CronMailAdapterTests(SimpleTestCase):
         self.assertTrue(all(call.args[0] == "ssm" for call in aws.call_args_list))
         with self.assertRaises(ValueError):
             sender.deliver(self.target[0], self.target[1] + " invalid")
+
+    def test_mail_output_requires_one_complete_result_without_echoing_stdout(self):
+        parse = sender.parse_mail_output
+        result = 'ACADEMY_MAIL={"ack":2}'
+        self.assertEqual(parse(f"noise\n{result}\r\n", "--ack receipt"), {"ack": 2})
+        self.assertEqual(parse("ACADEMY_MAIL=legacy", "--claim"), {})
+        for bad in (None, "", "noise", "ignored " + result, result + "\n" + result,
+                    result + "\n ACADEMY_MAIL={}", "ACADEMY_MAIL=private", "ACADEMY_MAIL=[]",
+                    'ACADEMY_MAIL={"private":', result + "truncated"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "^Invalid developer mail command output$"):
+                parse(bad, "--claim")
+        for operation in ("--probe", "--ack receipt"):
+            with self.assertRaises(RuntimeError):
+                parse("ACADEMY_MAIL=legacy", operation)
+
+
+class LambdaCronMailAdapterTests(SimpleTestCase):
+    target = CronMailAdapterTests.target
+    topic = "arn:aws:sns:ap-northeast-2:000000000000:academy-ops-alerts"
+
+    def setUp(self):
+        subscription = {"TopicArn": self.topic, "SubscriptionArn": self.topic + ":operator", "Protocol": "email"}
+        pin = hashlib.sha256(subscription["SubscriptionArn"].encode()).hexdigest()
+        self.enterContext(patch.dict(os.environ, ACADEMY_MAIL_SUBSCRIPTION_SHA256=pin))
+        self.enterContext(patch.object(sender, "aws", side_effect=AssertionError("Unexpected CLI call")))
+        self.transport = Mock(spec=["command", "subscriptions", "publish"])
+        self.transport.subscriptions.return_value = {"Subscriptions": [subscription]}
+        self.transport.publish.return_value = {"MessageId": "accepted"}
+        self.batch = {"claim": uuid4().hex, "counts": {"contact": 1}}
+
+    def test_lambda_counts_only_checks_pin_and_retries_only_ack(self):
+        self.transport.command.side_effect = [self.batch, RuntimeError("lost ack"), {"ack": 1}]
+        sender.deliver(*self.target, transport=self.transport)
+        self.assertEqual([c[0] for c in self.transport.mock_calls],
+                         ["command", "subscriptions", "publish", "command", "command"])
+        self.transport.subscriptions.assert_called_once_with(self.topic)
+        self.transport.publish.assert_called_once_with(self.topic, *sender.render(self.batch["counts"]))
+        first, ack, retry = self.transport.command.call_args_list
+        self.assertEqual(first.args, (*self.target, "--claim"))
+        self.assertTrue(first.kwargs["public_key"])
+        self.assertEqual(ack.args, (*self.target, "--ack " + self.batch["claim"]))
+        self.assertEqual(ack, retry)
+
+    def test_lambda_requires_pin_and_rejects_mismatch_without_publish_or_ack(self):
+        for invalid in ("", "bad"):
+            with patch.dict(os.environ, ACADEMY_MAIL_SUBSCRIPTION_SHA256=invalid), self.assertRaises(RuntimeError):
+                sender.deliver(*self.target, transport=self.transport)
+        self.transport.command.assert_not_called()
+        self.transport.command.return_value = self.batch
+        with patch.dict(os.environ, ACADEMY_MAIL_SUBSCRIPTION_SHA256="0" * 64), self.assertRaises(RuntimeError):
+            sender.deliver(*self.target, transport=self.transport)
+        self.transport.command.assert_called_once()
+        self.transport.publish.assert_not_called()
+
+    def test_lambda_sealed_mail_never_acknowledges_missing_publish_receipt(self):
+        def claim(instance, image, operation, *, public_key):
+            self.assertEqual(operation, "--claim")
+            details = [["contact", "2000-01-01 00:00", "기능 문의", "강의 개설 방법"]]
+            return {**self.batch, "sealed": seal_details(public_key, self.batch["claim"], details)}
+
+        self.transport.command.side_effect = claim
+        self.transport.publish.return_value = {}
+        with self.assertRaisesRegex(RuntimeError, "Missing SNS publish receipt"):
+            sender.deliver(*self.target, transport=self.transport)
+        self.transport.command.assert_called_once()
+        self.transport.subscriptions.assert_called_once_with(self.topic)
+        self.transport.publish.assert_called_once()
+        self.assertIn("강의 개설 방법", self.transport.publish.call_args.args[2])
+
+    def test_lambda_probe_checks_subscription_without_claim_or_publish(self):
+        def probe(instance, image, operation, *, public_key):
+            self.assertEqual(operation, "--probe")
+            with patch.dict(os.environ, ACADEMY_MAIL_PUBLIC_KEY=public_key):
+                return run_mail(operation)
+
+        self.transport.command.side_effect = probe
+        sender.deliver(*self.target, probe=True, transport=self.transport)
+        self.transport.subscriptions.assert_called_once_with(self.topic)
+        self.transport.command.assert_called_once()
+        self.transport.publish.assert_not_called()
