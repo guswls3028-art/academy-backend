@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from apps.billing.adapters.toss_payments import TossPaymentsClient, resolve_card_company
 from apps.billing.models import BillingKey, BillingProfile
+from apps.billing.services import enrollment
 from apps.billing.services.billing_key_crypto import (
     BillingKeyCryptoError,
     decrypt_billing_key,
@@ -195,7 +196,7 @@ def list_billing_keys(tenant_id: int) -> QuerySet:
     )
 
 
-def issue_billing_key(tenant_id: int, auth_key: str) -> BillingKey:
+def issue_billing_key(tenant_id: int, auth_key: str, *, enrollment_state=None, customer_key=None) -> BillingKey:
     """
     새 빌링키를 발급한다.
 
@@ -219,7 +220,10 @@ def issue_billing_key(tenant_id: int, auth_key: str) -> BillingKey:
             ) from exc
         with transaction.atomic():
             _lock_card_mutation_scope(tenant_id)
+            terms = enrollment.lock_terms(tenant_id, enrollment_state) if enrollment_state else None
             profile = BillingProfile.objects.select_for_update().get(pk=profile.pk)
+            if enrollment_state and profile.provider_customer_key != customer_key:
+                raise enrollment.EnrollmentConflict("카드 등록 정보가 변경되었습니다. 다시 시작해 주세요.")
             active_keys = list(
                 BillingKey.objects.select_for_update()
                 .filter(tenant_id=tenant_id, is_active=True)
@@ -292,6 +296,8 @@ def issue_billing_key(tenant_id: int, auth_key: str) -> BillingKey:
                 card_number_masked=card_number,
                 is_active=True,
             )
+            if terms:
+                enrollment.activate(*terms, billing_key)
     except BillingCredentialUnavailable as exc:
         _record_card_security_failure(
             tenant_id=tenant_id,
@@ -352,8 +358,8 @@ def issue_billing_key(tenant_id: int, auth_key: str) -> BillingKey:
         ) from exc
 
     logger.info(
-        "Billing key issued for tenant %s: %s (%s)",
-        tenant_id, billing_key.card_number_masked, billing_key.card_company,
+        "Billing key issued for tenant %s: id=%s",
+        tenant_id, billing_key.pk,
     )
     return billing_key
 
@@ -392,6 +398,7 @@ def deactivate_billing_key_from_webhook(provider_billing_key: str) -> str:
         billing_key.is_active = False
         billing_key.deactivated_at = timezone.now()
         billing_key.save(update_fields=["is_active", "deactivated_at", "updated_at"])
+        enrollment.card_removed(billing_key.tenant_id)
 
     logger.warning(
         "Billing key deactivated from provider webhook: tenant=%s key_id=%s",
@@ -487,6 +494,7 @@ def delete_billing_key(billing_key_id: int) -> bool:
             bk.is_active = False
             bk.deactivated_at = timezone.now()
             bk.save(update_fields=["is_active", "deactivated_at", "updated_at"])
+            enrollment.card_removed(tenant_id)
     except BillingCredentialUnavailable as exc:
         _record_card_security_failure(
             tenant_id=tenant_id,

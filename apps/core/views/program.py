@@ -155,6 +155,13 @@ class SubscriptionView(APIView):
         if not is_effective_staff(getattr(request, "user", None), tenant):
             return Response(payload)
 
+        if core_repo.membership_exists_staff(tenant=tenant, user=request.user, staff_roles=("owner",)):
+            from apps.billing.services import enrollment
+
+            payload["card_registration_available"] = enrollment.available(program)
+            payload["auto_billing_enrolled"] = enrollment.enrolled(program)
+            payload["has_saved_card"] = enrollment.has_saved_card(program)
+
         # monthly_price is a VAT-exclusive compatibility field.  The explicit
         # breakdown below is the canonical staff UI/consumer contract.
         monthly_amounts = program.monthly_amounts

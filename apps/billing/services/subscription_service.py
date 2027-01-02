@@ -244,6 +244,10 @@ def revoke_cancel(program_id: int) -> "Program":
         )
 
     for invoice in cancel_voided:
+        if program.billing_mode == "INVOICE_REQUEST" and invoice.billing_mode == "AUTO_CARD":
+            invoice.billing_mode = "INVOICE_REQUEST"
+            invoice.due_date = invoice.period_start + timedelta(days=15)
+            invoice.save(update_fields=["billing_mode", "due_date", "updated_at"])
         invoice.status = (
             "SCHEDULED"
             if invoice.billing_mode == "AUTO_CARD"
