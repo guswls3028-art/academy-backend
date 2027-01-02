@@ -7,7 +7,7 @@ from typing import Any, Mapping
 from django.db import IntegrityError, transaction
 
 from academy.adapters.db.django import repositories_students as student_repo
-from apps.core.models import TenantMembership
+from apps.core.models import OpsAuditLog, TenantMembership
 from apps.core.services.login_identifier import normalize_login_identifier
 from apps.support.students.lifecycle_dependencies import ensure_parent_account_for_student
 from apps.support.students.namespace_lock import (
@@ -179,6 +179,18 @@ def create_student_account(
                     origin_type=account_notice_origin_type,
                     origin_id=account_notice_origin_id,
                 )
+                # Provenance for a short-lived staff correction. A recent parent or
+                # an initialized legacy account is not necessarily a new login.
+                if must_change_password and password_hash is None:
+                    OpsAuditLog.objects.create(
+                        action="student.initial_accounts",
+                        target_tenant=tenant,
+                        target_user=user,
+                        payload={
+                            "student_id": student.pk,
+                            "parent_user_id": parent.user_id if parent and parent_result.user_created else None,
+                        },
+                    )
 
         except StudentInventoryNamespaceChanged as exc:
             if attempt < 2:

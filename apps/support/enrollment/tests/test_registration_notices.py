@@ -50,6 +50,17 @@ class RegistrationNoticesTests(APITestCase):
     def latest(self):
         return self.client.get("/api/v1/enrollments/registration-notices/", {"lecture": self.lecture.pk}, **self.headers)
 
+    def test_first_registration_skip_does_not_send_on_initial_correction(self):
+        from apps.support.students.account_notice_dependencies import correction_notice_state
+
+        reply = self.post(student_notice="skip", parent_notice="skip")
+        self.assertEqual(reply.status_code, 201)
+        self.student.refresh_from_db()
+        self.assertIsNone(self.student.pending_account_notice_since)
+        state = correction_notice_state(tenant_id=self.tenant.pk, student_ids=[self.student.pk],
+                                        since=self.student.created_at)
+        self.assertEqual(state, (set(), {(self.student.pk, "student"), (self.student.pk, "parent")}, set()))
+
     def test_first_registration_replay_skip_and_deliberate_duplicate(self):
         row = self.post(parent_notice="skip")
         self.assertEqual(row.status_code, 201, row.data)

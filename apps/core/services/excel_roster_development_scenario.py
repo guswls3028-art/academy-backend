@@ -57,6 +57,36 @@ def _verify_imported_pair(tenant, student_id, job_id):
             "Excel account notice does not match both logins")
 
 
+def _verify_initial_repair(http, tenant, student_id):
+    """Exercise the Tools-created accounts through the candidate staff and family APIs."""
+    import secrets
+    import requests
+    from apps.core.services.wrong_note_development_scenario import login
+    from apps.domains.students.services.account_notice import _decrypt
+
+    path = "students/repair_initial_passwords/"
+    values = {"student_ids": [student_id], "student_password": "0" + secrets.token_hex(6),
+              "parent_password": "0" + secrets.token_hex(6)}
+    preview = api(http, "POST", path, json=values)
+    require(not preview["applied"] and preview["eligible"] == 2 and preview["notices"] == 0,
+            "Initial credential preview scope mismatch")
+    commit = dict(values, preview_token=preview["preview_token"])
+    api(http, "POST", path, 409, json=dict(commit, parent_password=values["student_password"]))
+    saved = api(http, "POST", path, json=commit)
+    require(saved["applied"] and saved["eligible"] == 2 and saved["notices"] == 0, "Correction did not persist")
+    api(http, "POST", path, 409, json=commit)
+    student = Student.objects.select_related("user", "parent__user").get(tenant=tenant, pk=student_id)
+    for user, username, role in ((student.user, student.ps_number, "student"),
+                                 (student.parent.user, student.parent_phone, "parent")):
+        value = values[role + "_password"]
+        require(user.token_version == 1 and user.must_change_password
+                and _decrypt(getattr(student, f"pending_account_notice_{role}_password_ciphertext")) == value,
+                "Initial notice did not follow correction")
+        with requests.Session() as client:
+            login(client, tenant, username, value)
+            require(api(client, "GET", "core/me/")["id"] == user.pk, "Repaired login mismatch")
+
+
 def verify_excel_roster(http, tenant, seal, enrollment, peer):
     from django.db.models import Q
     from apps.domains.messaging.models import NotificationLog, ScheduledNotification
@@ -109,6 +139,8 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
             and Student.objects.filter(tenant=tenant, pk=student_id, parent__isnull=True).exists()
             and set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True)) == before | {student_id, paired_id},
             "Selected student did not persist in isolation")
+    _verify_imported_pair(tenant, paired_id, receipts[-1])
+    _verify_initial_repair(http, tenant, paired_id)
     _verify_imported_pair(tenant, paired_id, receipts[-1])
     require(deliveries() == initial_deliveries, "Excel import unexpectedly requested a notice")
 
