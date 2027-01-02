@@ -274,6 +274,8 @@ def _apply_restore_profile(student: Student, profile_data: dict[str, Any] | None
 
     has_school_data = "school" in profile_data or "school_type" in profile_data
     school_val = str(profile_data.get("school") or "").strip() or None
+    school_updates = {}
+    st = student.school_type
     if has_school_data:
         st, elementary_school, high_school, middle_school = normalize_school_from_name(
             school_val,
@@ -284,21 +286,14 @@ def _apply_restore_profile(student: Student, profile_data: dict[str, Any] | None
             "elementary_school": elementary_school,
             "high_school": high_school,
             "middle_school": middle_school,
-            "high_school_class": (
-                str(profile_data.get("high_school_class") or "").strip() or None
-                if st == "HIGH"
-                else None
-            ),
-            "major": (
-                str(profile_data.get("major") or "").strip() or None
-                if st == "HIGH"
-                else None
-            ),
         }
-        for field, value in school_updates.items():
-            if getattr(student, field) != value:
-                setattr(student, field, value)
-                changed.append(field)
+    for field in ("high_school_class", "major"):
+        if has_school_data or field in profile_data:
+            school_updates[field] = (str(profile_data.get(field) or "").strip() or None) if st == "HIGH" else None
+    for field, value in school_updates.items():
+        if getattr(student, field) != value:
+            setattr(student, field, value)
+            changed.append(field)
 
     grade_school_type = student.school_type or "HIGH"
     grade = _grade_value(profile_data.get("grade"), grade_school_type)

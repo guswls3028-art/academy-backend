@@ -53,36 +53,21 @@ def normalize_school_from_name(
     school_name: str | None,
     school_type_from_input: str | None = None,
 ) -> Tuple[SchoolType, str | None, str | None, str | None]:
-    """
-    학교명과 (선택) 입력된 학교 타입으로 반환:
-    (school_type, elementary_school, high_school, middle_school)
-
-    - 학교명 비어있음 → 모두 None, school_type은 입력값 또는 "HIGH".
-    - "초등학교" 또는 "초"(끝) → ELEMENTARY
-    - "고" 포함(숙명여고, 중동고) → HIGH
-    - "중" 포함(휘문중, XX중) → MIDDLE
-    - 둘 다 포함(중동고) → "고" 우선 HIGH.
-    """
+    """엑셀 검토와 같은 학교명 끝말을 우선하고, 모호하면 지정 학교급을 유지한다."""
     name = (school_name or "").strip() or None
-    default_type = (school_type_from_input or "HIGH").upper()
-    if default_type not in ALL_SCHOOL_TYPES:
-        default_type = "HIGH"
+    school_type = (school_type_from_input or "HIGH").upper()
+    if name and name.endswith(("초등학교", "초")):
+        school_type = "ELEMENTARY"
+    elif name and name.endswith(("중학교", "중")):
+        school_type = "MIDDLE"
+    elif name and name.endswith(("고등학교", "고")):
+        school_type = "HIGH"
+    elif school_type not in ALL_SCHOOL_TYPES:
+        school_type = "HIGH"
 
-    if not name:
-        return (default_type, None, None, None)
-
-    # "초등학교" 또는 이름 끝이 "초"
-    if "초등학교" in name or name.endswith("초"):
-        return ("ELEMENTARY", name, None, None)
-    # "고"가 있으면 고등(중동고, XX고등학교 등)
-    if "고" in name:
-        return ("HIGH", None, name, None)
-    if "중" in name:
-        return ("MIDDLE", None, None, name)
-
-    # 구분 불가 시 입력 타입으로
-    if default_type == "ELEMENTARY":
-        return ("ELEMENTARY", name, None, None)
-    if default_type == "HIGH":
-        return ("HIGH", None, name, None)
-    return ("MIDDLE", None, None, name)
+    return (
+        school_type,
+        name if school_type == "ELEMENTARY" else None,
+        name if school_type == "HIGH" else None,
+        name if school_type == "MIDDLE" else None,
+    )

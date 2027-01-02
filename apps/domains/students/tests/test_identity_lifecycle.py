@@ -1726,6 +1726,56 @@ class TestBulkRestoreFlow(TestCase):
         self.assertTrue(self.student.parent.user.check_password("teacher-selected-password"))
         send_notice_mock.assert_called_once()
 
+    def test_enrollment_restore_uses_school_suffix(self):
+        from apps.domains.students.services.lecture_enroll import get_or_create_student_for_lecture_enroll
+
+        student, created, restored = get_or_create_student_for_lecture_enroll(
+            self.tenant,
+            {"name": self.student.name, "parent_phone": self.student.parent_phone,
+             "phone": self.student.phone, "school": "고양중학교", "grade": 2},
+            "test1234",
+        )
+        self.assertTrue(restored)
+        self.assertFalse(created)
+        student.refresh_from_db()
+        self.assertEqual((student.school_type, student.middle_school, student.high_school, student.grade),
+                         ("MIDDLE", "고양중학교", None, 2))
+
+    def test_conflict_restore_preserves_unchanged_stored_school(self):
+        from apps.domains.students.services import resolve_student_import_conflicts
+
+        Student.objects.filter(pk=self.student.pk).update(
+            school_type="HIGH", high_school="고양중학교", grade=2, high_school_class="A", major="이과",
+        )
+        result = resolve_student_import_conflicts(
+            tenant=self.tenant, initial_password="test1234",
+            resolutions=[{"row": 2, "action": "restore", "student_id": self.student.pk,
+                          "student_data": {"memo": "메모만 변경"}}],
+        )
+        self.assertEqual(result["restored"], 1)
+        self.student.refresh_from_db()
+        self.assertEqual((self.student.school_type, self.student.high_school, self.student.middle_school,
+                          self.student.high_school_class, self.student.major, self.student.memo),
+                         ("HIGH", "고양중학교", None, "A", "이과", "메모만 변경"))
+
+    def test_conflict_restore_can_edit_class_without_reclassifying_legacy_school(self):
+        from apps.domains.students.services import resolve_student_import_conflicts
+
+        Student.objects.filter(pk=self.student.pk).update(
+            school_type="HIGH", high_school="고양중학교", grade=2, high_school_class="A",
+        )
+        result = resolve_student_import_conflicts(
+            tenant=self.tenant, initial_password="test1234",
+            resolutions=[{"row": 2, "action": "restore", "student_id": self.student.pk,
+                          "student_data": {"school": "고양중학교", "school_type": "HIGH",
+                                           "high_school_class": "B", "major": "이과"}}],
+        )
+        self.assertEqual(result["restored"], 1)
+        self.student.refresh_from_db()
+        self.assertEqual((self.student.school_type, self.student.high_school, self.student.middle_school,
+                          self.student.high_school_class, self.student.major),
+                         ("HIGH", "고양중학교", None, "B", "이과"))
+
     def test_lecture_enroll_restore_uses_restore_lifecycle(self):
         from apps.domains.students.services.lecture_enroll import (
             get_or_create_student_for_lecture_enroll,
