@@ -326,8 +326,10 @@ class DevAlertsWorkflowContractTests(SimpleTestCase):
             'set -- "$@" --rule user_incidents --rule messaging_delivery_health',
             self.script,
         )
-        self.assertIn('SCHEDULE_EXPRESSION: ${{ github.event.schedule }}', self.workflow)
-        self.assertIn('"2 * * * *"', self.workflow)
+        self.assertNotIn("  schedule:", self.workflow)
+        self.assertIn('clock_state.py acquire', self.workflow)
+        self.assertIn('clock_state.py release', self.workflow)
+        self.assertIn("workflow_dispatch:", self.workflow)
         self.assertIn('FULL_RULES_INPUT: ${{ github.event.inputs.full_rules }}', self.workflow)
 
     def test_workflow_has_no_sms_or_external_signal_dispatch(self):
