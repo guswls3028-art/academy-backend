@@ -5,6 +5,7 @@ from typing import Any, Dict, Tuple
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from apps.support.exams.workbook_grading import workbook_keys
 from django.shortcuts import get_object_or_404
 
 from apps.domains.results.models import ExamResult
@@ -84,6 +85,7 @@ class ExamGradingService:
           (total_score, max_score, breakdown)
         """
 
+        workbook = workbook_keys(exam, answer_key.answers)
         key_map: Dict[int, Any] = {
             int(k): v
             for k, v in answer_key.answers.items()
@@ -115,6 +117,7 @@ class ExamGradingService:
             correct_answer = key_map.get(qid)
             student_answer = answers_map.get(qid, "")
             is_correct = (
+                workbook[qid].matches(student_answer) if qid in workbook else
                 numeric_short_answer_matches(student_answer, correct_answer)
                 if qid in numeric_short_answer_ids
                 else answer_matches(student_answer, correct_answer)

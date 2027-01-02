@@ -117,7 +117,10 @@ def run_pdf_question_pipeline(
         record_progress(job.id, stage, percent, step_index=step, step_total=total_steps,
                         step_name_display=name, step_percent=100, tenant_id=tenant_id)
 
-    numbered = numbered_pdf_result(local_path, source_role, tenant_id, payload.get("exam_id"), job.id, progress)
+    numbered = numbered_pdf_result(
+        local_path, source_role, tenant_id, payload.get("exam_id"), job.id, progress,
+        workbook=payload.get("jsw_workbook") is True,
+    )
     if numbered is not None:
         return AIResult.done(job.id, numbered)
 

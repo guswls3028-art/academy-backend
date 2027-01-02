@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from django.db import transaction
+from apps.support.exams.workbook_grading import workbook_keys
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,9 @@ def _objective_correct_answer_for_question(*, exam, question_id: int):
     if value is None:
         return None
 
+    key = workbook_keys(exam, {question_id: value}).get(question_id)
+    if key:
+        return key
     answer_sets = correct_answer_sets(value)
     if not answer_sets:
         return None
@@ -82,7 +86,14 @@ def _score_objective_answer_from_key(
     if correct_answer is None:
         return requested_score, None
 
-    is_correct = answer_matches(answer, correct_answer)
+    from academy.domain.tools.workbook_answers import WorkbookKey, submitted_slots
+
+    if isinstance(correct_answer, WorkbookKey):
+        if answer != "" and not submitted_slots(answer, correct_answer.answer_format):
+            raise ValidationError({"answer": "답안의 순서와 칸 수를 확인해 주세요."})
+        is_correct = correct_answer.matches(answer)
+    else:
+        is_correct = answer_matches(answer, correct_answer)
     return (float(max_score) if is_correct else 0.0), is_correct
 
 

@@ -1761,6 +1761,9 @@ def run(tenant, password):
         custom["acknowledged_hwpx_review"] = verify_hwpx_paper(http, tenant, seal)
         from apps.core.services.excel_roster_development_scenario import verify_excel_roster
         custom["acknowledged_excel_roster"] = verify_excel_roster(http, tenant, seal, *enrollments)
+        from apps.core.services.workbook_development_scenario import verify_workbook
+
+        custom["workbook"] = verify_workbook(http, tenant, seal, password, lessons[0], enrollments)
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)

@@ -8,6 +8,7 @@ import json
 from typing import Any
 
 from django.db import transaction
+from apps.support.exams.workbook_grading import workbook_keys
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -167,6 +168,9 @@ def preview_manual_answers(
     ).exists():
         raise ValidationError({"detail": "이전 문항의 성적이 남아 있습니다. 기존 성적을 먼저 확인해 주세요."})
 
+    from academy.domain.tools.workbook_answers import submitted_slots
+
+    workbook = workbook_keys(exam, key_answers)
     scored: list[ScoredAnswer] = []
     for question in objective_questions:
         qid = question.question_id
@@ -177,7 +181,11 @@ def preview_manual_answers(
         key = key_answers.get(str(qid))
         if key is None or key == "":
             raise ValidationError({"answers": f"{question.number}번 정답을 먼저 등록해 주세요."})
-        if qid in numeric_ids:
+        if qid in workbook:
+            if answer and not submitted_slots(answer, workbook[qid].answer_format):
+                raise ValidationError({"answers": f"{question.number}번 답안의 순서와 칸 수를 확인해 주세요."})
+            correct = workbook[qid].matches(answer)
+        elif qid in numeric_ids:
             if answer and normalize_numeric_short_answer(answer) is None:
                 raise ValidationError({"answers": f"{question.number}번은 0~999 정수로 입력해 주세요."})
             answer = normalize_numeric_short_answer(answer) if answer else ""

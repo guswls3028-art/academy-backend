@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 from rest_framework.parsers import MultiPartParser
 
 from apps.core.permissions import TenantResolvedAndStaff
+from apps.core.services.jsw_academy import jsw_enabled
 from apps.domains.exams.models import Exam, ExamAsset
 from apps.domains.exams.services.segmentation_sources import (
     SOURCE_CONFLICT, SourceChanged, lock_unchanged_sources, source_keys,
@@ -372,6 +373,10 @@ class PdfQuestionExtractView(APIView):
                         "answer_filename": answer_filename if can_process_answer else "",
                         "answer_source_requested": answer_source_requested,
                         "explanation_source_requested": explanation_source_requested,
+                        "jsw_workbook": bool(
+                            can_process_explanation and exam is not None
+                            and exam.grading_mode != Exam.GradingMode.WRITTEN and jsw_enabled(tenant)
+                        ),
                     },
                     tenant_id=str(tenant.id),
                     source_domain="exams",

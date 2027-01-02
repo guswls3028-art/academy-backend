@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from django.db import transaction
+from apps.support.exams.workbook_grading import workbook_keys
 from django.utils import timezone
 
 from apps.domains.results.guards.exam_enrollment_guard import (
@@ -372,8 +373,10 @@ def _question_answer_types(
         ),
         answers=answers,
     )
+    workbook = workbook_keys(exam, answers)
     return {
         question_id: (
+            workbook[question_id].answer_format if kind == "choice" and question_id in workbook else
             "numeric_short_answer"
             if question_id in numeric_question_ids
             else "choice"
