@@ -41,23 +41,39 @@ def active_student_account_outbox_exists(*, tenant_id: int, student_id: int) -> 
         .exists()
     )
 
-def students_with_inflight_notices(*, tenant_id: int, student_ids: list[int]) -> set[int]:
-    """Do not let an old queued credential arrive after a correction."""
-    from apps.domains.enrollment.models import EnrollmentNoticeRecipient
-    from apps.domains.messaging.models import ScheduledNotification
 
-    blocked = set(EnrollmentNoticeRecipient.objects.filter(
-        registration__tenant_id=tenant_id, student_id__in=student_ids, status="queued",
-    ).values_list("student_id", flat=True))
-    targets = {f"{role}:{pk}": pk for pk in student_ids for role in ("student", "parent")}
-    pending = ScheduledNotification.objects.filter(
-        tenant_id=tenant_id,
-        trigger__in=("registration_approved_student", "registration_approved_parent",
-                     "password_reset_student", "password_reset_parent"),
-        status__in=[ScheduledNotification.Status.PENDING, ScheduledNotification.Status.DISPATCHING],
-    ).values_list("payload__target_id", flat=True)
-    for target in pending:
-        key = ":".join(str(target).split(":")[:2])
-        if key in targets:
-            blocked.add(targets[key])
-    return blocked
+def correction_notice_state(*, tenant_id: int, student_ids: list[int], since):
+    """Keep deliberate skips separate from notices that were already admitted."""
+    from apps.domains.enrollment.models import EnrollmentNoticeRecipient
+    from apps.domains.messaging.models import NotificationLog, ScheduledNotification
+
+    blocked, skipped, admitted = set(), set(), set()
+    decisions = EnrollmentNoticeRecipient.objects.filter(
+        registration__tenant_id=tenant_id, student_id__in=student_ids,
+    ).values_list("student_id", "role", "status")
+    for pk, role, status in decisions:
+        if status == "queued":
+            blocked.add(pk)
+        elif status == "skipped":
+            skipped.add((pk, role))
+        elif status == "admitted":
+            admitted.add((pk, role))
+
+    targets = {f"{role}:{pk}": (pk, role) for pk in student_ids for role in ("student", "parent")}
+    triggers = ("registration_approved_student", "registration_approved_parent",
+                "password_reset_student", "password_reset_parent")
+    outboxes = ScheduledNotification.objects.filter(
+        tenant_id=tenant_id, trigger__in=triggers, created_at__gte=since,
+    ).values_list("payload__target_id", "status")
+    logs = NotificationLog.objects.filter(
+        source_tenant_id=tenant_id, notification_type__in=triggers, sent_at__gte=since, target_type="account",
+    ).values_list("target_id", "status")
+    for records in (outboxes, logs):
+        for target, status in records:
+            # Historical target IDs can carry a suffix. Never return it.
+            pair = targets.get(":".join(str(target).split(":")[:2]))
+            if pair and status in ("pending", "dispatching", "processing", "sending", "retryable_failed"):
+                blocked.add(pair[0])
+            if pair and status == "sent":
+                admitted.add(pair)
+    return blocked, skipped - admitted, admitted

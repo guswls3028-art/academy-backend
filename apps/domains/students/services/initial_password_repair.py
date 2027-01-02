@@ -13,7 +13,7 @@ from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 from apps.core.models import OpsAuditLog, PendingPasswordReset, TenantMembership
 from apps.core.services.account_credentials import recover_password
 from apps.core.services.password import force_reset_password
-from apps.support.students.account_notice_dependencies import students_with_inflight_notices
+from apps.support.students.account_notice_dependencies import correction_notice_state
 from apps.support.students.account_recovery_dependencies import account_recovery_delivery_disabled
 from apps.support.students.lifecycle_dependencies import locked_parent_account_for_registration
 
@@ -75,7 +75,7 @@ def _eligibility(tenant, students, user_ids, *, lock):
     recovering = set(PendingPasswordReset.objects.filter(user_id__in=user_ids).values_list("user_id", flat=True))
     shared = set(Student.objects.filter(parent_id__in=[s.parent_id for s in students if s.parent_id])
                  .values("parent_id").annotate(n=Count("pk")).filter(n__gt=1).values_list("parent_id", flat=True))
-    busy = students_with_inflight_notices(tenant_id=tenant.pk, student_ids=ids)
+    busy, skipped, admitted = correction_notice_state(tenant_id=tenant.pk, student_ids=ids, since=since)
     signup = set(Student.objects.filter(tenant=tenant, pk__in=ids, registration_requests__isnull=False)
                  .values_list("pk", flat=True))
 
@@ -109,7 +109,7 @@ def _eligibility(tenant, students, user_ids, *, lock):
             return "이미 입력한 비밀번호와 같습니다."
         return ""
 
-    return reason
+    return reason, skipped, admitted
 
 
 def _fingerprint(tenant, actor, passwords, students, rows):
@@ -125,9 +125,11 @@ def _fingerprint(tenant, actor, passwords, students, rows):
 def _apply(student, role, user, password, account):
     if account:
         reset_staff_password(account, temp_password=password, preserve_whitespace=True)
+    else:
+        force_reset_password(user, password)
+    if not student.pending_account_notice_since:
         return
-    # No first notice admitted yet. Preserve the other role, origin and enrollment clock.
-    force_reset_password(user, password)
+    # Preserve the other role, origin and enrollment clock, including partial admissions.
     field = f"pending_account_notice_{role}_password_ciphertext"
     setattr(student, field, _encrypt(password))
     fields = [field]
@@ -150,7 +152,7 @@ def repair_initial_passwords(*, tenant, actor, student_ids, student_password=Non
     passwords = {role: value for role, value in (("student", student_password), ("parent", parent_password))
                  if value is not None}
     students, user_ids = _roster(tenant, student_ids, lock=apply)
-    reason = _eligibility(tenant, students, user_ids, lock=apply)
+    reason, skipped, admitted = _eligibility(tenant, students, user_ids, lock=apply)
     disabled = account_recovery_delivery_disabled(tenant.pk)
     rows, changes = [], []
     for s in students:
@@ -159,7 +161,8 @@ def repair_initial_passwords(*, tenant, actor, student_ids, student_password=Non
             user = s.user if role == "student" else s.parent.user if s.parent_id else None
             skip = reason(s, role, user, password)
             account = None
-            if not skip and not pending:
+            pair = (s.pk, role)
+            if not skip and (pair in admitted or (not pending and pair not in skipped)):
                 try:
                     account = resolve_staff_account_for_student(student=s, target=role)
                     if account.user.pk != user.pk:

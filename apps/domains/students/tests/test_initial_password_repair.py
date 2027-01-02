@@ -105,8 +105,8 @@ class InitialRepairTests(TestCase):
         self.send.assert_not_called()
 
     def test_out_of_window_recovery_memberships_and_queued_notice(self):
-        with patch("apps.domains.students.services.initial_password_repair.students_with_inflight_notices",
-                   return_value={self.s.pk}):
+        with patch("apps.domains.students.services.initial_password_repair.correction_notice_state",
+                   return_value=({self.s.pk}, set(), set())):
             self.assertEqual(self.post()["eligible"], 0)
         create_pending_password_reset(self.p, "pending")
         self.assertEqual(self.post()["eligible"], 1)
@@ -177,3 +177,17 @@ class InitialRepairTests(TestCase):
         self.client.force_authenticate(self.p)
         self.post(403)
         self.send.assert_not_called()
+
+    def test_preserves_skipped_role_after_first_registration(self):
+        Student.objects.filter(pk=self.s.pk).update(**PENDING_NOTICE_CLEARED)
+        state = (set(), {(self.s.pk, "parent")}, {(self.s.pk, "student")})
+        with patch("apps.domains.students.services.initial_password_repair.correction_notice_state", return_value=state):
+            preview = self.post()
+            self.assertEqual((preview["notices"], preview["eligible"]), (1, 2))
+            self.post(preview_token=preview["preview_token"])
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(self.send.call_args.kwargs["trigger"], "password_reset_student")
+        self.s.refresh_from_db()
+        self.assertIsNone(self.s.pending_account_notice_since)
+        self.assertFalse(self.s.pending_account_notice_parent_password_ciphertext)
+        self.assertTrue(self.s.parent.user.check_password(" 0423 "))
