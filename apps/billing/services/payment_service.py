@@ -5,7 +5,7 @@ Phase D: PG 결제 실행 로직.
 
 실행 흐름:
   1. Invoice 조회 (PENDING/SCHEDULED/FAILED만 허용)
-  2. 활성 BillingKey 조회 (없으면 결제 실패 처리)
+  2. 활성 카드와 결제 동의 확인 (없으면 청구 보류)
   3. PaymentTransaction 생성 (idempotency_key = provider_order_id)
   4. Toss API 호출 (트랜잭션 밖, HTTP 최대 60초)
   5. 결과 처리:
@@ -182,11 +182,6 @@ def _claim_payment_attempt(
             "invoice": invoice,
         }
 
-    if invoice.status == "SCHEDULED":
-        invoice = invoice_service.transition_to_pending(invoice.pk)
-    elif invoice.status == "FAILED":
-        invoice = invoice_service.retry_pending(invoice.pk)
-
     billing_key = (
         BillingKey.objects.select_for_update()
         .filter(tenant_id=tenant_id, is_active=True)
@@ -195,18 +190,17 @@ def _claim_payment_attempt(
         .first()
     )
     if billing_key is None:
-        if invoice.status == "SCHEDULED":
-            invoice = invoice_service.transition_to_pending(invoice.pk)
-        if invoice.status != "FAILED":
-            invoice = invoice_service.mark_failed(
-                invoice.pk,
-                reason="NO_ACTIVE_BILLING_KEY",
-            )
-        return {
-            "claimed": False,
-            "reason": "no_active_billing_key",
-            "invoice": invoice,
-        }
+        return {"claimed": False, "reason": "no_active_billing_key", "invoice": invoice}
+
+    from apps.billing.services.enrollment import allows_charge
+
+    if not allows_charge(program, invoice, billing_key):
+        return {"claimed": False, "reason": "consent_or_period_mismatch", "invoice": invoice}
+
+    if invoice.status == "SCHEDULED":
+        invoice = invoice_service.transition_to_pending(invoice.pk)
+    elif invoice.status == "FAILED":
+        invoice = invoice_service.retry_pending(invoice.pk)
 
     try:
         provider_billing_key = decrypt_billing_key(billing_key.billing_key)

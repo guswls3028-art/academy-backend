@@ -11,6 +11,7 @@
 """
 
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -18,7 +19,7 @@ from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from apps.billing.models import BillingKey, BillingProfile
-from apps.core.models import OpsAuditLog, Tenant, TenantMembership
+from apps.core.models import OpsAuditLog, Tenant, TenantDomain, TenantMembership
 from apps.core.models.program import Program
 
 User = get_user_model()
@@ -38,9 +39,39 @@ MOCK_DELETE_RESPONSE = {"success": True}
 MOCK_DELETE_FAIL = {"success": False, "error_code": "NOT_FOUND", "error_message": "Billing key not found"}
 
 
+@override_settings(
+    TOSS_AUTO_BILLING_ENABLED=True, BILLING_EXEMPT_TENANT_IDS=set(),
+    TOSS_PAYMENTS_CLIENT_KEY="test_ck_billing_client",
+    TOSS_PAYMENTS_SECRET_KEY="test_sk_billing_secret",
+    BILLING_KEY_ENCRYPTION_WRITE_ENABLED=True,
+    BILLING_KEY_ENCRYPTION_PRIMARY_KEY=TEST_BILLING_KEK,
+    BILLING_KEY_ENCRYPTION_FALLBACK_KEYS=(),
+)
 class CardApiTestBase(APITestCase):
+    def prepare(self, **extra):
+        payload = {
+            "consent": True,
+            "next_period_start": str(self.program.subscription_expires_at + timedelta(days=1)),
+            "monthly_total_amount": self.program.monthly_amounts["total_amount"],
+        }
+        return self.client.post("/api/v1/billing/card/register/prepare/",
+                                {**payload, **extra}, format="json", **self.headers)
+
+    def callback_data(self, auth_key="test_auth_key_123"):
+        resp = self.prepare()
+        self.assertEqual(resp.status_code, 200, resp.data)
+        url = urlsplit(resp.data["successUrl"])
+        self.assertEqual(url.path, "/workspace/billing/card/callback")
+        state = parse_qs(url.query)["state"][0]
+        return {"authKey": auth_key, "customerKey": resp.data["customerKey"], "state": state}
+
+    def callback(self, payload):
+        return self.client.post("/api/v1/billing/card/register/callback/",
+                                payload, format="json", **self.headers)
+
     def setUp(self):
         self.tenant = Tenant.objects.create(name="Test Academy", code="card_test", is_active=True)
+        TenantDomain.objects.update_or_create(tenant=self.tenant, is_primary=True, defaults={"host": "card-test.example.com"})
         self.program = Program.objects.get(tenant=self.tenant)
         self.program.subscription_status = "active"
         self.program.subscription_expires_at = date.today() + timedelta(days=30)
@@ -76,7 +107,7 @@ class CardApiTestBase(APITestCase):
 class TestCardRegisterPrepare(CardApiTestBase):
     def test_owner_gets_prepare_data(self):
         self.client.force_authenticate(user=self.owner)
-        resp = self.client.post("/api/v1/billing/card/register/prepare/", **self.headers)
+        resp = self.prepare()
         self.assertEqual(resp.status_code, 200)
         self.assertIn("clientKey", resp.data)
         self.assertIn("customerKey", resp.data)
@@ -147,7 +178,6 @@ class TestCardRegisterPrepare(CardApiTestBase):
 
 
 class TestCardRegisterCallback(CardApiTestBase):
-    @override_settings(BILLING_KEY_ENCRYPTION_WRITE_ENABLED=False)
     @patch("apps.billing.services.billing_key_service._get_client")
     def test_callback_issues_billing_key(self, mock_client_fn):
         mock_client = mock_client_fn.return_value
@@ -159,7 +189,7 @@ class TestCardRegisterCallback(CardApiTestBase):
         self.client.force_authenticate(user=self.owner)
         resp = self.client.post(
             "/api/v1/billing/card/register/callback/",
-            {"authKey": "test_auth_key_123"},
+            self.callback_data("test_auth_key_123"),
             format="json", **self.headers,
         )
         self.assertEqual(resp.status_code, 200)
@@ -169,7 +199,10 @@ class TestCardRegisterCallback(CardApiTestBase):
 
         # DB 확인
         bk = BillingKey.objects.get(tenant=self.tenant, is_active=True)
-        self.assertEqual(bk.billing_key, "bk_test_1234567890")
+        from apps.billing.services.billing_key_crypto import decrypt_billing_key
+
+        self.assertNotIn("bk_test_1234567890", bk.billing_key)
+        self.assertEqual(decrypt_billing_key(bk.billing_key), "bk_test_1234567890")
 
     def test_callback_without_authkey_400(self):
         self.client.force_authenticate(user=self.owner)
@@ -189,7 +222,7 @@ class TestCardRegisterCallback(CardApiTestBase):
         self.client.force_authenticate(user=self.owner)
         resp = self.client.post(
             "/api/v1/billing/card/register/callback/",
-            {"authKey": "bad_key"},
+            self.callback_data("bad_key"),
             format="json", **self.headers,
         )
         self.assertEqual(resp.status_code, 400)
@@ -204,7 +237,7 @@ class TestCardRegisterCallback(CardApiTestBase):
 
         resp = self.client.post(
             "/api/v1/billing/card/register/callback/",
-            {"authKey": "validly-shaped-auth-key"},
+            self.callback_data("validly-shaped-auth-key"),
             format="json",
             **self.headers,
         )

@@ -1,14 +1,8 @@
-# Billing Go-Live Checklist
+# 결제 개통과 수납 운영
 
-결제 시스템(Toss Payments 자동결제) 실사용 오픈 전 사용자(오너) 액션 목록.
-**코드/인프라 레벨에서 자동화 가능한 모든 작업은 이미 완료됨.**
-여기 남은 항목은 외부 계약/대시보드 로그인/키 주입이 필요해서 AI가 대리할 수 없다.
-
-작성일: 2026-04-20
-최종 운영 확인: 2026-07-27
-관련 커밋: `7d47d176` (`feat(billing): 자동결제(Phase D) + Toss 웹훅 완성`)
-
----
+학원 이용료 계좌이체와 카드 정기결제의 운영 기준이다. 학생 수강료와 분리한다.
+라이브 사용 여부는 운영 API의 실제 설정과 계약된 상점의 심사 결과로 확인한다.
+배포나 코드의 존재만으로 카드 결제를 열지 않는다.
 
 ## 격리 브라우저 수납 검증
 
@@ -20,26 +14,13 @@
 
 한 학원은 증빙 없이 신고하고 다른 학원은 수기 사업자 증빙을 요청한다. 학원 자신의 승인 요청이 거부되는지 확인하고 승인자는 별도 브라우저 컨텍스트에서 해당 청구서를 확인한다. 재승인 후 고객 화면의 완납, 청구서별 수납 한 건, 증빙 상태, 공급사 호출 0건을 확인한다. 실패 시에도 학원·사용자·토큰·수납 행을 회수하고 남은 수를 확인한다. 정규 배포에서는 승격할 산출물로 격리 개발 검증과 운영 반영 검증을 수행한다.
 
-## ✅ 이미 완료된 것 (참고용)
+## 월 구독 결제
 
-| 항목 | 상태 | 비고 |
-|------|------|------|
-| Phase D 자동결제 실행 로직 | ✅ 배포 완료 | `payment_service.execute_auto_payment` |
-| Toss 웹훅 엔드포인트 | ✅ 배포 완료 | `POST /api/v1/billing/webhooks/toss/` |
-| 웹훅 공급사 재조회 검증 | ✅ 배포 완료 | payload는 힌트로만 사용하고 주문번호로 Toss Payment를 재조회 |
-| 테넌트 미들웨어 bypass | ✅ 배포 완료 | `/api/v1/billing/webhooks/` prefix |
-| 인보이스 생성/상태 전이 | ✅ 기존 구현됨 | `invoice_service` |
-| 일일 배치 스케줄러 | ✅ AWS CLI로 생성 완료 | EventBridge `academy-v1-process-billing` (매일 15:05 UTC = 00:05 KST) |
-| IAM role (EB → SSM) | ✅ AWS CLI로 생성 완료 | `academy-v1-eventbridge-ssm-billing-role` |
-| 테스트 148건 | ✅ 전부 통과 | 22개 신규 + 126 회귀 |
-
-현재 상태: **TOSS_AUTO_BILLING_ENABLED=False** (휴면 상태. 배치가 돌아도 실제 결제 안 함.)
-운영 이용료 수납은 `BILLING_BANK_TRANSFER_ENABLED=true`인 계좌이체 경로만
-사용한다. 카드 등록·결제 UI는 Toss 카드 결제 계약을 시작할 때까지 숨기며,
-기존 카드 데이터와 서버 호환 경로는 삭제하지 않는다.
-운영 SSM에는 전용 빌링키 암호화 KEK와 암호문 writer가 준비돼 있지만,
-Toss 서버/클라이언트 키는 아직 없다. 일반 결제 웹훅에는 서명 secret이
-제공되지 않으므로 별도 `TOSS_WEBHOOK_SECRET`을 만들거나 요구하지 않는다.
+`TOSS_AUTO_BILLING_ENABLED=false`인 동안에는 계좌이체로 수납한다. 기본값인
+`AUTO_CARD`만으로는 자동결제에 동의하거나 카드를 등록한 상태가 아니다.
+서버가 등록 가능 상태를 반환하기 전에는 원장 화면에 등록을 제공하지 않는다.
+기존 카드가 있으면 원장이 상태를 조회하고 삭제할 수 있다. 해지와 계좌이체는 유지한다.
+인증과 카드 발급 조건은 아래 토스페이먼츠 개통 절차가 소유한다.
 
 모든 운영 테넌트는 단일 `all` 요금제로 전체 기능을 사용한다. 일반 신규 가입가는
 월 공급가액 180,000원, 부가가치세 18,000원(10%), 실제 결제 합계
@@ -282,71 +263,58 @@ UI/API 소비자는 `monthly_supply_amount`, `monthly_tax_amount`,
 
 ---
 
-## 🔴 사용자 직접 액션 (1~5 순서대로)
+## 토스페이먼츠 개통
 
-### 1. Toss Payments 계약 체결
+### 계약 전 준비와 실운영 분리
 
-**왜 내가 못하나:** 사업자 계약. 사업자 등록증/대표자 신분증/정산 계좌 등 필요.
+1. 사업자가 토스페이먼츠에서 **자동결제(빌링)** 심사와 계약을 진행한다.
+   [토스 공식 연동 안내](https://docs.tosspayments.com/guides/v2/billing/integration)에 따르면
+   계약 전 개발자 계정에서도 전용 테스트 상점 키로 결제창을 확인할 수 있다.
+   테스트 키는 별도 격리된 테스트 환경에서만 사용한다. 운영과 공유 개발·preprod에
+   테스트용 상점 키를 넣거나 실사용자 대상 청구를 실행하지 않는다.
+2. 운영자가 `audit_billing_fields --strict`로 기존 키 보관 상태를 확인한다.
+   최초 암호화 준비는 아래 절차를 따른다. 운영 SSM과 실제 인스턴스를 각각 확인하고
+   비밀값은 출력하지 않는다. 이 단계에서 자동결제는 꺼 둔다.
+3. 계약이 끝나면 해당 빌링 MID의 라이브 클라이언트 키·시크릿 키 한 쌍과
+   [웹훅 이벤트](https://docs.tosspayments.com/reference/using-api/webhook-events)를 확인한다.
+   `https://api.hakwonplus.com/api/v1/billing/webhooks/toss/`에
+   `PAYMENT_STATUS_CHANGED`와 `BILLING_DELETED`를 연결한다.
+   결제 상태는 주문 재조회로, 카드 삭제는 일치하는 활성 키의 지문으로 확인한다.
+   승인 웹훅 수신을 기다리지 않고 자동결제 응답의 주문·유형·금액·결제키·완료 상태를 검증한다.
+4. 격리 검증과 개통 지시 후 최신 clean main과 성공 manifest를 검증하고 공유 잠금,
+   `scripts/v1/set-toss-billing.ps1`의 Live 입력, 정식 API 교체·health·새 설정 확인을 거친다.
+   운영용 키를 안전한 파일로 전달하고 키 본문을 명령 인수나 로그에 남기지 않는다.
+   자동결제 활성화는 별도 명시한 `-EnableAutoBilling`으로만 수행한다.
+   중단 시 자동결제만 끄고 카드 복호화 키와 기존 수납·신고·동의 이력을 보존한다.
 
-**무엇을 하나:**
-1. https://www.tosspayments.com/ 접속 → 가맹점 가입
-2. 상품: **일반결제 + 빌링(자동결제)** 선택 (빌링 별도 심사)
-3. 정산 계좌, 사업자등록증, 대표자 신분증 제출
-4. 심사 승인 후 "내 상점 > 상점 정보" 이동
-5. 자동결제 MID의 API 개별 연동 키 2종 확보 (테스트/라이브 각각):
-   - **Secret Key** (서버용, 백엔드에서만 사용) — 예: `test_sk_...` / `live_sk_...`
-   - **Client Key** (프론트 SDK용) — 예: `test_ck_...` / `live_ck_...`
-   - 두 키는 반드시 같은 자동결제 MID에서 발급된 한 세트여야 한다.
+### 원장 등록, 청구와 복구
 
-**참고:** 테스트 키로 먼저 시작 권장. 라이브 전환 시 SSM만 재주입.
+- 활성 원장의 `/api/v1/core/subscription/`에서만 `card_registration_available`,
+  `auto_billing_enrolled`, `has_saved_card`를 제공한다. 등록은 활성 기간과 계약가가
+  유효하고 해지 예약이 없으며 자동결제·암호화·동일 환경의 상점 키가 준비된 경우에만 허용한다.
+- 원장이 월 총액과 첫 결제일(기존 기간 다음 날)에 동의하면 `card/register/prepare/`가
+  해당 학원·원장·금액·기간에 묶인 일회용 상태를 만든다. 동일 학원의 활성 도메인으로만
+  복귀한다. `card/register/callback/`에서 15분 내 상태와 고객 키를 검증한다.
+  재호출, 조건 변경, 다른 학원·계정, 새로 시작한 등록은 이전 요청을 진행할 수 없다.
+  인증 코드는 저장하지 않는다. 카드 발급과 동의 연결, 결제 방식 변경이 함께 저장된다.
+- 기존 수납·미납분은 소급 결제하지 않는다. 다음 기간에 금액과 기간이 일치하고
+  수납 시도·입금 신고·증빙이 없는 예정 청구 한 건만 전환한다. 충돌하면 청구 내역을
+  확인하고 다시 시작한다. 발급 결과가 불명확하면 중복 요청 대신 운영 감사 기록과 공급사
+  상태를 대조한다. 전환이 끝난 후 카드 삭제나 계좌이체 선택은 동의를 철회한다.
+- 매일 00:05 KST `process_billing`은 새 등록이 없는 학원의 결제를 시도하지 않는다.
+  결제 직전 학원, 현재 카드에 연결된 동의와 금액, 해당 기간과 입금 신고를 다시 확인한다.
+  결제 처리 중에는 카드 변경과 수동 완납을 막는다. 응답 유실은 `PROCESSING`으로 보존하고
+  `reconcile_processing_payments`로 공급사 결과를 조회한다. 실패 시에는 기존 재시도·
+  유예 규칙을 적용한다. 카드 삭제 시 미수납 청구를 확인하고 계좌이체로 납부할 수 있다.
+- 테스트 DB에서 `python -m pytest -q apps/billing/tests`로 동의, 재전송, 가격 변경,
+  최초 자동청구·갱신, 계좌이체와의 충돌, 삭제, 환불과 오류 복구를 확인한다.
+  실제 토스 카드 인증·상점 웹훅 검증과 격리된 공급사 모의 응답 검증은 구분한다.
+  화면은 [관리자 가이드](../../../frontend/docs/USER-GUIDE-ADMIN.md#14-4-구독결제)를 참고한다.
 
----
+### 빌링키 저장 암호화 상태와 순환
 
-### 2. SSM `/academy/api/env`에 Toss 환경변수 주입
-
-**왜 내가 못하나:** 키 값 자체를 1단계 이후에만 얻을 수 있음.
-
-키를 로컬 보안 파일로 받은 뒤에는 값을 명령행이나 로그에 노출하지 않는 전용
-스크립트를 우선 사용한다.
-
-```powershell
-# Phase A: 테스트 키 저장 + 카드 등록 검증. 실제 자동결제는 계속 OFF.
-pwsh scripts/v1/set-toss-billing.ps1 `
-  -Mode Test `
-  -ClientKeyFile C:\secure\toss-client-key.txt `
-  -SecretKeyFile C:\secure\toss-secret-key.txt `
-  -RefreshInstances
-
-# Phase B: 라이브 키 저장 + 실제 자동결제 ON.
-pwsh scripts/v1/set-toss-billing.ps1 `
-  -Mode Live `
-  -ClientKeyFile C:\secure\toss-client-key.txt `
-  -SecretKeyFile C:\secure\toss-secret-key.txt `
-  -EnableAutoBilling `
-  -RefreshInstances
-```
-
-운영에서 `TOSS_AUTO_BILLING_ENABLED=true`는 `live_ck_`/`live_sk_` 키 한 세트,
-암호문 writer, primary KEK가 모두 준비된 경우에만 서버가 기동된다. 테스트 키로
-전역 자동결제를 켜는 것은 부팅 단계에서 차단한다.
-
-`set-toss-billing.ps1`가 현재 SecureString을 메모리에서 읽어 기존
-`BILLING_KEY_ENCRYPTION_*` 값을 보존하고, 선택한 키 세트와 enable flag만
-변경한다. 이 entrypoint는 shared production mutation lock을 잡고 API refresh의
-terminal `Successful`과 public health까지 확인하므로 문서의 값을 복사해
-`aws ssm put-parameter`로 직접 덮어쓰지 않는다. refresh 실패·취소·timeout 또는
-health 실패는 lock을 남겨 forward-convergence 전 다른 release를 차단한다.
-Phase A 확인은 자동결제 disabled, 암호문 writer enabled, primary KEK non-empty를
-비밀 값 없이 검증한다. 전 API가 호환 코드의 digest-pinned 이미지임을 확인한
-뒤에만 Phase B를 실행하며, refresh 후 `python manage.py audit_billing_fields
---strict`가 성공해야 한다.
-
-#### 빌링키 저장 암호화 상태와 향후 순환
-
-2026-07-27 운영은 `BILLING_KEY_ENCRYPTION_WRITE_ENABLED=true`이고 전용
-primary KEK가 주입된 상태다. Toss 키를 넣기 위해 이 flag나 KEK를 끄거나
-교체하지 않는다. 아래 2단계 전환 설명은 구버전 fleet에서 암호문 writer를
-처음 켜는 경우에만 적용한다.
+신규 설정에서는 기존에 등록된 카드가 없고 primary와 fallback이 모두 없는 경우에만
+새 전용 Fernet 키를 생성한다. 이미 설정된 키를 다시 만들거나 노출하지 않는다.
 
 `BILLING_KEY_ENCRYPTION_WRITE_ENABLED`는 첫 배포와 동시에 켜면 안 된다. 새
 바이너리는 평문과 암호문을 모두 읽지만, 이전 바이너리는 암호문을 읽지 못하므로
@@ -388,79 +356,7 @@ python manage.py rotate_billing_key_encryption --execute --confirm-live
 python manage.py audit_billing_fields --strict
 ```
 
-**주의:**
-- 비밀번호/키에 bash 특수문자(`$`, `&`, 백틱) 없는지 확인 — core.md §7 규칙.
-- ASG refresh 약 3~5분 소요 (MinHealthy=100%라 무중단).
-
----
-
-### 3. Toss 대시보드에 웹훅 URL 등록
-
-**왜 내가 못하나:** Toss 가맹점 계정 로그인 필요.
-
-**무엇을 하나:**
-1. Toss 가맹점 관리자 → **개발자 센터 > 웹훅** 메뉴
-2. "웹훅 추가" 클릭
-3. URL: `https://api.hakwonplus.com/api/v1/billing/webhooks/toss/` (끝 슬래시 필수)
-4. 이벤트 구독:
-   - **Payment.Status.Changed** (결제 상태 변경)
-   - **Billing.Deleted** / `BILLING_DELETED` (빌링키 삭제)
-5. 저장
-6. Toss 화면에서 "테스트 전송" 클릭
-7. 확인:
-   ```bash
-   # CloudWatch Logs에서 academy-api 로그 필터
-   aws logs tail /aws/ec2/academy-v1-api --since 5m --region ap-northeast-2 --filter-pattern "Toss webhook"
-   ```
-   `Toss webhook received: event=PAYMENT_STATUS_CHANGED` 라인이 보이면 성공.
-
-일반 결제 웹훅에는 HMAC 서명 header가 없으므로 서버는 웹훅 body를 직접
-신뢰하지 않고, 로컬에 존재하는 `orderId`만 받아 Toss 결제 조회 API로
-상태·금액·결제키를 다시 검증한다. 또한 자동결제 승인이 완료될 때는
-`PAYMENT_STATUS_CHANGED`가 오지 않으므로 최초 성공 판정은 자동결제 API의
-동기 응답이 정본이고, 타임아웃 등 결과 미확정 건은
-`reconcile_processing_payments`로 조회한다.
-
----
-
-### 4. 실서비스 오픈 테스트
-
-**누적 테스트 시나리오 (Tenant 9999 전용 테스트 데이터만 사용)**
-
-#### 4a. 카드 등록 (테스트 키로)
-1. 원장 계정으로 `https://app.hakwonplus.com/admin/settings` 접속
-2. 결제수단 섹션 > "카드 등록"
-3. Toss 테스트 카드(4330-1234-1234-1234 같은 가상카드)로 등록
-4. 백엔드 확인:
-   ```bash
-   aws ssm send-command --region ap-northeast-2 --targets "Key=tag:Name,Values=academy-v1-api" \
-     --document-name AWS-RunShellScript \
-     --parameters 'commands=["docker exec academy-api python manage.py shell -c \"from apps.billing.models import BillingKey; print(list(BillingKey.objects.filter(is_active=True).values(\\\"tenant__code\\\",\\\"card_company\\\",\\\"card_number_masked\\\")))\""]'
-   ```
-
-#### 4b. 자동결제 수동 트리거
-```bash
-# 테스트용: next_billing_at을 오늘로 당기고 process_billing 실행
-aws ssm send-command --region ap-northeast-2 --targets "Key=tag:Name,Values=academy-v1-api" \
-  --document-name AWS-RunShellScript \
-  --parameters 'commands=["docker exec academy-api python manage.py process_billing"]'
-
-# 결과 확인
-aws ssm list-command-invocations --region ap-northeast-2 --command-id <위_명령_ID> --details \
-  --query "CommandInvocations[].CommandPlugins[0].Output" --output text
-```
-출력에 `[PAID]` 라인이 있고 invoice.status=PAID, BillingKey로 차지된 금액이 Toss 대시보드에 보여야 함.
-
-#### 4c. 라이브 전환
-- 2번 단계에서 Secret/Client Key를 `live_sk_...`/`live_ck_...`로 교체
-- ASG instance refresh 1회 더 실행
-
-라이브 전환 전에는 테스트/라이브 키를 섞지 않는다. 카드 등록 준비 API도
-서버키·클라이언트키가 없거나 환경 prefix가 서로 다르면 503으로 차단한다.
-
----
-
-### 5. 팝빌 계좌이체 증빙 자동 발급
+## 팝빌 계좌이체 증빙 자동 발급
 
 플랫폼 사업자가 공급자다. 선생님은 구독료 입금 신고에서 사업자 명의 세금계산서,
 개인 명의 세금계산서 또는 소득공제용 현금영수증을 선택한다. 다음 순서로 개통한다.
