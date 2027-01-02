@@ -20,8 +20,10 @@ def _workbook(current, previous=None, *, unnamed_style=False, extra=()):
             continue
         sheet = workbook.create_sheet(title)
         headers = ["이름", "학생전화번호", "학부모전화번호"]
-        if len(row) == 5:
+        if len(row) >= 5:
             headers.extend(["학교급", "학년"])
+        if len(row) == 6:
+            headers.append("메모")
         sheet.append(headers)
         sheet.append(row)
         if title == "현재":
@@ -153,6 +155,23 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
     _verify_imported_pair(tenant, paired_id, receipts[-1])
     _verify_initial_repair(http, tenant, paired_id)
     _verify_imported_pair(tenant, paired_id, receipts[-1])
+    registration_job = receipts[-1]
+    changed = upload("students/bulk_create_from_excel/", "students",
+                     _workbook([name, "01000009764", None, None, None, "합성 메모"],
+                               extra=([paired_name, "01000009891", "01000009892", None, 2],
+                                      ["다른 이름", "01000009767", "오류", None, 3])),
+                     {**selected, "password_mode": "random", "existing_student_mode": "update"})
+    progress = api(http, "GET", f"jobs/{receipts[-1]}/progress/")
+    require(changed["created"] == 0 and not changed.get("credentials") and not changed["duplicates"]
+            and [item["student_id"] for item in changed["updated"]] == [student_id, paired_id]
+            and [item["row"] for item in changed["failed"]] == [4]
+            and progress["result"]["updated"] == changed["updated"], "Profile update result mismatch")
+    saved = api(http, "GET", f"students/{student_id}/")
+    require(saved["memo"] == "합성 메모" and saved["school_type"] == "ELEMENTARY" and saved["grade"] == 6
+            and api(http, "GET", f"students/{paired_id}/")["grade"] == 2
+            and set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True)) == before | {student_id, paired_id},
+            "Excel partial update did not preserve the roster")
+    _verify_imported_pair(tenant, paired_id, registration_job)
     require(deliveries() == initial_deliveries, "Excel import unexpectedly requested a notice")
 
     # Two enrolled fixtures have no pending notices. Replay via the original single-sheet

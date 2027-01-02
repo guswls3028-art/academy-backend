@@ -562,6 +562,7 @@ class StudentViewSet(CourseImportActions, ModelViewSet):
                 "bucket": bucket,
                 "tenant_id": tenant.id,
                 "password_mode": password_policy.mode,
+                **({"existing_student_mode": "update"} if password_options.get("existing_student_mode") == "update" else {}),
                 **({"worksheet_name": password_options["worksheet_name"]} if "worksheet_name" in password_options else {}),
                 **protect_excel_initial_password(password_policy.fixed_password),
                 "parent_initial_password_mode": password_options.get("parent_initial_password_mode"),

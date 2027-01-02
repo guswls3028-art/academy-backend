@@ -476,6 +476,7 @@ class StudentBulkCreateSerializer(serializers.Serializer):
 class StudentExcelUploadSerializer(StudentBulkCreateSerializer):
     students = None
     file = serializers.FileField()
+    existing_student_mode = serializers.ChoiceField(choices=("keep", "update"), required=False)
     worksheet_name = serializers.CharField(required=False, trim_whitespace=False, max_length=31)
 
 

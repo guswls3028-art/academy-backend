@@ -6503,6 +6503,14 @@
         ],
         "type": "object"
       },
+      "ExistingStudentModeEnum": {
+        "description": "* `keep` - keep\n* `update` - update",
+        "enum": [
+          "keep",
+          "update"
+        ],
+        "type": "string"
+      },
       "ExpectedStateEnum": {
         "description": "* `none` - none\n* `scheduled` - scheduled\n* `running` - running\n* `finished` - finished\n* `cancelled` - cancelled\n* `failed` - failed",
         "enum": [
@@ -29538,6 +29546,9 @@
       },
       "StudentExcelUploadRequest": {
         "properties": {
+          "existing_student_mode": {
+            "$ref": "#/components/schemas/ExistingStudentModeEnum"
+          },
           "file": {
             "format": "binary",
             "type": "string"

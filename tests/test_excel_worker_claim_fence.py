@@ -77,6 +77,34 @@ class ExcelWorkerClaimTests(_ExcelClaimFixtures, TestCase):
         self.assertEqual(result["created"], 1)
         self.assertFalse(Path(self.storage.download_to_path.call_args.args[2]).exists())
 
+    def test_profile_update_and_result_commit_together_and_retry_is_safe(self):
+        service = ExcelParsingService(self.storage)
+
+        def run(job, claim):
+            with self._parser():
+                return service.run(job.job_id, self.payload, expected_locked_at=claim.claim_locked_at)
+
+        created, initial, _ = self._job()
+        run(created, initial)
+        student = Student.objects.get(tenant=self.tenant)
+        self.rows[0]["grade"] = 2
+        kept, claim, _ = self._job()
+        self.assertEqual(run(kept, claim)["duplicates"][0]["student_id"], student.pk)
+        self.payload["existing_student_mode"] = "update"
+        job, claim, _ = self._job()
+        with patch("academy.adapters.db.django.repositories_ai.DjangoAIJobRepository.mark_done", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "excel_job_atomic_completion_failed"):
+                run(job, claim)
+        student.refresh_from_db()
+        self.assertEqual(student.grade, 1)
+        self.assertFalse(AIResultModel.objects.filter(job=job).exists())
+        result = run(job, claim)
+        self.assertEqual(result["updated"], [{"student_id": student.pk, "row": 2, "name": student.name}])
+        self.assertNotIn("credentials", result)
+        student.refresh_from_db()
+        self.assertEqual((student.grade, student.pending_account_notice_origin_id), (2, created.job_id))
+        self.assertEqual(AIResultModel.objects.get(job=job).payload["updated"], result["updated"])
+
     def test_old_handler_preserves_input_and_new_claim_can_finish_normally(self):
         job, old, started = self._job()
         new = prepare_ai_job(DjangoUnitOfWork(), job_id=job.job_id, receipt_handle="new", tier="basic", payload=self.payload, job_type=job.job_type, tenant_id=str(self.tenant.id), source_domain="tools", worker_id="qa-tools-new", lease_seconds=60, now=started + timedelta(seconds=61))

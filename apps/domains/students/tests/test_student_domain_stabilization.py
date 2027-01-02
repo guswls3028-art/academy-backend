@@ -350,7 +350,16 @@ class TestStudentExcelUploadValidation(TestCase):
         self.tenant = _make_tenant("Excel Guard Academy", "excel_guard")
         self.admin = _make_admin(self.tenant, "excel_guard_admin")
 
-    def _valid_excel_request(self):
+    @patch("apps.domains.students.views.student_views.upload_fileobj_to_r2_excel")
+    def test_unknown_existing_student_mode_is_rejected_before_storage(self, upload):
+        response = StudentViewSet.as_view({"post": "bulk_create_from_excel"})(
+            self._valid_excel_request(existing_student_mode="overwrite")
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("existing_student_mode", response.data)
+        upload.assert_not_called()
+
+    def _valid_excel_request(self, **options):
         import io
 
         import openpyxl
@@ -372,6 +381,7 @@ class TestStudentExcelUploadValidation(TestCase):
                 "password_mode": "fixed",
                 "initial_password": "0000",
                 "worksheet_name": worksheet.title,
+                **options,
             },
             format="multipart",
         )
