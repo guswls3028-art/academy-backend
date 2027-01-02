@@ -2870,6 +2870,18 @@ jobs:
           echo "::error::Failed to promote verified release manifest after 3 attempts"
           exit 1
 
+      - name: Publish the successful manifest API digest to the operations clock
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess
+          from scripts.v1.dev_alert_clock.clock_state import TABLE, release_item
+          with open("docs/reports/release-manifest.latest.json") as source:
+              item = release_item(json.load(source))
+          subprocess.run(["aws", "dynamodb", "put-item", "--table-name", TABLE,
+                          "--item", json.dumps(item)], check=True)
+          PY
+
       # ECR cleanup: manifest-aware, keep latest + newest 10 sha- per repo.
       # Previous inline bash version silently failed (deleted=0 on every run) because
       # `jq`'s pretty-print JSON could not be passed to `aws ecr batch-delete-image --image-ids`

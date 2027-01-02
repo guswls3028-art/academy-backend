@@ -1,4 +1,4 @@
-"""Main-only cron bridge. The runner can publish, the API image alone can read the DB."""
+"""The cron runner can publish, the verified API image alone can read the DB."""
 import base64
 import hashlib
 import json
@@ -102,6 +102,26 @@ def aws(*args, stdin=None):
     return json.loads(result.stdout)
 
 
+def parse_mail_output(stdout, operation):
+    """Accept one management command result without echoing SSM output."""
+    marker = "ACADEMY_MAIL="
+    if isinstance(stdout, str) and stdout.count(marker) == 1:
+        for line in stdout.splitlines():
+            if not line.startswith(marker):
+                continue
+            payload = line.removeprefix(marker)
+            if payload == "legacy" and operation == "--claim":
+                print("Promoted image predates developer mail.")
+                return {}
+            try:
+                result = json.loads(payload)
+            except ValueError:
+                break
+            if isinstance(result, dict):
+                return result
+    raise RuntimeError("Invalid developer mail command output")
+
+
 def run_command(instance, image, operation, *, public_key=None):
     if public_key and not re.fullmatch(r"[A-Za-z0-9+/]{380,420}={0,2}", public_key):
         raise ValueError("Invalid transport key")
@@ -126,15 +146,7 @@ def run_command(instance, image, operation, *, public_key=None):
         except RuntimeError:
             continue  # Invocation may not be visible immediately.
         if invocation["Status"] == "Success":
-            payloads = [line.removeprefix("ACADEMY_MAIL=")
-                        for line in invocation["StandardOutputContent"].splitlines()
-                        if line.startswith("ACADEMY_MAIL=")]
-            if len(payloads) != 1:
-                break
-            if payloads[0] == "legacy" and operation == "--claim":
-                print("Promoted image predates developer mail.")
-                return {}
-            return json.loads(payloads[0])
+            return parse_mail_output(invocation.get("StandardOutputContent"), operation)
         if invocation["Status"] not in {"Pending", "InProgress", "Delayed"}:
             break
     raise RuntimeError("Developer mail management command failed")
@@ -170,9 +182,10 @@ def open_details(private, claim, sealed):
     raise ValueError("Invalid sealed mail content")
 
 
-def require_operator(topic, expected):
-    # The CLI auto-paginates. No other endpoint, including pending subscriptions, is permitted.
-    result = aws("sns", "list-subscriptions-by-topic", "--topic-arn", topic)
+def require_operator(topic, expected, *, transport=None):
+    # No other endpoint, including pending subscriptions, is permitted.
+    result = (transport.subscriptions(topic) if transport is not None else
+              aws("sns", "list-subscriptions-by-topic", "--topic-arn", topic))
     subscriptions = result.get("Subscriptions", [])
     if len(subscriptions) == 1 and not result.get("NextToken"):
         sub = subscriptions[0]
@@ -184,24 +197,27 @@ def require_operator(topic, expected):
     raise RuntimeError("Operator email subscription mismatch")
 
 
-def deliver(instance, image, *, probe=False):
+def deliver(instance, image, *, probe=False, transport=None):
     match = re.fullmatch(r"(\d{12})\.dkr\.ecr\.ap-northeast-2\.amazonaws\.com/academy-api@sha256:[0-9a-f]{64}", image)
     if not match or not re.fullmatch(r"i-[0-9a-f]{8,17}", instance):
         raise ValueError("Invalid runtime target")
     topic = f"arn:aws:sns:{REGION}:{match[1]}:academy-ops-alerts"
     expected = os.environ.get("ACADEMY_MAIL_SUBSCRIPTION_SHA256")
+    if transport is not None and not re.fullmatch(r"[0-9a-f]{64}", expected or ""):
+        raise RuntimeError("Missing or invalid operator subscription pin")
+    command = run_command if transport is None else transport.command
     private, public = transport_key() if expected else (None, None)
     if probe:
         if not expected:
             raise RuntimeError("Missing operator subscription pin")
-        require_operator(topic, expected)
-        sample = run_command(instance, image, "--probe", public_key=public)
+        require_operator(topic, expected, transport=transport)
+        sample = command(instance, image, "--probe", public_key=public)
         details = open_details(private, "probe", sample["sealed"])
         if "강의 개설 방법" not in render({"contact": 1}, details)[1]:
             raise RuntimeError("Developer mail probe failed")
         print("Verified operator subscription and sealed inquiry rendering. No publish or reservation.")
         return
-    batch = run_command(instance, image, "--claim", public_key=public)
+    batch = command(instance, image, "--claim", public_key=public)
     if batch == {}:
         print("No pending developer mail.")
         return
@@ -210,17 +226,21 @@ def deliver(instance, image, *, probe=False):
     claim = UUID(hex=batch["claim"]).hex
     details = open_details(private, claim, batch["sealed"]) if "sealed" in batch else ()
     subject, body = render(batch["counts"], details)
-    if details:
-        require_operator(topic, expected)
-    receipt = aws("sns", "publish", "--topic-arn", topic,
-                  "--subject", subject, "--message", "file:///dev/stdin", stdin=body)
+    if details or transport is not None:
+        require_operator(topic, expected, transport=transport)
+    if transport is not None:
+        receipt = transport.publish(topic, subject, body)
+    else:
+        receipt = aws("sns", "publish", "--topic-arn", topic,
+                      "--subject", subject, "--message", "file:///dev/stdin", stdin=body)
     if not receipt.get("MessageId"):
         raise RuntimeError("Missing SNS publish receipt")
     count = sum(batch["counts"].values())
     # Once SNS accepts, only retry the idempotent receipt write, never the publish.
     for attempt in range(2):
         try:
-            if run_command(instance, image, f"--ack {claim}") == {"ack": count}:
+            ack = command(instance, image, f"--ack {claim}")
+            if ack == {"ack": count} and type(ack["ack"]) is int:
                 print(f"Developer mail accepted and acknowledged for {count} events.")
                 return
         except (RuntimeError, subprocess.TimeoutExpired, ValueError):
