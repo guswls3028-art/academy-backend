@@ -99,7 +99,7 @@ class AnswerKeyViewSet(ModelViewSet):
         if copy_result.question_id_map:
             answers = remap_answer_keys(answers, copy_result.question_id_map)
         previous = AnswerKey.objects.filter(exam=owner_exam).values_list("answers", flat=True).first()
-        validate_key_edit(owner_exam.tenant, previous, answers)
+        validate_key_edit(owner_exam, previous, answers)
         answer_key, _ = AnswerKey.objects.update_or_create(
             exam=owner_exam,
             defaults={"answers": answers},
@@ -122,13 +122,13 @@ class AnswerKeyViewSet(ModelViewSet):
         previous_answers = serializer.instance.answers
         if answers is not None and copy_result.question_id_map:
             answers = remap_answer_keys(answers, copy_result.question_id_map)
-            validate_key_edit(owner_exam.tenant, remap_answer_keys(previous_answers, copy_result.question_id_map), answers)
+            validate_key_edit(owner_exam, remap_answer_keys(previous_answers, copy_result.question_id_map), answers)
             serializer.save(exam=owner_exam, answers=answers)
             if previous_answers != answers:
                 self._changed_answer_owner_id = owner_exam.id
             return
         if answers is not None:
-            validate_key_edit(owner_exam.tenant, previous_answers, answers)
+            validate_key_edit(owner_exam, previous_answers, answers)
         serializer.save(exam=owner_exam)
         if answers is not None and previous_answers != serializer.instance.answers:
             self._changed_answer_owner_id = owner_exam.id

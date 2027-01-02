@@ -21,15 +21,25 @@ def workbook_keys(exam, answers) -> dict[int, WorkbookKey]:
     return parsed
 
 
-def validate_key_edit(tenant, previous, answers):
+def validate_key_edit(exam, previous, answers, *, reviewed_choice_count=None):
     """An edit may change accepted terms but cannot silently reassign existing slots."""
     from rest_framework.exceptions import ValidationError as RequestError
 
     previous = previous or {}
     candidates = {str(k) for data in (previous, answers) for k, v in data.items()
                   if has_workbook_label(v)}
-    if not candidates or not jsw_enabled(tenant):
+    if not candidates or not jsw_enabled(exam.tenant):
         return
+    # Review uses confirmed numbers before questions exist. Later edits use persisted IDs.
+    if reviewed_choice_count is not None:
+        allowed = {str(n) for n in range(1, reviewed_choice_count + 1)}
+    else:
+        from apps.support.omr.score_shape import get_exam_score_shape
+
+        shape = get_exam_score_shape(exam)
+        allowed = {str(qid) for qid, kind in shape.question_kind_by_id.items() if kind == "choice"}
+    if not candidates <= allowed:
+        raise RequestError({"answers": "주간지 자동 채점 문항은 현재 시험의 선택형 범위에 포함해 주세요."})
     for qid in candidates:
         old = parse_workbook_key(previous.get(qid))
         new = parse_workbook_key(answers.get(qid))

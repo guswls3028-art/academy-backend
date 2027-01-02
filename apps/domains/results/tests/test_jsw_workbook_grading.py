@@ -96,6 +96,23 @@ class WorkbookGradingTests(TestCase):
         self.legacy.refresh_from_db()
         self.assertEqual(self.legacy.total_score, 60)
 
+    def test_edit_rejects_workbook_key_for_essay_and_unknown_question(self):
+        self.exam.grading_mode, self.exam.choice_question_count = "mixed", 4
+        self.exam.save(update_fields=["grading_mode", "choice_question_count"])
+        self.sheet.choice_count, self.sheet.essay_count = 4, 1
+        self.sheet.save(update_fields=["choice_count", "essay_count"])
+        self.questions[-1].question_kind = "essay"
+        self.questions[-1].save(update_fields=["question_kind"])
+        previous = self.answer_key.answers
+        for qid in (str(self.questions[-1].pk), "missing"):
+            with self.subTest(qid=qid):
+                response = self._request(self.key_path, method="patch", status=400, data={
+                    "answers": {**previous, qid: "[순서] D-C-B"},
+                })
+                self.assertIn("선택형", str(response))
+                self.answer_key.refresh_from_db()
+                self.assertEqual(self.answer_key.answers, previous)
+
     def test_manual_preview_apply_and_regrade_keep_answers_and_history(self):
         sheet = self._request(self.exam_path + "manual-grading/")
         self.assertEqual([q["answer_type"] for q in sheet["questions"]], [*FORMATS, "choice", "choice"])

@@ -348,6 +348,36 @@ class ExamSegmentationReviewTests(TestCase):
         self.assertEqual(a.image_key, self.p2.problem_image_key)
         self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers, {str(a.pk): "4"})
 
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    @patch("apps.domains.ai.gateway.dispatch_job")
+    def test_mixed_workbook_must_stay_in_the_final_choice_range(self, _dispatch):
+        from apps.core.models import Program
+
+        self.tenant.code = "qa-jsw-mixed"
+        self.tenant.save(update_fields=["code"])
+        Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": True})
+        self.exam.grading_mode = Exam.GradingMode.MIXED
+        self.exam.choice_question_count = 1
+        self.exam.save(update_fields=["grading_mode", "choice_question_count"])
+        key = "[순서] D-B-C"
+        self.p1.region_meta["answer_candidate"] = key
+        self.p1.save(update_fields=["region_meta"])
+        items = [
+            {"id": self.p1.pk, "number": 2, "answer": key},
+            {"id": self.p2.pk, "number": 1, "answer": "4"},
+        ]
+        approve = ExamSegmentationApproveView.as_view()
+        denied = approve(self._request("post", "/approve", {"items": items}), exam_id=self.exam.pk)
+        self.assertEqual(denied.status_code, 400, denied.data)
+        self.assertIn("선택형", str(denied.data))
+        self.assertFalse(AnswerKey.objects.filter(exam=self.exam).exists())
+        self.assertEqual(self.exam.question_proposals.count(), 2)
+        items[0]["number"], items[1]["number"], items[1]["answer"] = 1, 2, ""
+        saved = approve(self._request("post", "/approve", {"items": items}), exam_id=self.exam.pk)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        first = ExamQuestion.objects.get(sheet__exam=self.exam, number=1)
+        self.assertEqual(AnswerKey.objects.get(exam=self.exam).answers, {str(first.pk): key})
+
     @patch("apps.domains.ai.gateway.dispatch_job")
     def test_mixed_does_not_silently_move_boundary_and_rechecks_reviewed_settings(self, _dispatch):
         self.exam.grading_mode = Exam.GradingMode.MIXED

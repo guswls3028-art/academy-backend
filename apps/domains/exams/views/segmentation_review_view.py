@@ -439,9 +439,10 @@ class ExamSegmentationApproveView(APIView):
                         })
 
                 validate_key_edit(
-                    request.tenant,
+                    exam,
                     {str(n): (p.region_meta or {}).get("answer_candidate") for p, n, _, _, _ in selected},
                     {str(n): answer for _, n, _, _, answer in selected},
+                    reviewed_choice_count=choice_count,
                 )
                 answer_source_requested = any(
                     bool((proposal.region_meta or {}).get("answer_source_requested"))
