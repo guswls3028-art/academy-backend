@@ -83,11 +83,11 @@ _AUTH_FAIL_UNTIL = 0.0
 _AUTH_FAIL_COOLDOWN_SEC = int(os.environ.get("VISION_OCR_AUTH_FAIL_COOLDOWN_SEC", "1800"))
 
 
-def _is_auth_disabled_now() -> bool:
+def _is_auth_disabled_now(*, units: int = 1) -> bool:
     import time
     if time.time() < _AUTH_FAIL_UNTIL:
         # circuit open 상태에서 호출 시도 = retry 폭주 시그널. 카운트.
-        _emit_vision_metric(_CW_METRIC_AUTH_FAILS)
+        _emit_vision_metric(_CW_METRIC_AUTH_FAILS, units=units)
         return True
     return False
 
@@ -220,7 +220,7 @@ def _get_cw_client() -> Any:
     return _cached_cw_client
 
 
-def _emit_vision_metric(metric_name: str) -> None:
+def _emit_vision_metric(metric_name: str, units: int = 1) -> None:
     """CloudWatch에 Vision OCR 호출/에러 메트릭 put. 실패는 silent — OCR 결과에 영향 없음.
 
     tenant context가 설정되어 있으면 TenantId 차원도 함께 emit하여
@@ -241,12 +241,12 @@ def _emit_vision_metric(metric_name: str) -> None:
             tenant_id_str = None
 
         metrics: List[dict] = [
-            {"MetricName": metric_name, "Value": 1, "Unit": "Count"},
+            {"MetricName": metric_name, "Value": units, "Unit": "Count"},
         ]
         if tenant_id_str:
             metrics.append({
                 "MetricName": metric_name,
-                "Value": 1,
+                "Value": units,
                 "Unit": "Count",
                 "Dimensions": [{"Name": "TenantId", "Value": tenant_id_str}],
             })
@@ -399,6 +399,157 @@ def _is_auth_failure_message(msg: str) -> bool:
         or "permission_denied" in m
         or "unauthenticated" in m
     )
+
+
+_EXAM_BATCH_SIZE = 5
+_EXAM_BATCH_BYTES = 6 * 1024 * 1024  # Leave room for base64 and the JSON request envelope.
+
+
+class ExamTextOCR:
+    """Read each temporary image immediately. Keep only the bounded set of uncached bytes."""
+
+    def __init__(self, count: int):
+        self._texts = [""] * count
+        self._pending: dict[bytes, list[int]] = {}
+        self._quota_blocked = False
+        self._credentials_missing = False
+        self._cache_hits = 0
+
+    def add(self, position: int, path: str) -> None:
+        content = _prepare_image_for_vision(path)
+        if content in self._pending:
+            self._pending[content].append(position)
+            return
+        cached = _ocr_cache_get(content, kind="text")
+        if isinstance(cached, dict) and not cached.get("error") and isinstance(cached.get("text"), str):
+            self._cache_hits += 1
+            self._texts[position] = cached["text"]
+            return
+        if self._quota_blocked or self._credentials_missing:
+            return
+        if self._pending and sum(map(len, self._pending)) + len(content) > _EXAM_BATCH_BYTES:
+            self._flush()
+        self._pending[content] = [position]
+        if len(self._pending) >= _EXAM_BATCH_SIZE or len(content) >= _EXAM_BATCH_BYTES:
+            self._flush()
+
+    def finish(self) -> list[str]:
+        self._flush()
+        if self._cache_hits:
+            _emit_vision_metric(_CW_METRIC_CACHE_HITS, units=self._cache_hits)
+            self._cache_hits = 0
+        return self._texts
+
+    def _flush(self) -> None:
+        pending, self._pending = self._pending, {}
+        self._recognize(pending, retry=True)
+
+    def _recognize(self, images: dict[bytes, list[int]], *, retry: bool) -> None:
+        if not images or self._quota_blocked or self._credentials_missing or _is_auth_disabled_now(units=len(images)):
+            return
+        approved = []
+        for content in images:
+            try:
+                _track_ocr_usage()  # One unit per submitted image, including recovery requests.
+            except Exception as exc:
+                self._quota_blocked = True
+                logger.warning("Exam OCR usage check blocked (%s)", type(exc).__name__)
+                break
+            approved.append(content)
+        if not approved:
+            return
+
+        try:
+            client = _get_vision_client()
+            if len(approved) == 1:
+                response = timed_call("google.text", client.text_detection, image=vision.Image(content=approved[0]))
+                rows = [response]
+            else:
+                requests = [
+                    vision.AnnotateImageRequest(
+                        image=vision.Image(content=content),
+                        features=[vision.Feature(type_=vision.Feature.Type.TEXT_DETECTION)],
+                    )
+                    for content in approved
+                ]
+                result = timed_call("google.text.batch", client.batch_annotate_images, requests=requests)
+                rows = list(getattr(result, "responses", None) or [])
+        except Exception as exc:
+            _emit_vision_metric(_CW_METRIC_ERRORS, units=len(approved))
+            if type(exc).__name__ == "DefaultCredentialsError":
+                # A deployment without ADC must not probe the metadata service once per batch.
+                # Only this job backs off. Cache reads and the next job remain independent.
+                self._credentials_missing = True
+                logger.warning("Exam OCR credentials are unavailable")
+                return
+            # A rejected multi-image envelope can contain otherwise valid images.
+            rejected = len(approved) > 1 and getattr(exc, "code", 0) in (400, 413)
+            recover = approved if self._recoverable(exc) or rejected else []
+        else:
+            _emit_vision_metric(_CW_METRIC_CALLS, units=len(approved))
+            recover = []
+            errors = 0
+            if len(rows) != len(approved):
+                # No IDs are echoed. A short or extra response cannot be aligned safely.
+                errors = len(approved)
+                for row in rows:
+                    if getattr(row, "error", None):
+                        self._recoverable(row.error)
+                recover = approved
+            else:
+                for content, row in zip(approved, rows, strict=True):
+                    error = getattr(row, "error", None)
+                    text = _exam_annotation_text(row)
+                    if text is None:
+                        errors += 1
+                        if self._recoverable(error):
+                            recover.append(content)
+                        continue
+                    _ocr_cache_put(content, kind="text", payload={"text": text})
+                    for position in images[content]:
+                        self._texts[position] = text
+            if errors:
+                _emit_vision_metric(_CW_METRIC_ERRORS, units=errors)
+
+        if retry:
+            for content in recover:
+                self._recognize({content: images[content]}, retry=False)
+
+    def _recoverable(self, error) -> bool:
+        # Google RPC status, HTTP status or SDK transport exception.
+        code = getattr(error, "code", 0)
+        message = str(error) if isinstance(error, Exception) else str(getattr(error, "message", "") or "")
+        if code in (7, 16, 401, 403) or _is_auth_failure(error) or _is_auth_failure_message(message):
+            _trip_auth_breaker("exam_text")
+            return False
+        if (code in (8, 429) or type(error).__name__ in ("TooManyRequests", "ResourceExhausted")
+                or "quota" in message.lower() or "resource_exhausted" in message.lower()):
+            self._quota_blocked = True
+            return False
+        if code in (4, 10, 13, 14, 408, 500, 502, 503, 504):
+            return True
+        if isinstance(error, Exception):
+            return isinstance(error, (TimeoutError, ConnectionError)) or type(error).__name__ in (
+                "DeadlineExceeded", "InternalServerError", "ServiceUnavailable", "GatewayTimeout",
+            )
+        return not code
+
+
+def _exam_annotation_text(row) -> str | None:
+    """An explicit empty annotation list is valid. An error or malformed row is never cached."""
+    error = getattr(row, "error", None)
+    if error is not None and (getattr(error, "code", 0) or getattr(error, "message", None) != ""):
+        return None
+    annotations = getattr(row, "text_annotations", None)
+    if annotations is None or isinstance(annotations, (bytes, str, dict)):
+        return None
+    try:
+        if len(annotations) == 0:
+            return ""
+        text = getattr(annotations[0], "description", None)
+    except (IndexError, TypeError, KeyError):
+        return None
+    return text if isinstance(text, str) else None
 
 
 class _VisionBlocksUnavailable(Exception):

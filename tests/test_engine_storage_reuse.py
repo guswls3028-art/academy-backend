@@ -1,6 +1,7 @@
 """Document image uploads keep their bytes, order and recovery with a shared client."""
 from hashlib import sha256
 from io import BytesIO
+from threading import Barrier
 from unittest.mock import Mock, call
 
 import cv2
@@ -10,7 +11,7 @@ import pytest
 from academy.adapters.ai.detection import segment_dispatcher
 from academy.application.use_cases.ai.pipelines import matchup_pipeline as matchup
 from academy.application.use_cases.ai.pipelines import pdf_question_pipeline as pdf
-from apps.infrastructure.storage import r2
+from apps.infrastructure.storage import exam_images, r2
 from apps.infrastructure.storage.image_uploads import image_upload_batch
 from apps.shared.contracts.ai_job import AIJob
 
@@ -26,6 +27,7 @@ def page(monkeypatch, tmp_path):
     monkeypatch.setattr(pdf, "segment_questions_multipage", segment)
     monkeypatch.setattr(segment_dispatcher, "segment_questions_multipage", segment)
     monkeypatch.setattr(r2, "_storage_bucket", lambda: "synthetic")
+    monkeypatch.setattr(exam_images, "_storage_bucket", lambda: "synthetic")
     return path, np.split(pixels, 3)
 
 
@@ -33,17 +35,20 @@ def test_pdf_lost_receipt_keeps_other_keys_and_retries_same_png_on_fresh_client(
     path, tiles = page
     monkeypatch.setattr(pdf, "_extract_pdf_text", lambda _: ({}, {}))
     saved = []
+    concurrent = Barrier(3, timeout=5)
 
-    def upload(*, Fileobj, Key, Bucket, ExtraArgs):
+    def upload(*, Fileobj, Key, Bucket, ExtraArgs, Config):
+        assert not Config.use_threads
+        concurrent.wait()
         saved.append((Fileobj.read(), Key, Bucket, ExtraArgs))
-        if len(saved) == 2:
+        if len(saved) <= 3 and Key.endswith("/q002.png"):
             raise TimeoutError("lost response")
 
     clients = [Mock(), Mock()]
     for client in clients:
         client.upload_fileobj.side_effect = upload
     factory = Mock(side_effect=clients)
-    monkeypatch.setattr(r2, "_get_s3_client", factory)
+    monkeypatch.setattr(exam_images, "_get_s3_client", factory)
     results = [
         pdf.run_pdf_question_pipeline(
             job=AIJob.new(type="question_segmentation", payload={}), local_path=path,
@@ -56,13 +61,47 @@ def test_pdf_lost_receipt_keeps_other_keys_and_retries_same_png_on_fresh_client(
         png = cv2.imencode(".png", tile)[1].tobytes()
         key = f"tenants/7/exams/questions/9/{sha256(png).hexdigest()}/q{number:03d}.png"
         expected.append((png, key, "synthetic", {"ContentType": "image/png"}))
-    assert saved == expected * 2
+    assert sorted(saved[:3]) == sorted(saved[3:]) == sorted(expected)
     assert list(results[0]["question_image_keys"]) == [1, 3]
     assert "image_missing" in results[0]["questions"][1]["quality_flags"]
     assert list(results[1]["question_image_keys"].values()) == [item[1] for item in expected]
     assert factory.call_count == 2
     for client in clients:
         client.close.assert_called_once_with()
+
+
+def test_pdf_drains_solutions_and_discards_only_unconfirmed_keys_and_passages(page, monkeypatch):
+    path, _ = page
+    monkeypatch.setattr(pdf, "_extract_pdf_text", lambda _: ({}, {}))
+    monkeypatch.setattr(pdf, "_extract_explanations", lambda *a, **kw: [
+        {"question_number": n, "text": str(n), "page_index": 0} for n in (1, 2, 3)
+    ])
+    monkeypatch.setattr(pdf, "_record_passage", lambda q, **kw: q.update(shared_passage_v1={"number": q["number"]}))
+    client = Mock()
+    # First crop cannot start a client. The final solution loses its receipt.
+    factory = Mock(side_effect=[TimeoutError("setup"), client])
+    monkeypatch.setattr(exam_images, "_get_s3_client", factory)
+
+    def upload(*, Key, **kwargs):
+        if "/explanations/" in Key and Key.endswith("/q003.png"):
+            raise TimeoutError("last write")
+
+    client.upload_fileobj.side_effect = upload
+    result = pdf.run_pdf_question_pipeline(
+        job=AIJob.new(type="question_segmentation", payload={}), local_path=path,
+        payload={"exam_id": 12}, tenant_id="8", record_progress=Mock(),
+    ).result
+    assert factory.call_count == 2 and client.upload_fileobj.call_count == 5
+    client.close.assert_called_once_with()
+    assert list(result["question_image_keys"]) == [2, 3]
+    first, second, third = result["questions"]
+    assert "image_missing" in first["quality_flags"] and "shared_passage_v1" not in first
+    assert [row["shared_passage_v1"]["number"] for row in (second, third)] == [2, 3]
+    assert [item["text"] for item in result["explanations"]] == ["1", "2", "3"]
+    for n, row in enumerate(result["explanations"][:2], 1):
+        assert row["image_key"].startswith("tenants/8/exams/explanations/12/")
+        assert row["image_key"].endswith(f"/q{n:03d}.png")
+    assert "image_key" not in result["explanations"][2]
 
 
 def test_matchup_shares_client_for_crops_and_page_preview(page, monkeypatch):
