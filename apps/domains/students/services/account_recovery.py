@@ -385,8 +385,11 @@ def reset_staff_password(
     account: RecoveryAccount,
     *,
     temp_password: str,
+    preserve_whitespace: bool = False,
 ) -> str:
-    password = str(temp_password or "").strip()
+    password = str(temp_password or "")
+    if not preserve_whitespace:
+        password = password.strip()
     if len(password) < 4:
         raise AccountRecoveryValidationError("설정할 임시 비밀번호를 4자 이상 입력해 주세요.")
 

@@ -1227,10 +1227,10 @@ class Command(BaseCommand):
     @staticmethod
     def _owned_activity_rows(*, tenant, user_ids):
         activity_rows = OpsAuditLog.objects.filter(
-            action__in=SCENARIO_ACTIVITY_AUDIT_ACTIONS,
+            Q(action__in=SCENARIO_ACTIVITY_AUDIT_ACTIONS, target_user_id__in=user_ids, actor_user_id__in=user_ids)
+            | Q(action="student.initial_accounts", target_user_id__in=user_ids, actor_user__isnull=True)
+            | Q(action="student.initial_password_repair", actor_user_id__in=user_ids, target_user__isnull=True),
             target_tenant=tenant,
-            target_user_id__in=user_ids,
-            actor_user_id__in=user_ids,
             created_at__lte=timezone.now(),
         )
         ownership_started_at = Command._scenario_ownership_start(tenant)

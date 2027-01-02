@@ -56,7 +56,7 @@ HEADER_ALIASES: dict[str, tuple[str, ...]] = {
         "학생핸드", "학생전화",
         "student phone", "student mobile",
     ),
-    "school_type": ("학교유형", "학교 유형", "school type"),
+    "school_type": ("학교유형", "학교 유형", "학교급", "school type"),
     "school": ("학교", "학교(학년)", "학교명", "출신학교", "school", "school / grade"),
     "grade": ("학년", "학년도", "grade"),
     "gender": ("성별", "남자", "여자", "남성", "여성", "남", "여", "녀"),
@@ -801,17 +801,22 @@ def _parse_student_worksheet(
         school = school_parsed or school_cell
         grade = grade_parsed or grade_cell
         school_type_cell = _cell_str(row, col.get("school_type")).upper()
+        school_type_cell = {"초등": "ELEMENTARY", "중등": "MIDDLE", "고등": "HIGH"}.get(
+            school_type_cell, school_type_cell
+        )
         if school_type_cell and school_type_cell not in {"ELEMENTARY", "MIDDLE", "HIGH"}:
             validation_errors.append({
                 "row": r + 1,
                 "name": name or "(이름 없음)",
-                "reason": "학교유형은 ELEMENTARY, MIDDLE, HIGH 중 하나로 입력해 주세요.",
+                "reason": "학교유형은 초등, 중등, 고등 중 하나로 입력해 주세요.",
             })
             continue
-        # Match the final import's school-name precedence, including 중동고.
-        school_type = _infer_school_type(school, school_type_cell or "HIGH")
         grade = "".join(chr(ord(c) - 0xFEE0) if "０" <= c <= "９" else c for c in grade)
         grade = re.sub(r"^([+-]?[0-9]+)\s*학년$", r"\1", grade).strip()
+        # Only grades 4–6 unambiguously identify a level on a nameless row.
+        if not school and not school_type_cell and grade.lstrip("+").lstrip("0") in {"4", "5", "6"}:
+            school_type_cell = "ELEMENTARY"
+        school_type = _infer_school_type(school, school_type_cell or "HIGH")
         gender_raw = _cell_str(row, col.get("gender")).upper()
         gender = {"M": "M", "MALE": "M", "남": "M", "남자": "M", "남성": "M",
                   "F": "F", "FEMALE": "F", "여": "F", "여자": "F", "여성": "F"}.get(gender_raw)

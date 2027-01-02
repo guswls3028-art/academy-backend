@@ -1396,6 +1396,12 @@ class SetupYmathRealuseScenarioTests(TestCase):
                 "video.review_watch.allowance.update",
             )
         ]
+        owned_activity_ids += [
+            OpsAuditLog.objects.create(action="student.initial_accounts", target_tenant=tenant,
+                                       target_user=owned_users[0]).pk,
+            OpsAuditLog.objects.create(action="student.initial_password_repair", target_tenant=tenant,
+                                       actor_user=owned_users[1]).pk,
+        ]
         foreign_actor_audit = OpsAuditLog.objects.create(
             actor_user=other_user,
             actor_username=other_user.username,

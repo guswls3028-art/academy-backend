@@ -19,7 +19,10 @@ def _workbook(current, previous=None, *, unnamed_style=False, extra=()):
         if row is None:
             continue
         sheet = workbook.create_sheet(title)
-        sheet.append(["이름", "학생전화번호", "학부모전화번호"])
+        headers = ["이름", "학생전화번호", "학부모전화번호"]
+        if len(row) == 5:
+            headers.extend(["학교급", "학년"])
+        sheet.append(headers)
         sheet.append(row)
         if title == "현재":
             for item in extra:
@@ -55,6 +58,36 @@ def _verify_imported_pair(tenant, student_id, job_id):
     require(paired.user.check_password(_decrypt(paired.pending_account_notice_student_password_ciphertext))
             and paired.parent.user.check_password(_decrypt(paired.pending_account_notice_parent_password_ciphertext)),
             "Excel account notice does not match both logins")
+
+
+def _verify_initial_repair(http, tenant, student_id):
+    """Exercise the Tools-created accounts through the candidate staff and family APIs."""
+    import secrets
+    import requests
+    from apps.core.services.wrong_note_development_scenario import login
+    from apps.domains.students.services.account_notice import _decrypt
+
+    path = "students/repair_initial_passwords/"
+    values = {"student_ids": [student_id], "student_password": "0" + secrets.token_hex(6),
+              "parent_password": "0" + secrets.token_hex(6)}
+    preview = api(http, "POST", path, json=values)
+    require(not preview["applied"] and preview["eligible"] == 2 and preview["notices"] == 0,
+            "Initial credential preview scope mismatch")
+    commit = dict(values, preview_token=preview["preview_token"])
+    api(http, "POST", path, 409, json=dict(commit, parent_password=values["student_password"]))
+    saved = api(http, "POST", path, json=commit)
+    require(saved["applied"] and saved["eligible"] == 2 and saved["notices"] == 0, "Correction did not persist")
+    api(http, "POST", path, 409, json=commit)
+    student = Student.objects.select_related("user", "parent__user").get(tenant=tenant, pk=student_id)
+    for user, username, role in ((student.user, student.ps_number, "student"),
+                                 (student.parent.user, student.parent_phone, "parent")):
+        value = values[role + "_password"]
+        require(user.token_version == 1 and user.must_change_password
+                and _decrypt(getattr(student, f"pending_account_notice_{role}_password_ciphertext")) == value,
+                "Initial notice did not follow correction")
+        with requests.Session() as client:
+            login(client, tenant, username, value)
+            require(api(client, "GET", "core/me/")["id"] == user.pk, "Repaired login mismatch")
 
 
 def verify_excel_roster(http, tenant, seal, enrollment, peer):
@@ -96,19 +129,29 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
     paired_name = "합성가족학생"
     before = set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True))
     result = upload("students/bulk_create_from_excel/", "students",
-                    _workbook([name, "01000009764", None], ["보관학생", "01000009765", None], unnamed_style=True,
+                    _workbook([name, "01000009764", None, "초등", 6], ["보관학생", "01000009765", None], unnamed_style=True,
                               extra=([paired_name, "01000009891", "01000009892"],)),
                     {**selected, "password_mode": "random", "parent_initial_password_mode": "random"})
     require(result["total"] == result["created"] == len(result["created_rows"]) == 2
             and not result["failed"] and not result["duplicates"] and not result["restored"],
             "Unexpected Excel student import")
     student_id, paired_id = [item["student_id"] for item in result["created_rows"]]
+    elementary = api(http, "GET", f"students/{student_id}/")
+    standard = api(http, "GET", f"students/{paired_id}/")
+    require(elementary["school_type"] == "ELEMENTARY" and elementary["grade"] == 6
+            and not elementary["elementary_school"] and standard["school_type"] == "HIGH"
+            and Student.objects.filter(tenant=tenant, pk=student_id, school_type="ELEMENTARY",
+                                       grade=6, elementary_school__isnull=True).exists()
+            and Student.objects.filter(tenant=tenant, pk=paired_id, school_type="HIGH").exists(),
+            "Mixed school levels did not survive worker import and staff readback")
     require(student_id != paired_id and not before.intersection({student_id, paired_id})
-            and api(http, "GET", f"students/{student_id}/")["name"] == name
-            and api(http, "GET", f"students/{paired_id}/")["name"] == paired_name
+            and elementary["name"] == name
+            and standard["name"] == paired_name
             and Student.objects.filter(tenant=tenant, pk=student_id, parent__isnull=True).exists()
             and set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True)) == before | {student_id, paired_id},
             "Selected student did not persist in isolation")
+    _verify_imported_pair(tenant, paired_id, receipts[-1])
+    _verify_initial_repair(http, tenant, paired_id)
     _verify_imported_pair(tenant, paired_id, receipts[-1])
     require(deliveries() == initial_deliveries, "Excel import unexpectedly requested a notice")
 

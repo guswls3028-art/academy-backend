@@ -48,12 +48,14 @@ class StudentFilter(django_filters.FilterSet):
     name = django_filters.CharFilter(field_name="name", lookup_expr="icontains")
     gender = django_filters.CharFilter()
     grade = django_filters.NumberFilter()
+    elementary_school = django_filters.CharFilter(lookup_expr="icontains")
+    middle_school = django_filters.CharFilter(lookup_expr="icontains")
     high_school = django_filters.CharFilter(lookup_expr="icontains")
     major = django_filters.CharFilter(lookup_expr="icontains")
     is_managed = django_filters.BooleanFilter()
     student_phone = django_filters.CharFilter(method="filter_exact_phone")
     parent_phone = django_filters.CharFilter(method="filter_exact_phone")
-    # 고등학교 = HIGH만, 중학교 = MIDDLE만 (미입력/빈값 제외, 완전 일치)
+    # 학교명이 없는 학생도 학교급으로 찾을 수 있다.
     school_type = django_filters.ChoiceFilter(
         choices=Student.SCHOOL_TYPE_CHOICES,
         field_name="school_type",
@@ -68,6 +70,8 @@ class StudentFilter(django_filters.FilterSet):
             "name",
             "gender",
             "grade",
+            "elementary_school",
+            "middle_school",
             "high_school",
             "major",
             "is_managed",
