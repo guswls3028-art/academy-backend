@@ -147,8 +147,14 @@ def create_for_next_period(program: "Program") -> Invoice | None:
 
     amounts = resolve_monthly_amounts(program)
 
-    # 결제 모드에 따른 due_date 결정
-    if program.billing_mode == "AUTO_CARD":
+    # AUTO_CARD was historically also the default for owners who never opted in.
+    mode = program.billing_mode
+    if mode == "AUTO_CARD" and settings.TOSS_AUTO_BILLING_ENABLED:
+        from apps.billing.services.enrollment import enrolled
+
+        if not enrolled(program):
+            mode = "INVOICE_REQUEST"
+    if mode == "AUTO_CARD":
         due_date = period_start  # 자동결제는 시작일에 청구
     else:
         due_date = period_start + timedelta(days=15)  # 세금계산서는 15일 유예
@@ -159,7 +165,7 @@ def create_for_next_period(program: "Program") -> Invoice | None:
             tenant_id=program.tenant_id,
             invoice_number=_generate_invoice_number(program.tenant, period_start),
             plan=program.billing_plan,
-            billing_mode=program.billing_mode,
+            billing_mode=mode,
             supply_amount=amounts["supply_amount"],
             tax_amount=amounts["tax_amount"],
             total_amount=amounts["total_amount"],
@@ -168,7 +174,7 @@ def create_for_next_period(program: "Program") -> Invoice | None:
             due_date=due_date,
             # 수동 청구는 생성 즉시 입금 확인 가능해야 한다. due_date는
             # 납부 기한이며 결제 가능 시작일이 아니다.
-            status=("SCHEDULED" if program.billing_mode == "AUTO_CARD" else "PENDING"),
+            status=("SCHEDULED" if mode == "AUTO_CARD" else "PENDING"),
         )
     except IntegrityError:
         # unique_invoice_per_period constraint 위반 = 이미 존재
@@ -265,6 +271,10 @@ def confirm_manual_payment(
 ) -> Invoice:
     """Atomically confirm manual payment and persist its reconciliation row."""
     _program, invoice = _lock_program_then_invoice(invoice_id)
+    if PaymentTransaction.objects.filter(
+        invoice=invoice, status__in=("PROCESSING", "SUCCESS", "PARTIALLY_REFUNDED", "REFUNDED"),
+    ).exists():
+        raise InvoiceTransitionError("카드 결제 결과를 확인한 후 수납해 주세요.")
     if invoice.status == "FAILED":
         _validate_transition(invoice.status, "PENDING")
         invoice.status = "PENDING"

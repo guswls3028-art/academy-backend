@@ -52,6 +52,10 @@ def validate_exam_grading_contract(
         raise ValidationError("answer_key contains unknown question ids", code="answer_key")
 
     if require_omr_answers:
+        from apps.support.exams.workbook_grading import workbook_keys
+
+        if workbook_keys(exam, answer_key.answers):
+            raise ValidationError("주간지 단답형은 온라인 또는 직접 입력으로 채점해 주세요.", code="answer_key")
         from apps.support.omr.score_shape import get_exam_score_shape
 
         shape = get_exam_score_shape(exam)

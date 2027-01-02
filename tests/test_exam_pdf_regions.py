@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import cv2
 import fitz
@@ -36,6 +37,9 @@ def process(tmp_path, monkeypatch):
         objects[key] = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)[:, :, ::-1]
 
     monkeypatch.setattr("apps.infrastructure.storage.r2.upload_fileobj_to_r2_storage", store)
+    client = Mock()
+    client.upload_fileobj.side_effect = lambda *, Key, Fileobj, **kw: store(key=Key, fileobj=Fileobj)
+    monkeypatch.setattr("apps.infrastructure.storage.exam_images._get_s3_client", lambda: client)
     monkeypatch.setattr(pipeline, "_extract_ocr_page_texts", lambda pages: {})
     monkeypatch.setattr(segment_dispatcher, "is_ocr_available", lambda: False)
 

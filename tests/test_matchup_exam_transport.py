@@ -23,6 +23,20 @@ def response(data):
     return stream
 
 
+def stub_ocr(monkeypatch, recognize):
+    class Reader:
+        def __init__(self, count):
+            self.texts = [""] * count
+
+        def add(self, position, path):
+            self.texts[position] = recognize(path).text
+
+        def finish(self):
+            return self.texts
+
+    monkeypatch.setitem(sys.modules, "academy.adapters.ai.ocr.google", SimpleNamespace(ExamTextOCR=Reader))
+
+
 def test_connections_are_job_local_and_each_image_has_its_own_scope(monkeypatch, tmp_path):
     images = [response(data) for data in (b"first", b"", b"third", b"last", b"next")]
     clients = [MagicMock(), MagicMock()]
@@ -46,7 +60,7 @@ def test_connections_are_job_local_and_each_image_has_its_own_scope(monkeypatch,
             raise TimeoutError("OCR unavailable")
         return SimpleNamespace(text=seen[-1].decode())
 
-    monkeypatch.setitem(sys.modules, "academy.adapters.ai.ocr.google", SimpleNamespace(google_ocr=recognize))
+    stub_ocr(monkeypatch, recognize)
     rows = [{"number": n, "image_key": key} for n, key in enumerate(("a.png", "", "b.png", "c.png", "d.png"), 1)]
     assert _ocr_exam_questions(rows, "first") == (["first", "", "", "", "last"], 3)
     assert _ocr_exam_questions(rows[:1], "next") == (["next"], 1)
@@ -98,7 +112,7 @@ def test_only_next_image_overlaps_ocr_and_interrupt_removes_both(monkeypatch, tm
     monkeypatch.setattr("requests.Session", lambda: session)
     monkeypatch.setattr(r2, "generate_presigned_get_url_storage", sign)
     monkeypatch.setattr("academy.adapters.ai.storage.downloader.download_to_tmp", fetch)
-    monkeypatch.setitem(sys.modules, "academy.adapters.ai.ocr.google", SimpleNamespace(google_ocr=recognize))
+    stub_ocr(monkeypatch, recognize)
     if interrupt:
         with pytest.raises(Interrupted):
             _ocr_exam_questions(rows, "interrupted")
@@ -126,8 +140,7 @@ def test_failed_signing_and_thread_start_keep_current_and_later_images(monkeypat
     monkeypatch.setattr(r2, "generate_presigned_get_url_storage", Mock(side_effect=[
         "https://test.invalid/first.png", ValueError("cannot sign"), "https://test.invalid/third.png",
     ]))
-    monkeypatch.setitem(sys.modules, "academy.adapters.ai.ocr.google",
-                        SimpleNamespace(google_ocr=lambda p: SimpleNamespace(text=Path(p).read_text())))
+    stub_ocr(monkeypatch, lambda p: SimpleNamespace(text=Path(p).read_text()))
     rows = [{"number": i, "image_key": f"{i}.png"} for i in range(1, 4)]
     assert _ocr_exam_questions(rows, "fallback") == (["first", "", "third"], 2)
     assert session.get.call_count == session.cookies.clear.call_count == 2
@@ -184,8 +197,13 @@ class ExamIndexReadbackTests(TestCase):
                               created_at=seal.created_at + timedelta(seconds=2),
                               started_at=seal.created_at + timedelta(seconds=6))
         with patch.object(smoke, "require_acks") as check:
-            timing = smoke.verify_exam_indexes(seal, [job], *exams)
+            stats = {}
+            timing = smoke.verify_exam_indexes(seal, [job], *exams, index_stats=stats)
             self.assertEqual(timing["analysis"], {"before_worker": 4000, "index_overlap": 2000})
+            self.assertEqual(stats, {
+                "exam": {"worker_ms": 3000, "indexed": 2, "nonempty_texts": 0},
+                "homework": {"worker_ms": 1000, "indexed": 2, "nonempty_texts": 0},
+            })
             check.assert_called_once_with(seal, [job, *indexes])
             stored.payload["downloaded_images"] = 1
             stored.save()
@@ -193,6 +211,10 @@ class ExamIndexReadbackTests(TestCase):
                 smoke.verify_exam_indexes(seal, [job], *exams)
             stored.payload["downloaded_images"] = 2
             stored.save()
-            MatchupProblem.objects.filter(tenant=tenant, source_exam_id=exam.pk).update(image_key="stale")
+            rows = MatchupProblem.objects.filter(tenant=tenant, source_exam_id=exam.pk)
+            rows.update(text="stale")
+            with pytest.raises(CommandError):
+                smoke.verify_exam_indexes(seal, [job], *exams)
+            rows.update(text="", image_key="stale")
             with pytest.raises(CommandError):
                 smoke.verify_exam_indexes(seal, [job], *exams)

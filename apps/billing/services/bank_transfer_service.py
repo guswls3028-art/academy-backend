@@ -14,7 +14,7 @@ from apps.billing.models import (
     Invoice,
     TaxInvoiceIssue,
 )
-from apps.billing.services import invoice_service, popbill_receipts
+from apps.billing.services import enrollment, invoice_service, popbill_receipts
 from apps.core.models.program import Program
 
 
@@ -127,6 +127,7 @@ def activate_for_tenant(tenant_id: int) -> Invoice:
             ]
         )
 
+    enrollment.withdraw(tenant_id)
     if program.billing_mode != "INVOICE_REQUEST":
         program.billing_mode = "INVOICE_REQUEST"
         program.save(update_fields=["billing_mode", "updated_at"])

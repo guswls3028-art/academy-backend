@@ -7,7 +7,7 @@ import os
 import shutil
 
 from apps.domains.tools.problem_review.renderers import render_problem_review_report
-from apps.domains.tools.problem_review.schema import build_source_draft
+from apps.domains.tools.problem_review.schema import MAX_QUESTIONS, build_source_draft
 from apps.domains.tools.problem_studio.async_transfer import source_files_from_archive
 from apps.domains.tools.problem_studio.ocr import OcrResult, extract_ocr_text_from_image
 from apps.domains.tools.problem_studio.structure import analyze_transfer_documents
@@ -105,6 +105,18 @@ def _analysis_ocr_context(job: AIJob) -> tuple[TransferOcrContext, dict[str, int
     )
 
 
+def _review_warnings(collection, structure):
+    warnings = list(collection.warnings)
+    if structure.structure_limit_reached or structure.structured_problem_count > MAX_QUESTIONS:
+        warnings.insert(0, f"문항 수가 많아 앞의 {MAX_QUESTIONS}문항까지만 리포트 초안에 포함했습니다.")
+    for action in structure.review_actions:
+        # The review tool has no separate transfer-workbook output.
+        if "원본 보존 문서" not in action:
+            warnings.append(action.replace("01_자체양식_문제검수본.doc에서", "문항별 분석에서")
+                            .replace("변환리포트와", "문항별 분석과"))
+    return warnings
+
+
 def handle_problem_review_analysis_job(job: AIJob) -> AIResult:
     payload = job.payload or {}
     tenant_id = str(job.tenant_id or "")
@@ -148,7 +160,7 @@ def handle_problem_review_analysis_job(job: AIJob) -> AIResult:
             }
             for item in structure.items
             if item.item_type == "problem"
-        ][:80]
+        ][:MAX_QUESTIONS]
         if not source_questions:
             return AIResult.failed(
                 job.id,
@@ -156,14 +168,10 @@ def handle_problem_review_analysis_job(job: AIJob) -> AIResult:
             )
 
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
-        warnings = list(collection.warnings)
-        warnings.extend(structure.review_actions)
-        if structure.structure_limit_reached:
-            warnings.append("문항 수가 많아 앞의 80문항까지만 리포트 초안에 포함했습니다.")
         source_draft = build_source_draft(
             metadata=metadata,
             questions=source_questions,
-            warnings=warnings,
+            warnings=_review_warnings(collection, structure),
         )
         _record_progress(job, "analysis", 45, "출제 기조와 문항별 포인트 분석 중")
         try:
@@ -175,10 +183,10 @@ def handle_problem_review_analysis_job(job: AIJob) -> AIResult:
             )
             engine = "ai"
         except Exception as exc:
-            logger.exception("PROBLEM_REVIEW_AI_FALLBACK job_id=%s", job.id)
+            logger.warning("PROBLEM_REVIEW_AI_FALLBACK job_id=%s error=%s", job.id, type(exc).__name__)
             source_draft["warnings"] = [
-                *source_draft.get("warnings", []),
-                f"AI 분석을 완료하지 못해 문항 전사 초안을 열었습니다. ({str(exc)[:160]})",
+                "AI 분석을 완료하지 못해 문항 전사 초안을 열었습니다. 원문과 대조한 후 직접 검수해 주세요.",
+                *source_draft.get("warnings", [])[:19],
             ]
             report = source_draft
             engine = "source_draft_fallback"

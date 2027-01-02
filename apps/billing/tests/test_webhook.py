@@ -443,6 +443,16 @@ class TestWebhookUnhandledEvent(TestWebhookEndpointBase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_invalid_event_type_or_explicit_empty_array_never_falls_back_to_flat_fields(self):
+        for event in (
+            {"eventType": ["PAYMENT_STATUS_CHANGED"], "data": {}},
+            {"eventType": "BILLING_DELETED", "data": [], "billingKey": "qa-test"},
+            {"eventType": "PAYMENT_STATUS_CHANGED", "data": None, "orderId": "qa-test"},
+        ):
+            with self.subTest(event_type=event["eventType"]):
+                response = self.client.post(self.url, data=json.dumps(event), content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+
     def test_non_object_data_is_rejected(self):
         response = self.client.post(
             self.url,

@@ -5,7 +5,7 @@ import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import fitz
@@ -71,7 +71,9 @@ def workbook(db, tmp_path, monkeypatch, request):
     def save(*, key, fileobj, **kwargs):
         objects[key] = fileobj.read()
 
-    monkeypatch.setattr("apps.infrastructure.storage.r2.upload_fileobj_to_r2_storage", save)
+    client = Mock()
+    client.upload_fileobj.side_effect = lambda *, Key, Fileobj, **kw: save(key=Key, fileobj=Fileobj)
+    monkeypatch.setattr("apps.infrastructure.storage.exam_images._get_s3_client", lambda: client)
     monkeypatch.setattr(pdf, "get_object_bytes_r2_storage", lambda *, key, **kw: objects.get(key))
     monkeypatch.setattr(pdf, "upload_fileobj_to_r2_storage", save)
     job = AIJob.new(type="question_segmentation", payload={})

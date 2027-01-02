@@ -46,6 +46,7 @@ from apps.billing.serializers import (
 from apps.billing.services import (
     bank_transfer_service,
     billing_key_service,
+    enrollment,
     dashboard,
     popbill_receipts,
     invoice_service,
@@ -759,41 +760,49 @@ class CardRegisterPrepareView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndOwner]
 
     def post(self, request):
+        from datetime import date
+
         from django.conf import settings as django_settings
-        from apps.domains.messaging.services.url_helpers import get_tenant_site_url
 
-        client_key = (django_settings.TOSS_PAYMENTS_CLIENT_KEY or "").strip()
-        secret_key = (django_settings.TOSS_PAYMENTS_SECRET_KEY or "").strip()
-        client_environment = (
-            "test" if client_key.startswith("test_ck_")
-            else "live" if client_key.startswith("live_ck_")
-            else ""
-        )
-        secret_environment = (
-            "test" if secret_key.startswith("test_sk_")
-            else "live" if secret_key.startswith("live_sk_")
-            else ""
-        )
-        if (
-            not client_environment
-            or not secret_environment
-            or client_environment != secret_environment
-        ):
-            return Response(
-                {"detail": "결제 연동 준비 중입니다. 운영자에게 문의해 주세요."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-
+        if not enrollment.configured():
+            return Response({"detail": "현재 계좌이체로 결제할 수 있습니다."}, status=503)
+        if not isinstance(request.data, dict):
+            return Response({"detail": "등록 요청을 확인해 주세요."}, status=400)
+        amount = request.data.get("monthly_total_amount")
+        if request.data.get("consent") is not True or type(amount) is not int:
+            return Response({"detail": "자동결제 금액과 첫 결제일을 확인하고 동의해 주세요."}, status=400)
+        try:
+            start = date.fromisoformat(request.data.get("next_period_start", ""))
+        except (ValueError, TypeError):
+            return Response({"detail": "첫 결제일을 확인해 주세요."}, status=400)
         tenant = request.tenant
-        customer_key = billing_key_service.get_or_create_customer_key(tenant.id)
-        # 카드 인증 후 Toss는 SPA 도메인으로 redirect 해야 함 — API 도메인 X.
-        base_url = (get_tenant_site_url(tenant) or request.build_absolute_uri("/")).rstrip("/")
+        domains = tenant.domains.filter(is_active=True)
+        origin = request.headers.get("Origin")
+        if origin:
+            from urllib.parse import urlsplit
 
+            try:
+                host = urlsplit(origin).hostname
+            except ValueError:
+                host = None
+            if not host or origin != f"https://{host}" or not domains.filter(host=host).exists():
+                return Response({"detail": "학원 주소를 확인해 주세요."}, status=400)
+            base_url = origin
+        else:
+            primary = domains.filter(is_primary=True).first()
+            if not primary:
+                return Response({"detail": "학원 주소를 확인해 주세요."}, status=400)
+            base_url = f"https://{primary.host}"
+        try:
+            customer, state = enrollment.prepare(tenant.pk, request.user.pk, amount, start)
+        except enrollment.EnrollmentConflict as exc:
+            return Response({"detail": str(exc)}, status=409)
+        callback = f"{base_url}/workspace/billing/card/callback"
         return Response({
-            "clientKey": client_key,
-            "customerKey": customer_key,
-            "successUrl": f"{base_url}/admin/billing/card/callback?status=success",
-            "failUrl": f"{base_url}/admin/billing/card/callback?status=fail",
+            "clientKey": django_settings.TOSS_PAYMENTS_CLIENT_KEY,
+            "customerKey": customer,
+            "successUrl": f"{callback}?status=success&state={state}",
+            "failUrl": f"{callback}?status=fail&state={state}",
         })
 
 
@@ -805,12 +814,23 @@ class CardRegisterCallbackView(APIView):
     permission_classes = [IsAuthenticated, TenantResolvedAndOwner]
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response({"detail": "등록 요청을 확인해 주세요."}, status=400)
         auth_key = request.data.get("authKey")
-        if not auth_key:
+        if not isinstance(auth_key, str) or not auth_key.strip() or len(auth_key) > 1024:
             return Response({"detail": "authKey is required"}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            bk = billing_key_service.issue_billing_key(request.tenant.id, auth_key)
+            state = enrollment.consume(
+                request.tenant.pk, request.user.pk,
+                request.data.get("customerKey"), request.data.get("state"),
+            )
+            bk = billing_key_service.issue_billing_key(
+                request.tenant.id, auth_key, enrollment_state=state,
+                customer_key=request.data["customerKey"],
+            )
+        except enrollment.EnrollmentConflict as exc:
+            return Response({"detail": str(exc)}, status=409)
         except billing_key_service.BillingCredentialUnavailable as exc:
             return Response(
                 {"detail": str(exc)},
@@ -943,13 +963,12 @@ class TossWebhookView(APIView):
         if not isinstance(event, dict):
             return Response({"detail": "Invalid event payload"}, status=status.HTTP_400_BAD_REQUEST)
 
-        event_type = event.get("eventType") or event.get("type") or ""
-        data = event.get("data") or event  # Toss 일부 이벤트는 data 없이 flat 페이로드
+        event_type = event.get("eventType", event.get("type", ""))
+        if not isinstance(event_type, str) or len(event_type) > 128:
+            return Response({"detail": "Invalid event type"}, status=status.HTTP_400_BAD_REQUEST)
+        data = event.get("data", event)
         if not isinstance(data, dict):
             return Response({"detail": "Invalid payment payload"}, status=status.HTTP_400_BAD_REQUEST)
-
-        logger.info("Toss webhook received: event=%s orderId=%s status=%s",
-                    event_type, data.get("orderId"), data.get("status"))
 
         normalized_event_type = event_type.upper()
         if normalized_event_type == "BILLING_DELETED":
@@ -1009,5 +1028,5 @@ class TossWebhookView(APIView):
             return Response({"ok": True, **result})
 
         # 알 수 없는 이벤트: 200 OK (Toss가 재시도하지 않도록) + 로그만
-        logger.info("Toss webhook unhandled event: %s", event_type)
+        logger.info("Toss webhook unhandled event")
         return Response({"ok": True, "result": "unhandled_event_type", "event_type": event_type})

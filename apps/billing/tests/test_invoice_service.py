@@ -50,6 +50,11 @@ class InvoiceServiceTestBase(TestCase):
 
 class TestCreateInvoice(InvoiceServiceTestBase):
 
+    @override_settings(TOSS_AUTO_BILLING_ENABLED=True)
+    def test_no_card_agreement_uses_payable_transfer_on_launch(self):
+        bill = invoice_service.create_for_next_period(self.program)
+        self.assertEqual((bill.billing_mode, bill.status), ("INVOICE_REQUEST", "PENDING"))
+
     def test_create_for_next_period(self):
         inv = invoice_service.create_for_next_period(self.program)
         self.assertIsNotNone(inv)

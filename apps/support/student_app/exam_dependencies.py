@@ -240,9 +240,14 @@ def student_exam_questions(exam):
         question_kind=score_shape.question_kind,
         answers=getattr(answer_key, "answers", None),
     )
+    from apps.support.exams.workbook_grading import workbook_keys
+
+    workbook = workbook_keys(exam, getattr(answer_key, "answers", None))
     for question in questions:
         question["question_kind"] = score_shape.question_kind(int(question["id"]))
+        key = workbook.get(int(question["id"]))
         question["answer_format"] = (
+            key.answer_format if key and question["question_kind"] == "choice" else
             NUMERIC_SHORT_ANSWER_FORMAT
             if int(question["id"]) in numeric_question_ids
             else "text"
@@ -289,7 +294,14 @@ def normalize_student_exam_answers(*, exam, answers) -> list[dict[str, int | str
             raise StudentExamSubmitError(
                 f"{question['number']}번 서술형 답은 4,000자 이내로 입력해 주세요.", 400,
             )
-        if question["answer_format"] == NUMERIC_SHORT_ANSWER_FORMAT:
+        if question["answer_format"].startswith("workbook:"):
+            from academy.domain.tools.workbook_answers import submitted_slots
+
+            if not isinstance(raw_answer.get("answer"), str) or (
+                answer and not submitted_slots(answer, question["answer_format"])
+            ):
+                raise StudentExamSubmitError(f"{question['number']}번 답안의 순서와 칸 수를 확인해 주세요.", 400)
+        elif question["answer_format"] == NUMERIC_SHORT_ANSWER_FORMAT:
             answer = normalize_numeric_short_answer(answer)
             if answer is None:
                 raise StudentExamSubmitError(

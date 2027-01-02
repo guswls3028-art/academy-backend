@@ -386,7 +386,7 @@ def segment_and_approve(http, exam, count, *, attach_answers=False, numbered_pap
     return uploaded["job_id"], review_ms
 
 
-def verify_exam_indexes(seal, jobs, exam, homework_exam):
+def verify_exam_indexes(seal, jobs, exam, homework_exam, *, index_stats=None):
     """Confirm the approved sheets were indexed and separate queue time from execution."""
     from apps.domains.ai.models import AIResultModel
     from apps.domains.matchup.models import MatchupProblem
@@ -409,12 +409,20 @@ def verify_exam_indexes(seal, jobs, exam, homework_exam):
         ).order_by("number").values_list("number", "image_key")]
         result = AIResultModel.objects.get(job=index).payload
         generated = [(q["number"], q["source_question_number"], q["image_key"]) for q in result["problems"]]
-        saved = list(MatchupProblem.objects.filter(
+        rows = list(MatchupProblem.objects.filter(
             tenant_id=exam.tenant_id, document=None, source_type="exam", source_exam_id=exam.pk,
-        ).order_by("number").values_list("number", "source_question_number", "image_key"))
+        ).order_by("number").values_list("number", "source_question_number", "image_key", "text"))
+        texts = [q["text"] for q in result["problems"]]
         require(expected and all(key for _, _, key in expected)
                 and result["downloaded_images"] == result["indexed"] == len(expected)
-                and expected == generated == saved, "Missing or reordered approved exam index")
+                and expected == generated == [row[:3] for row in rows]
+                and texts == [row[3] for row in rows], "Missing or reordered approved exam index")
+        if index_stats is not None:
+            require(index.started_at, "Missing exam index start")
+            index_stats["homework" if exam.pk == homework_exam.pk else "exam"] = {
+                "worker_ms": round((index.completed_at - index.started_at).total_seconds() * 1000),
+                "indexed": len(rows), "nonempty_texts": sum(bool(text.strip()) for text in texts),
+            }
     for job in jobs:
         if job.job_type != "question_segmentation" or not job.started_at:
             continue
@@ -1735,7 +1743,8 @@ def run(tenant, password):
         tools_ids = sorted(j.job_id for j in completed_jobs if j.job_type == "wrong_note_pdf_generation")
         require(set(ai_ids) == {exam_job, hw_job} and set(tools_ids) == expected_jobs - set(ai_ids),
                 "Completed jobs have unexpected worker types")
-        index_timings = verify_exam_indexes(seal, completed_jobs, exam, homework.source_exam)
+        index_stats = {}
+        index_timings = verify_exam_indexes(seal, completed_jobs, exam, homework.source_exam, index_stats=index_stats)
         # One observation per fixture, without extra uploads or performance gates.
         timings = {}
         for job in completed_jobs:
@@ -1776,6 +1785,9 @@ def run(tenant, password):
         custom["acknowledged_hwpx_review"] = verify_hwpx_paper(http, tenant, seal)
         from apps.core.services.excel_roster_development_scenario import verify_excel_roster
         custom["acknowledged_excel_roster"] = verify_excel_roster(http, tenant, seal, *enrollments)
+        from apps.core.services.workbook_development_scenario import verify_workbook
+
+        custom["workbook"] = verify_workbook(http, tenant, seal, password, lessons[0], enrollments)
     # Extend the same exam only after both students' original ZIP members have been checked.
     exam.sessions.add(lessons[1])
     student_exam = verify_student_exam(tenant, password, enrollments[0].student, exam, lessons[0], graded_exam_id, checks)
@@ -1783,4 +1795,5 @@ def run(tenant, password):
             "student_exam": student_exam, "domain_lists_verified": True, "segmentation_retry_verified": True, "jsw": custom,
             "lesson_work": {"stale_mark_rejected": True, "sitting_retry_preserved_grade": True},
             "segmentation_ms": timings,
+            "exam_indexes": index_stats,
             "acknowledged_segmentation_jobs": ai_ids, "acknowledged_print_jobs": tools_ids}

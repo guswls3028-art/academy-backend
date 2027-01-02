@@ -4,7 +4,8 @@ payment_service (Phase D: 자동결제 실행) 단위 테스트.
 TossPaymentsClient를 mock하여 결제 로직/멱등성/상태 전이를 검증.
 """
 
-from datetime import date, timedelta
+from datetime import timedelta
+from django.utils import timezone
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +13,7 @@ from django.core.management import call_command
 from django.db import IntegrityError
 from django.test import TestCase, override_settings
 
-from apps.billing.models import BillingKey, BillingProfile, Invoice, PaymentTransaction
+from apps.billing.models import CardEnrollment, BillingKey, BillingProfile, Invoice, PaymentTransaction
 from apps.billing.services import payment_service
 from apps.billing.services.billing_key_crypto import encrypt_billing_key
 from apps.core.models import OpsAuditLog, Tenant
@@ -32,7 +33,7 @@ class PaymentServiceTestBase(TestCase):
         self.tenant = Tenant.objects.create(name="결제학원", code="pay_test", is_active=True)
         self.program = Program.objects.get(tenant=self.tenant)
         self.program.subscription_status = "active"
-        self.program.subscription_expires_at = date.today() + timedelta(days=5)
+        self.program.subscription_expires_at = timezone.localdate() - timedelta(days=1)
         self.program.billing_mode = "AUTO_CARD"
         self.program.save()
 
@@ -55,13 +56,15 @@ class PaymentServiceTestBase(TestCase):
             invoice_number="INV-TEST-001",
             plan="pro",
             billing_mode="AUTO_CARD",
-            supply_amount=198_000,
-            tax_amount=19_800,
-            total_amount=217_800,
-            period_start=date.today(),
-            period_end=date.today() + timedelta(days=30),
-            due_date=date.today(),
+            **self.program.monthly_amounts,
+            period_start=timezone.localdate(),
+            period_end=timezone.localdate() + timedelta(days=30),
+            due_date=timezone.localdate(),
             status="SCHEDULED",
+        )
+        self.consent = CardEnrollment.objects.create(
+            tenant=self.tenant, owner_id=1, billing_key=self.billing_key, used_at=timezone.now(),
+            amount=self.invoice.total_amount, first_period=self.invoice.period_start,
         )
 
 
@@ -252,7 +255,34 @@ class TestExecuteAutoPaymentFailure(PaymentServiceTestBase):
         self.assertEqual(tx.status, "FAILED")
         self.assertIn("INVALID_CARD", tx.failure_reason)
 
-    def test_no_billing_key_marks_invoice_failed_without_api_call(self):
+    def test_consent_is_mandatory_even_with_existing_card_and_default_mode(self):
+        self.consent.delete()
+        with patch("apps.billing.services.payment_service._get_client") as client:
+            result = payment_service.execute_auto_payment(self.invoice.pk)
+        self.assertEqual(result["reason"], "consent_or_period_mismatch")
+        client.assert_not_called()
+        self.assertFalse(PaymentTransaction.objects.exists())
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.status, "SCHEDULED")
+
+    def test_changed_price_is_not_auto_collected(self):
+        self.invoice.total_amount += 1
+        self.invoice.save()
+        with patch("apps.billing.services.payment_service._get_client") as client:
+            result = payment_service.execute_auto_payment(self.invoice.pk)
+        self.assertEqual(result["reason"], "consent_or_period_mismatch")
+        client.assert_not_called()
+
+    def test_manual_confirmation_cannot_race_pending_capture(self):
+        from apps.billing.services import invoice_service
+
+        claim = payment_service._claim_payment_attempt(self.invoice.pk)
+        self.assertTrue(claim["claimed"])
+        with self.assertRaises(invoice_service.InvoiceTransitionError):
+            invoice_service.confirm_manual_payment(self.invoice.pk)
+        self.assertEqual(PaymentTransaction.objects.get().status, "PROCESSING")
+
+    def test_no_billing_key_preserves_unattempted_invoice_without_api_call(self):
         self.billing_key.is_active = False
         self.billing_key.save()
 
@@ -263,7 +293,8 @@ class TestExecuteAutoPaymentFailure(PaymentServiceTestBase):
         self.assertFalse(result["success"])
         self.assertEqual(result["reason"], "no_active_billing_key")
         self.invoice.refresh_from_db()
-        self.assertEqual(self.invoice.status, "FAILED")
+        self.assertEqual(self.invoice.status, "SCHEDULED")
+        self.assertEqual(self.invoice.attempt_count, 0)
 
     def test_exempt_tenant_skipped(self):
         with self.settings(BILLING_EXEMPT_TENANT_IDS={self.tenant.id}):
@@ -348,7 +379,7 @@ class TestExecuteAutoPaymentGuards(PaymentServiceTestBase):
         """FAILED → PENDING → 결제 성공"""
         self.invoice.status = "FAILED"
         self.invoice.attempt_count = 1
-        self.invoice.next_retry_at = date.today()
+        self.invoice.next_retry_at = timezone.localdate()
         self.invoice.save()
 
         mock_client = MagicMock()

@@ -182,7 +182,7 @@ class Command(BaseCommand):
                 if result.get("success"):
                     paid_cnt += 1
                     self._log(f"    [PAID] {inv.tenant.code}: {inv.invoice_number} "
-                              f"paymentKey={result.get('payment_key', '')[:16]}...")
+                              f"tx={result.get('tx_id')}")
                 else:
                     failed_cnt += 1
                     self._log(f"    [FAIL] {inv.tenant.code}: {inv.invoice_number} "
