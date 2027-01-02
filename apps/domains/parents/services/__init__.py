@@ -47,6 +47,7 @@ class ParentAccountEnsureResult:
     parent: Parent
     credentials_initialized: bool
     password_notice: str | None
+    user_created: bool = False
 
     @property
     def password_for_notice(self) -> str:
@@ -240,6 +241,7 @@ def ensure_parent_account_for_student(
                     parent=parent,
                     credentials_initialized=credentials_initialized,
                     password_notice=password_notice if credentials_initialized else None,
+                    user_created=created_user_id is not None,
                 )
         except IntegrityError:
             if attempt:

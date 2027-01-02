@@ -20779,6 +20779,75 @@
         ],
         "type": "object"
       },
+      "RepairRequestRequest": {
+        "properties": {
+          "parent_password": {
+            "maxLength": 128,
+            "minLength": 4,
+            "type": "string",
+            "writeOnly": true
+          },
+          "preview_token": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "student_ids": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "student_password": {
+            "maxLength": 128,
+            "minLength": 4,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "student_ids"
+        ],
+        "type": "object"
+      },
+      "RepairResponse": {
+        "properties": {
+          "applied": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "type": "integer"
+          },
+          "notices": {
+            "type": "integer"
+          },
+          "preview_token": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied",
+          "eligible",
+          "notices",
+          "preview_token",
+          "rows",
+          "skipped"
+        ],
+        "type": "object"
+      },
       "ReportUpdateRequest": {
         "properties": {
           "enrollment_id": {
@@ -74882,6 +74951,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SelfRegistrationDisabledError"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "jwtAuth": []
+          },
+          {
+            "sessionAuth": []
+          }
+        ],
+        "tags": [
+          "students"
+        ]
+      }
+    },
+    "/api/v1/students/repair_initial_passwords/": {
+      "post": {
+        "operationId": "students_repair_initial_passwords_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairRequestRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairRequestRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairResponse"
                 }
               }
             },

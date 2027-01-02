@@ -106,6 +106,25 @@ class TestStudentListOrdering(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
 
+    def test_name_and_grade_filters_distinguish_nameless_elementary_students(self):
+        self.haneul.school_type = "ELEMENTARY"
+        self.haneul.grade = 6
+        self.haneul.save(update_fields=["school_type", "grade"])
+        self.garam_first.school_type = "ELEMENTARY"
+        self.garam_first.elementary_school = "예시초"
+        self.garam_first.save(update_fields=["school_type", "elementary_school"])
+        self.narae.school_type = "MIDDLE"
+        self.narae.middle_school = "예시중"
+        self.narae.save(update_fields=["school_type", "middle_school"])
+        for query, expected in (
+            ("school_type=ELEMENTARY&grade=6", self.haneul),
+            ("elementary_school=예시", self.garam_first),
+            ("search=예시초", self.garam_first),
+            ("middle_school=예시", self.narae),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual([row["id"] for row in self._list(query)["results"]], [expected.id])
+
     def test_default_name_order_is_global_before_pagination_and_tenant_scoped(self):
         first_page = self._list("page=1&page_size=2")
         second_page = self._list("page=2&page_size=2")
