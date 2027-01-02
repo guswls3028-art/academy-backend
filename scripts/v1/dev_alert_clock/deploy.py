@@ -3,9 +3,11 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 
 import boto3
@@ -105,18 +107,46 @@ def verify_clock(session, enabled, data):
     return fn
 
 
+def read_template(cf):
+    existing = cf.get_template(StackName=stack.NAME)["TemplateBody"]
+    return json.loads(existing) if isinstance(existing, str) else existing
+
+
+def stop_before_update(session, cf, db):
+    if not current(cf, stack.NAME):
+        return
+    template = read_template(cf)
+    for resource in template["Resources"].values():
+        if resource["Type"] == "AWS::Events::Rule":
+            resource["Properties"]["State"] = "DISABLED"
+        if resource["Type"] == "AWS::CloudWatch::Alarm":
+            resource["Properties"]["ActionsEnabled"] = False
+    converge(cf, stack.NAME, template)
+    eb = session.client("events")
+    for kind in stack.SCHEDULES:
+        if eb.describe_rule(Name=stack.NAME+"-"+kind)["State"] != "DISABLED":
+            raise RuntimeError("Clock still enabled")
+    # Allow any accepted event to expire before changing code. A crashed
+    # invocation's lease may remain for ten minutes. Never steal it.
+    time.sleep(120)
+    item = db.get_item(TableName=state.TABLE, Key={"videoId": {"S": state.LEASE}},
+                       ConsistentRead=True).get("Item", {})
+    if int(item.get("leaseUntil", {}).get("N", 0)) >= time.time():
+        raise RuntimeError("Clock still busy; left paused")
+
+
 def apply(session, owner, mode, account, data, pin, mail):
     cf, db = session.client("cloudformation"), session.client("dynamodb")
     release = verified_release(db)
     lock.assert_owned(state.TABLE, owner)
     bucket, key = upload(session, cf, account, data)
+    if mode == "paused":
+        stop_before_update(session, cf, db)
     if mode != "paused":
         # Mode changes may never implicitly install new code.
         fn = verify_clock(session, mode == "monitored", data)
         expected = stack.template(account, bucket, key, pin, mail, "live" if mode == "monitored" else "paused")
-        existing = cf.get_template(StackName=stack.NAME)["TemplateBody"]
-        if isinstance(existing, str):
-            existing = json.loads(existing)
+        existing = read_template(cf)
         if existing != expected:
             raise RuntimeError("Review changed stack or repository variables in paused mode first")
         if mode == "live":
@@ -144,8 +174,10 @@ def main():
     parser.add_argument("--sha256", required=True, help="SHA-256 of the tested Linux package")
     args = parser.parse_args()
     session = boto3.Session(region_name=REGION)
+    os.environ["AWS_REGION"] = REGION
     account = session.client("sts").get_caller_identity()["Account"]
-    if account != "809466760795":
+    cli_account = checked("aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text")
+    if account != "809466760795" or cli_account != account:
         raise RuntimeError("Unexpected production account")
     pin = checked("gh", "variable", "get", "ACADEMY_MAIL_SUBSCRIPTION_SHA256")
     mail = checked("gh", "variable", "get", "ACADEMY_DEVELOPER_MAIL")
@@ -154,6 +186,7 @@ def main():
     data = bundle.bundle()
     if hashlib.sha256(data).hexdigest() != args.sha256:
         raise RuntimeError("Unverified clock package")
+    verified_release(session.client("dynamodb"))
     owner = "dev-alerts-" + uuid.uuid4().hex
     lock.acquire(state.TABLE, owner, 1800)
     try:

@@ -8,10 +8,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts.v1.dev_alert_clock import clock_stack, clock_state
+from scripts.v1.dev_alert_clock import bundle, clock_stack, clock_state
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = "000000000000"
+
+
+def test_lambda_files_are_readable_by_the_runtime():
+    member = bundle.member("runner.py")
+    assert member.create_system == 3
+    assert member.external_attr >> 16 == 0o100644
 
 
 @pytest.mark.parametrize("mode,enabled,armed", [

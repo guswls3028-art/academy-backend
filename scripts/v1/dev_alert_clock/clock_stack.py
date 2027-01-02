@@ -61,6 +61,7 @@ def template(account, bucket, key, pin, mail, mode):
         allow(["logs:CreateLogStream", "logs:PutLogEvents"],
               f"arn:aws:logs:{REGION}:{account}:log-group:{log}:*"),
         allow("autoscaling:DescribeAutoScalingGroups", "*"),
+        allow("ecr:DescribeImages", f"arn:aws:ecr:{REGION}:{account}:repository/academy-api"),
         allow("ssm:SendCommand", f"arn:aws:ssm:{REGION}:{account}:document/{NAME}"),
         allow("ssm:SendCommand", f"arn:aws:ec2:{REGION}:{account}:instance/*",
               Condition={"StringEquals": {"ssm:resourceTag/Name": "academy-v1-api"}}),

@@ -55,6 +55,8 @@ release, SSM 숫자 출력, 운영 감사 `cron.check_dev_alerts`의 실제 성�
 V1이 검증 성공 manifest를 main에 올린 뒤 API digest와 Git SHA만 기존 DynamoDB
 잠금 테이블의 전용 행 `__dev_alerts_release_v1__`에 복제한다. Lambda는 이 행을
 읽기만 하며 운영 API 그룹의 Healthy/InService 한 대에 고정 SSM 문서만 실행한다.
+ECR 승격 결과와 복제본이 다르면 실행을 중단한다. 태그는 대조에만 쓰며 이미지
+선택에 사용하지 않는다. 마지막 성공 manifest와 복제 단계를 함께 확인한다.
 수동 실행과 예약 모두 `__dev_alerts_lease_v1__`의 조건부 잠금을 사용한다.
 처리한 예약 시각은 보존하고 중복·역순 실행은 생략한다. 중단된 잠금은 10분 뒤에
 회수할 수 있다. 지연 이벤트를 일괄 재생하거나 잠금을 직접 삭제하지 않는다.

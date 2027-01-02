@@ -167,6 +167,12 @@ def execute(event, context):
         digest, sha = release["digest"]["S"], release["sha"]["S"]
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("Invalid successful release")
+        # An interrupted promotion can leave the replica behind. Never run an
+        # alias or use it as a fallback for a missing verified manifest.
+        images = boto3.client("ecr").describe_images(
+            repositoryName="academy-api", imageIds=[{"imageTag": "latest"}])["imageDetails"]
+        if [entry["imageDigest"] for entry in images] != [digest]:
+            raise RuntimeError("Release replica drift")
         image = f"{account}.dkr.ecr.{state.REGION}.amazonaws.com/academy-api@{digest}"
         groups = boto3.client("autoscaling").describe_auto_scaling_groups(AutoScalingGroupNames=[ASG])
         transport = Transport(select_instance(groups["AutoScalingGroups"]), image)

@@ -45,7 +45,8 @@ def instance(name=INSTANCE, lifecycle="InService", health="Healthy"):
 @pytest.fixture
 def aws(monkeypatch):
     # Patch the module's clock only. Never create SDK clients or consult ambient credentials.
-    fake = SimpleNamespace(**{key: Mock() for key in ("dynamodb", "autoscaling", "ssm", "sns")})
+    fake = SimpleNamespace(**{key: Mock() for key in ("dynamodb", "autoscaling", "ssm", "sns", "ecr")})
+    fake.ecr.describe_images.return_value = {"imageDetails": [{"imageDigest": DIGEST}]}
     monkeypatch.setattr(runner.boto3, "client", lambda service, **kwargs: getattr(fake, service))
     clock = SimpleNamespace(time=Mock(return_value=SLOT), monotonic=Mock(side_effect=range(1000)), sleep=Mock())
     monkeypatch.setattr(runner, "time", clock)
@@ -150,11 +151,13 @@ def test_contention_waits_for_other_owner_and_expires_safely(aws):
     assert all("REMOVE" not in c.kwargs["UpdateExpression"] for c in db.update_item.call_args_list)
 
 
-@pytest.mark.parametrize("failure", ["digest", "sha", "wrong_group", "no_healthy_instance"])
+@pytest.mark.parametrize("failure", ["digest", "sha", "stale", "wrong_group", "no_healthy_instance"])
 def test_bad_release_or_group_releases_lease_without_dispatch(aws, failure):
     group = aws.autoscaling.describe_auto_scaling_groups.return_value["AutoScalingGroups"][0]
     if failure in ("digest", "sha"):
         aws.dynamodb.get_item.return_value["Item"][failure]["S"] = "latest"
+    elif failure == "stale":
+        aws.ecr.describe_images.return_value = {"imageDetails": [{"imageDigest": "sha256:" + "f"*64}]}
     elif failure == "wrong_group":
         group["AutoScalingGroupName"] = "preprod"
     else:

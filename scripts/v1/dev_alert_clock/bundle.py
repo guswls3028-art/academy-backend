@@ -35,6 +35,7 @@ def member(name):
     # Keep the exact Linux bytes when verified from an operator workstation.
     info = ZipInfo(name)
     info.create_system = 3
+    info.external_attr = 0o100644 << 16
     return info
 
 
