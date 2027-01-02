@@ -195,6 +195,21 @@ class QnaAssignmentTests(CommunityHardeningFixture):
         self.call("admin/posts/", self.teacher, {"post_type": "qna", "qna_assignment": "other"}, status=400)
         self.call("admin/posts/", self.teacher, {"post_type": "counsel", "qna_assignment": "mine"}, status=400)
 
+    def test_parent_trash_requires_the_same_actor_and_child(self):
+        question = self.post(user=self.parent_user)
+        self.call(f"posts/{question['id']}/", self.parent_user, method="delete", status=204)
+        [item] = self.call("posts/qna-trash/", self.parent_user)["results"]
+        self.assertEqual(self.call("posts/qna-trash/", self.student_user)["count"], 0)
+        self.assertEqual(self.call("posts/qna-trash/", self.owner)["count"], 0)
+        path = f"posts/qna-trash/{item['id']}/restore/"
+        self.call(path, self.student_user, method="post", status=404)
+        url = "/api/v1/community/" + path
+        endpoint = resolve(url)
+        denied = endpoint.func(self._request("post", self.parent_user, url, {}), **endpoint.kwargs)
+        self.assertEqual(denied.status_code, 403)
+        self.call(path, self.parent_user, method="post")
+        self.assertEqual(self.call(f"posts/{question['id']}/", self.parent_user)["author_role"], "parent")
+
     def test_legacy_only_unambiguous_valid_scope_routes_no_label_guess(self):
         self.assign(self.teacher.pk)
         post = self.post(category_label="Visible Lecture")
@@ -234,8 +249,12 @@ class QnaAssignmentTests(CommunityHardeningFixture):
         self.call(f"posts/{p1['id']}/", self.student_user, {"qna_lecture_id": self.hidden_lecture.pk},
                   method="patch", status=400)
         self.call(f"posts/{p1['id']}/", self.student_user, method="delete", status=204)
-        self.assertFalse(QnaPostEnrollment.objects.filter(post_id=p1["id"]).exists())
+        self.assertTrue(QnaPostEnrollment.objects.filter(post_id=p1["id"], enrollment=self.enrollment).exists())
         self.assertEqual(self.call(DIRECTORY, self.teacher)["my_pending"], 0)
+        [entry] = self.call("posts/qna-trash/", self.student_user)["results"]
+        self.call(f"posts/qna-trash/{entry['id']}/restore/", self.student_user, method="post")
+        self.assertEqual(self.call(DIRECTORY, self.teacher)["my_pending"], 1)
+        self.assertEqual(self.queue("mine")["results"][0]["id"], p1["id"])
         apps.get_model("students", "Student").objects.filter(pk=self.student.pk).update(deleted_at=timezone.now())
         self.assertEqual(self.call(DIRECTORY)["my_pending"], 0)
         self.assertEqual(self.queue("mine", user=self.owner)["count"], 0)

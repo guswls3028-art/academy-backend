@@ -347,7 +347,7 @@ class CommunityStatsView(APIView):
         reply_likes_total = PostReplyLike.objects.filter(
             tenant=tenant,
             created_at__gte=since,
-            reply__post__in=visible_posts,
+            reply__post__in=visible_posts, reply__trash__isnull=True,
         ).count()
 
         # 신고 (status별)
@@ -364,9 +364,9 @@ class CommunityStatsView(APIView):
             visible_posts
             .annotate(
                 period_likes=Count("likes", filter=Q(likes__created_at__gte=since), distinct=True),
-                period_replies=Count("replies", filter=Q(replies__created_at__gte=since), distinct=True),
+                period_replies=Count("replies", filter=Q(replies__created_at__gte=since, replies__trash__isnull=True), distinct=True),
             )
-            .annotate(score=Count("likes", filter=Q(likes__created_at__gte=since), distinct=True) + Count("replies", filter=Q(replies__created_at__gte=since), distinct=True))
+            .annotate(score=Count("likes", filter=Q(likes__created_at__gte=since), distinct=True) + Count("replies", filter=Q(replies__created_at__gte=since, replies__trash__isnull=True), distinct=True))
             .order_by("-score", "-created_at")
             .values("id", "title", "post_type", "period_likes", "period_replies")[:5]
         )

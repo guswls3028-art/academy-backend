@@ -1,5 +1,6 @@
 from django.db import models
 from apps.core.models import Tenant
+from .qna_trash import VisibleContentManager
 
 
 SUPPORT_KIND_CHOICES = [
@@ -85,6 +86,11 @@ VALID_POST_TYPES = {choice[0] for choice in POST_TYPE_CHOICES}
 
 class PostEntity(models.Model):
     """콘텐츠 단일 객체. 노출 위치는 PostMapping으로 관리. tenant 필수."""
+    objects = VisibleContentManager()
+    all_objects = models.Manager()
+    trash = models.ForeignKey(
+        "community.QnaTrashEntry", null=True, editable=False, related_name="+", on_delete=models.RESTRICT,
+    )
     tenant = models.ForeignKey(
         Tenant,
         on_delete=models.CASCADE,

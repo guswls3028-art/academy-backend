@@ -113,7 +113,11 @@ def _check_reply(*, post, actor, request_key, expected_version, content, parent_
         legacy = Q(qna_request_key__isnull=True, attachments__r2_key__startswith=reply_image_prefix(
             post, actor.pk, request_key,
         ))
-        previous = list(rows.filter(Q(qna_request_key=scoped_key) | legacy).order_by().distinct()[:2])
+        previous = list(PostReply.all_objects.filter(
+            Q(qna_request_key=scoped_key) | legacy, tenant_id=post.tenant_id, post=post,
+        ).order_by().distinct()[:2])
+        if any(item.trash_id for item in previous):
+            raise ReplyConflict("qna_reply_trashed", "휴지통에 있는 답변입니다. 복구하거나 새 답변을 작성해 주세요.")
         if previous:
             reply = previous[0]
             stored_keys = list(reply.attachments.values_list("r2_key", flat=True))
