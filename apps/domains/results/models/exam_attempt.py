@@ -123,6 +123,14 @@ class ExamAttempt(BaseModel):
 
     objects = ExamAttemptQuerySet.as_manager()
 
+    @property
+    def history_source(self) -> str:
+        """ClinicLink may be cleared without changing the origin of an attempt."""
+        meta = self.meta if isinstance(self.meta, dict) else {}
+        if self.clinic_link_id or meta.get("source") == "clinic_remediation":
+            return "clinic"
+        return "grade"
+
     @cached_property
     def is_initial_grade(self):
         if self.pk is None:

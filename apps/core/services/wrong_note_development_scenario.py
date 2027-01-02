@@ -31,7 +31,7 @@ from apps.domains.exams.models import AnswerKey, Exam, ExamEnrollment, ExamQuest
 from apps.domains.homework.models import HomeworkAssignment
 from apps.domains.homework_results.models import Homework, HomeworkScore
 from apps.domains.lectures.models import Lecture, Session
-from apps.domains.results.models import Result, WrongNotePDF
+from apps.domains.results.models import ExamAttempt, Result, WrongNotePDF
 from apps.domains.results.services.wrong_note_batch_archive import batch_archive_key, student_filename
 
 
@@ -718,6 +718,21 @@ def verify_attempt_sitting(http, exam, enrollment, result):
             and saved["sitting"]["sessions"] == initial["choices"], "Wrong sitting confirmed")
     require(api(http, "POST", path, json=payload) == saved and sitting() == saved["sitting"],
             "Sitting retry or readback differed")
+    # A historical clinic retake can outlive its link. Keep this fixture out of later reports.
+    retake = ExamAttempt.objects.create(
+        exam=exam, enrollment=enrollment, attempt_index=attempt.attempt_index + 1,
+        is_retake=True, is_representative=False, status="done",
+        meta={"source": "clinic_remediation", "total_score": 45, "max_score": 100},
+    )
+    try:
+        rows = api(http, "GET", "results/admin/attempt-history/", params=params)["attempts"]
+        by_id = {row["attempt_id"]: row for row in rows}
+        require(by_id[attempt.pk]["source"] == "grade" and by_id[attempt.pk]["sitting"] == saved["sitting"]
+                and by_id[retake.pk]["source"] == "clinic" and by_id[retake.pk]["score"] == 45
+                and by_id[retake.pk]["sitting"]["kind"] == "unconfirmed",
+                "Detached clinic retake changed the source, score or sitting")
+    finally:
+        retake.delete()
     attempt.refresh_from_db()
     require(Result.objects.values().get(pk=result.pk) == grade
             and (attempt.meta, attempt.is_representative, attempt.updated_at) == original,
