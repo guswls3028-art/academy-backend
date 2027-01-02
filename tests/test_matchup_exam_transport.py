@@ -295,6 +295,7 @@ class ExamIndexReadbackTests(TestCase):
                 from academy.application.use_cases.ai.pipelines import matchup_index_exam as pipeline
 
                 with (
+                    patch("django.setup", side_effect=AssertionError("worker is already ready")) as setup,
                     patch.object(pipeline, "_ocr_exam_questions", return_value=(["one", "two"], 2)),
                     patch.object(pipeline, "_generate_embeddings_for_texts", return_value=[None, None]) as embed,
                     patch.object(pipeline, "perf_counter", side_effect=[1.0, 1.5, 2.0, 2.125]),
@@ -303,6 +304,7 @@ class ExamIndexReadbackTests(TestCase):
                         job=SimpleNamespace(id=name), payload={"exam_id": exam.pk},
                         tenant_id=str(tenant.pk), record_progress=Mock(),
                     )
+                setup.assert_not_called()
                 embed.assert_called_once_with(["one", "two"], name)
                 self.assertEqual(outcome.status, "DONE")
                 result = outcome.result

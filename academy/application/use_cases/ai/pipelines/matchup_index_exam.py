@@ -45,8 +45,13 @@ def run_matchup_index_exam(
     )
 
     # DB에서 ExamQuestion 조회 (Django ORM — 워커에서도 사용 가능)
-    import django
-    django.setup()
+    from django.apps import apps as django_apps
+
+    # Standalone invocations still bootstrap. Re-running setup in a live
+    # worker reconfigures process-wide logging for every exam.
+    if not django_apps.ready:
+        import django
+        django.setup()
 
     from apps.domains.exams.models import Exam, ExamQuestion
 
