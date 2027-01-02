@@ -7,6 +7,7 @@ import logging
 import os
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
 from typing import Any, List, Optional, Tuple
 
 from academy.adapters.ai.provider_timing import timed_call
@@ -411,19 +412,35 @@ class ExamTextOCR:
     def __init__(self, count: int):
         self._texts = [""] * count
         self._pending: dict[bytes, list[int]] = {}
+        self._recognized: dict[bytes, str] = {}
         self._quota_blocked = False
         self._credentials_missing = False
         self._cache_hits = 0
 
-    def add(self, position: int, path: str) -> None:
+    @staticmethod
+    def prepare(path: str) -> tuple[bytes, str | None]:
+        """Read and check the existing cache without changing batch state or charging usage."""
         content = _prepare_image_for_vision(path)
+        cached = _ocr_cache_get(content, kind="text")
+        if isinstance(cached, dict) and not cached.get("error") and isinstance(cached.get("text"), str):
+            return content, cached["text"]
+        return content, None
+
+    def add(self, position: int, path: str) -> None:
+        self.add_prepared(position, self.prepare(path))
+
+    def add_prepared(self, position: int, prepared: tuple[bytes, str | None]) -> None:
+        content, cached = prepared
         if content in self._pending:
             self._pending[content].append(position)
             return
-        cached = _ocr_cache_get(content, kind="text")
-        if isinstance(cached, dict) and not cached.get("error") and isinstance(cached.get("text"), str):
+        # A speculative read can miss just before an earlier batch caches the
+        # same bytes. Reuse only confirmed results, including a valid blank.
+        if cached is None:
+            cached = self._recognized.get(sha256(content).digest())
+        if cached is not None:
             self._cache_hits += 1
-            self._texts[position] = cached["text"]
+            self._texts[position] = cached
             return
         if self._quota_blocked or self._credentials_missing:
             return
@@ -506,6 +523,7 @@ class ExamTextOCR:
                             recover.append(content)
                         continue
                     _ocr_cache_put(content, kind="text", payload={"text": text})
+                    self._recognized[sha256(content).digest()] = text
                     for position in images[content]:
                         self._texts[position] = text
             if errors:
