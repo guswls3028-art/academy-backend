@@ -23,6 +23,9 @@ def get_valid_school_types(school_level_mode: str | None = None) -> set[str]:
     mode = (school_level_mode or "middle_high").lower()
     if mode == "elementary_middle":
         return {"ELEMENTARY", "MIDDLE"}
+    # 중고등은 주 대상이다. 초등 영재반도 같은 학생 명단에 등록한다.
+    if mode == "middle_high":
+        return ALL_SCHOOL_TYPES.copy()
     return {"MIDDLE", "HIGH"}
 
 
@@ -69,7 +72,7 @@ def normalize_school_from_name(
         return (default_type, None, None, None)
 
     # "초등학교" 또는 이름 끝이 "초"
-    if "초등학교" in name or (name.endswith("초") and "고" not in name and "중" not in name):
+    if "초등학교" in name or name.endswith("초"):
         return ("ELEMENTARY", name, None, None)
     # "고"가 있으면 고등(중동고, XX고등학교 등)
     if "고" in name:

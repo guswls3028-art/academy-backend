@@ -11,7 +11,7 @@ from openpyxl import Workbook
 
 from academy.application.services.excel_parsing_service import parse_student_excel_file
 
-from apps.core.models import Tenant
+from apps.core.models import Program, Tenant
 from apps.core.models.tenant_membership import TenantMembership
 from apps.core.models.user import user_internal_username
 from apps.domains.students.models import Student
@@ -69,6 +69,69 @@ def _student(
 class StudentImportResultContractTests(TestCase):
     def setUp(self):
         self.tenant = _tenant(name="Import Result Academy", code="import-result")
+
+    def test_mixed_roster_preserves_elementary_level_without_school_on_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mixed.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(["이름", "학부모전화번호", "학교급", "학교명", "학년"])
+            sheet.append(["초등저학년", "01070000001", "초등", "", 1])
+            sheet.append(["초등고학년", "01070000002", "", "", "６학년"])
+            sheet.append(["학교명학생", "01070000003", "", "중앙초", 5])
+            sheet.append(["중등학생", "01070000004", "중등", "", 2])
+            sheet.append(["기존양식", "01070000005", "", "", 3])
+            sheet.append(["범위오류", "01070000006", "고등", "", 4])
+            sheet.append(["초등오류", "01070000007", "초등", "", 7])
+            workbook.save(path)
+            errors = []
+            rows, _ = parse_student_excel_file(str(path), validation_errors_out=errors)
+
+        self.assertEqual([err["row"] for err in errors], [7, 8])
+        kwargs = dict(tenant_id=self.tenant.id, students_data=rows, initial_password="chosen-student")
+        result = import_students_from_rows(**kwargs)
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["created"], 5)
+        rows[0]["school_type"] = "HIGH"
+        self.assertEqual(len(import_students_from_rows(**kwargs)["duplicates"]), 5)
+        self.assertEqual(list(Student.objects.filter(tenant=self.tenant).order_by("id").values_list(
+            "school_type", "grade", "elementary_school", "high_school",
+        )), [
+            ("ELEMENTARY", 1, None, None), ("ELEMENTARY", 6, None, None),
+            ("ELEMENTARY", 5, "중앙초", None), ("MIDDLE", 2, None, None),
+            ("HIGH", 3, None, None),
+        ])
+
+    def test_staff_creates_and_edits_elementary_without_expanding_elementary_middle(self):
+        admin = _staff(tenant=self.tenant, username="school-admin")
+        factory = APIRequestFactory()
+        program, _ = Program.objects.update_or_create(
+            tenant=self.tenant, defaults={"feature_flags": {"school_level_mode": "middle_high"}},
+        )
+        request = factory.post("/api/v1/students/", {
+            "name": "영재반학생", "parent_phone": "01070000001", "phone": "01080000001",
+            "initial_password": "chosen-student", "school_type": "ELEMENTARY", "grade": 5,
+        }, format="json")
+        force_authenticate(request, user=admin)
+        request.tenant = self.tenant
+        response = StudentViewSet.as_view({"post": "create"})(request)
+        self.assertEqual(response.status_code, 201, response.data)
+        student = Student.objects.get(tenant=self.tenant, pk=response.data["id"])
+        self.assertEqual((student.school_type, student.grade, student.elementary_school), ("ELEMENTARY", 5, None))
+
+        def edit(**fields):
+            request = factory.patch(f"/api/v1/students/{student.id}/", fields, format="json")
+            force_authenticate(request, user=admin)
+            request.tenant = self.tenant
+            return StudentViewSet.as_view({"patch": "partial_update"})(request, pk=student.id)
+
+        self.assertEqual(edit(grade=6).status_code, 200)
+        self.assertEqual(edit(grade=7).status_code, 400)
+        program.feature_flags = {"school_level_mode": "elementary_middle"}
+        program.save(update_fields=["feature_flags"])
+        self.assertEqual(edit(school_type="HIGH", grade=1).status_code, 400)
+        student.refresh_from_db()
+        self.assertEqual((student.school_type, student.grade), ("ELEMENTARY", 6))
 
     def test_fractional_boolean_and_infinite_grades_fail_without_account_creation(self):
         for grade in (1.5, True, float("inf"), float("nan")):
