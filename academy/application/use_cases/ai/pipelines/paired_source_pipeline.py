@@ -37,6 +37,7 @@ def attach_paired_source_results(
     """
     result_payload = dict(primary_result.result or {})
     questions = result_payload.get("questions") or []
+    prompts = result_payload.pop("_workbook_prompts", {})
     detected_numbers = {
         review_number(question)
         for question in questions
@@ -155,6 +156,12 @@ def attach_paired_source_results(
         source_issues.append("answer_source_preserved_manual_review")
     else:
         answers = list(result_payload.get("answers") or [])
+        if (payload.get("jsw_workbook") is True and prompts
+                and result_payload.get("explanation_source_mode") == "paired_source_document"
+                and not extra_explanations and not ambiguous and not answers):
+            from academy.adapters.ai.detection.workbook_keys import workbook_candidates
+
+            teacher_keys.extend(workbook_candidates(questions, prompts, matched_explanations, teacher_keys))
         # Use explicit printed choices from the same numbered teacher sheet.
         # Never fill gaps in a supplied or embedded key with another source.
         if (teacher_keys and not answers and not result_payload.get("answer_source_mode")

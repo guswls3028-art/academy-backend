@@ -55,8 +55,11 @@ class GuidedExamSourceWorkflowTests(TestCase):
         upload: SimpleUploadedFile,
         explanation_upload: SimpleUploadedFile | None = None,
         answer_upload: SimpleUploadedFile | None = None,
+        workbook_answers: str | None = None,
     ):
         data = {"exam_id": exam.id, "file": upload}
+        if workbook_answers is not None:
+            data["workbook_answers"] = workbook_answers
         if explanation_upload is not None:
             data["explanation_file"] = explanation_upload
         if answer_upload is not None:
@@ -69,6 +72,37 @@ class GuidedExamSourceWorkflowTests(TestCase):
         request.tenant = self.tenant
         force_authenticate(request, user=self.admin)
         return request
+
+    @patch.dict("os.environ", ACADEMY_RUNTIME_ENV="development")
+    def test_long_answer_proposals_require_supported_editor_and_jsw(self):
+        from apps.core.models import Program
+
+        self.tenant.code = "qa-jsw-capability"
+        self.tenant.save(update_fields=["code"])
+        view = "apps.domains.exams.views.pdf_question_extract_view."
+        for enabled, marker, expected in (
+            (True, None, False), (True, "unknown", False),
+            (False, "ordered_v1", False), (True, "ordered_v1", True),
+        ):
+            with self.subTest(enabled=enabled, marker=marker):
+                Program.objects.filter(tenant=self.tenant).update(feature_flags={"jsw_academy": enabled})
+                exam = Exam.objects.create(tenant=self.tenant, title="합성 주간지", exam_type="regular",
+                                           grading_mode=Exam.GradingMode.CHOICE)
+                request = self._request(
+                    exam, SimpleUploadedFile("paper.pdf", b"%PDF-1.4", content_type="application/pdf"),
+                    explanation_upload=SimpleUploadedFile("teacher.pdf", b"%PDF-1.4", content_type="application/pdf"),
+                    workbook_answers=marker,
+                )
+                with (
+                    patch(view + "upload_fileobj_to_r2_storage"),
+                    patch(view + "generate_presigned_download_url", return_value="https://files.test/qa.pdf"),
+                    patch(view + "dispatch_ai_job", return_value={"job_id": f"qa-{exam.pk}"}) as dispatch,
+                ):
+                    response = PdfQuestionExtractView.as_view()(request)
+                self.assertEqual(response.status_code, 202, response.data)
+                payload = dispatch.call_args.kwargs["payload"]
+                self.assertTrue(payload["explanation_download_url"])
+                self.assertIs(payload["jsw_workbook"], expected)
 
     @patch(
         "apps.domains.exams.views.pdf_question_extract_view."

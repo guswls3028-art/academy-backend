@@ -159,6 +159,23 @@ class BillingKey(TimestampModel):
         super().save(*args, **kwargs)
 
 
+
+class CardEnrollment(TimestampModel):
+    """Owner consent for one monthly amount, bound to the issued card after auth."""
+
+    state = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    tenant = models.ForeignKey("core.Tenant", on_delete=models.CASCADE)
+    owner_id = models.PositiveBigIntegerField()
+    amount = models.PositiveIntegerField()
+    first_period = models.DateField()
+    used_at = models.DateTimeField(null=True)
+    billing_key = models.OneToOneField(BillingKey, on_delete=models.CASCADE, null=True)
+    withdrawn_at = models.DateTimeField(null=True)
+
+    class Meta:
+        db_table = "billing_card_enrollment"
+
+
 class BusinessProfile(TimestampModel):
     """사업자 정보 — 세금계산서 발행용"""
 

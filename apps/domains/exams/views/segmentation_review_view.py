@@ -7,6 +7,7 @@ import logging
 import uuid
 
 from django.db import transaction
+from apps.support.exams.workbook_grading import validate_key_edit
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -437,6 +438,12 @@ class ExamSegmentationApproveView(APIView):
                             "items": f"혼합형은 선택형 문항 수를 1~{total - 1}개로 지정하거나 빠진 문항을 보완해 주세요."
                         })
 
+                validate_key_edit(
+                    exam,
+                    {str(n): (p.region_meta or {}).get("answer_candidate") for p, n, _, _, _ in selected},
+                    {str(n): answer for _, n, _, _, answer in selected},
+                    reviewed_choice_count=choice_count,
+                )
                 answer_source_requested = any(
                     bool((proposal.region_meta or {}).get("answer_source_requested"))
                     for proposal in proposals

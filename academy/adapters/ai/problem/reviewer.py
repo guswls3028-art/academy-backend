@@ -1,16 +1,21 @@
 from __future__ import annotations
 
-from academy.adapters.ai.provider_timing import timed_call
-from academy.adapters.ai.openai_output import completed_response_text, reasoning_options
-
 import json
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from typing import Any
 
 from botocore.config import Config
 
 from academy.adapters.ai.config import AIConfig
+from academy.adapters.ai.openai_output import completed_response_text, reasoning_options
+from academy.adapters.ai.provider_timing import timed_call
 from apps.domains.tools.problem_review.schema import normalize_report_payload
 from apps.shared.utils.pii import mask_inline_phones
+
+logger = logging.getLogger(__name__)
 
 
 def _json_content(value: str) -> dict[str, Any]:
@@ -28,15 +33,15 @@ def _openai_content(*, cfg: AIConfig, system_prompt: str, user_prompt: str) -> s
         from openai import OpenAI  # type: ignore
     except ImportError as exc:
         raise RuntimeError("openai is not installed") from exc
-    client = OpenAI(api_key=cfg.OPENAI_API_KEY, timeout=150.0, max_retries=2)
-    response = timed_call(
-        "openai.review", client.responses.create,
-        model=cfg.PROBLEM_STUDIO_EXPLANATION_MODEL,
-        instructions=system_prompt,
-        input=[{"role": "user", "content": user_prompt}],
-        max_output_tokens=14000, store=False,
-        **reasoning_options(cfg.PROBLEM_STUDIO_EXPLANATION_MODEL, effort="medium"),
-    )
+    with OpenAI(api_key=cfg.OPENAI_API_KEY, timeout=150.0, max_retries=2) as client:
+        response = timed_call(
+            "openai.review", client.responses.create,
+            model=cfg.PROBLEM_STUDIO_EXPLANATION_MODEL,
+            instructions=system_prompt,
+            input=[{"role": "user", "content": user_prompt}],
+            max_output_tokens=14000, store=False,
+            **reasoning_options(cfg.PROBLEM_STUDIO_EXPLANATION_MODEL, effort="medium"),
+        )
     return completed_response_text(response)
 
 
@@ -77,7 +82,6 @@ def generate_problem_review_report(
     cfg = AIConfig.load()
     from apps.domains.ai.services.quota import consume_ai_quota
 
-    consume_ai_quota(kind="problem_review_analysis")
     prompt_questions = []
     for item in source_questions[:80]:
         prompt_questions.append({
@@ -87,7 +91,7 @@ def generate_problem_review_report(
                 mask_inline_phones(str(choice))[:500]
                 for choice in (item.get("choices") or [])[:10]
             ],
-            "answer": str(item.get("answer") or "")[:160],
+            "answer": mask_inline_phones(str(item.get("answer") or ""))[:160],
             "explanation": mask_inline_phones(str(item.get("explanation") or ""))[:900],
         })
 
@@ -97,7 +101,7 @@ def generate_problem_review_report(
         if purpose == "exam_analysis"
         else "선생님이 직접 만든 문제의 타당성·표현·변별 구조를 검수할 분석"
     )
-    user_prompt = f"""다음 시험지 전사 결과를 바탕으로 강사용 '문제 리뷰 리포트' 검수 초안을 작성하세요.
+    context = f"""다음 시험지 전사 결과를 바탕으로 강사용 '문제 리뷰 리포트' 검수 초안을 작성하세요.
 
 리포트 목적: {purpose_instruction}
 
@@ -126,38 +130,195 @@ def generate_problem_review_report(
 16. 각 문항의 핵심 사고행동을 확인/해석/계산/서술/복합 중 하나로 분류하세요.
 17. 72시간/2주/다음 시험의 행동 계획과 성취 구간별 신호·처방을 작성하되, 실제 점수 분포가 없으면 등급컷이나 비율을 만들지 마세요.
 
-다음 JSON 구조만 반환하세요.
-{{
-  "summary": {{"one_line":"", "character":"", "total_questions":0, "total_points":"", "student_burden":""}},
-  "assessment_axes": [{{"title":"", "description":""}}],
-  "domains": [{{"name":"", "question_numbers":["1"], "points":"", "ratio":"", "insight":""}}],
-  "difficulty": {{
-    "distribution":[{{"label":"중", "question_numbers":["1"], "points":"", "note":""}}],
-    "grade_estimate_note":""
-  }},
-  "questions": [{{
-    "number":1, "unit":"", "answer":"", "points":"", "difficulty":"검수 필요", "thinking_action":"검수 필요",
-    "key_point":"", "trap":"", "validity":"", "review_note":"", "confidence":"low"
-  }}],
-  "key_items": [{{
-    "rank":1, "title":"", "question_numbers":["1"], "reason":"",
-    "collapse_point":"", "prescription":"", "evidence":"",
-    "collapse_branches":["","",""], "recovery_steps":["","","",""], "learning_point":""
-  }}],
-  "failure_patterns": [{{"title":"", "symptom":"", "cause":"", "prescription":""}}],
-  "recovery_protocol": {{"within_72_hours":[""], "within_two_weeks":[""], "next_exam":[""]}},
-  "achievement_bands": [{{"label":"", "signal":"", "prescription":""}}],
-  "parent_guidance": {{"avoid":[""], "recommended":[""]}},
-  "conclusion": {{"headline":"", "actions":[""]}},
-  "warnings": [""]
-}}"""
+"""
     system_prompt = (
         "당신은 한국 학원 선생님이 문제의 품질을 검수하고 학교 시험을 증거 중심으로 설명하도록 돕는 분석가입니다. "
         "모든 출력은 확정본이 아니라 선생님 검수 초안이며, 자료에 없는 통계나 정답을 만들지 않습니다."
     )
-    content = (
-        _openai_content(cfg=cfg, system_prompt=system_prompt, user_prompt=user_prompt)
-        if cfg.OPENAI_API_KEY
-        else _bedrock_content(cfg=cfg, system_prompt=system_prompt, user_prompt=user_prompt)
+    if cfg.OPENAI_API_KEY:
+        return _openai_report(cfg, system_prompt, context, source_draft, prompt_questions)
+    consume_ai_quota(kind="problem_review_analysis")
+    content = _bedrock_content(
+        cfg=cfg, system_prompt=system_prompt, user_prompt=context + _format(_TEMPLATE),
     )
     return normalize_report_payload(_json_content(content), fallback=source_draft)
+
+
+_TEMPLATE = {
+  "summary": {"one_line":"", "character":"", "total_questions":0, "total_points":"", "student_burden":""},
+  "assessment_axes": [{"title":"", "description":""}],
+  "domains": [{"name":"", "question_numbers":["1"], "points":"", "ratio":"", "insight":""}],
+  "difficulty": {
+    "distribution":[{"label":"중", "question_numbers":["1"], "points":"", "note":""}],
+    "grade_estimate_note":""
+  },
+  "questions": [{
+    "number":1, "unit":"", "answer":"", "points":"", "difficulty":"검수 필요", "thinking_action":"검수 필요",
+    "key_point":"", "trap":"", "validity":"", "review_note":"", "confidence":"low"
+  }],
+  "key_items": [{
+    "rank":1, "title":"", "question_numbers":["1"], "reason":"",
+    "collapse_point":"", "prescription":"", "evidence":"",
+    "collapse_branches":["","",""], "recovery_steps":["","","",""], "learning_point":""
+  }],
+  "failure_patterns": [{"title":"", "symptom":"", "cause":"", "prescription":""}],
+  "recovery_protocol": {"within_72_hours":[""], "within_two_weeks":[""], "next_exam":[""]},
+  "achievement_bands": [{"label":"", "signal":"", "prescription":""}],
+  "parent_guidance": {"avoid":[""], "recommended":[""]},
+  "conclusion": {"headline":"", "actions":[""]},
+  "warnings": [""]
+}
+
+
+def _format(template):
+    return "다음 JSON 구조만 반환하세요.\n" + json.dumps(template, ensure_ascii=False)
+
+
+def _sections(numbers):
+    overview = ("summary", "assessment_axes", "domains", "warnings")
+    tasks = [
+        (("key_items", "failure_patterns"), ()),
+        (("recovery_protocol", "achievement_bands", "parent_guidance", "conclusion"), ()),
+    ]
+    # Balance question shards so that the last request isn't just one question.
+    shards = max(1, (len(numbers) + 11) // 12)
+    size = (len(numbers) + shards - 1) // shards
+    if shards > 1:
+        overview += ("difficulty",)
+    keys = ("questions",) if shards > 1 else ("questions", "difficulty")
+    return [(overview, ()), *tasks] + [(keys, numbers[i:i + size]) for i in range(0, len(numbers), size)]
+
+
+def _section_prompt(context, keys, numbers):
+    instruction = (
+        "같은 원문으로 한 보고서를 함께 작성합니다. 전체 시험 맥락과 위 규칙을 유지하되 "
+        "아래 키만 빠짐없이 작성하세요. 다른 부분의 난이도나 순위를 가정하지 마세요. "
+        "question_numbers에는 범위 표시 없이 원문 번호를 한 개씩 넣으세요. "
+        "근거가 없는 정답·배점·비율은 빈 문자열로 두세요. "
+        "다른 파트의 내용은 중복 작성하지 말고, 특히 warnings에는 검수할 주의사항만 담으세요. "
+        "문항 근거와 수업 행동을 구체적으로 연결하고 같은 설명은 반복하지 마세요. "
+        "평서문은 합니다체로 쓰세요. 담당 키 바깥의 분류·사고행동·배점은 본문에서 따로 판정하지 마세요. "
+    )
+    if numbers:
+        instruction += f"questions 배열에는 이 번호만 원문 순서대로 한 번씩 작성하세요: {list(numbers)}. "
+    return context + instruction + _format({key: _TEMPLATE[key] for key in keys})
+
+
+class _InvalidAnalysis(ValueError):
+    pass
+
+
+_SCORE = re.compile(r"(\d{1,4}(?:\.\d{1,3})?)\s*(?:점|pts?\.?|points?)?", re.I)
+_MARK = re.compile(
+    r"(?:[\[(【]\s*(?:배점\s*[:：]?\s*)?|배점\s*[:：]\s*)(\d{1,4}(?:\.\d{1,3})?)\s*"
+    r"(?:점|pts?\.?|points?)(?=\s*[\])】]|$)", re.I,
+)
+
+
+def _apply_scores(report, source, prompts):
+    """Keep explicit marks. Never sum an incomplete set or trust independent model totals."""
+    scores = {}
+    for item, original, prompt in zip(report["questions"], source["questions"], prompts, strict=True):
+        marks = set(_MARK.findall(prompt["prompt"]))
+        item["points"] = original["points"] or (marks.pop() if len(marks) == 1 else "")
+        match = _SCORE.fullmatch(item["points"])
+        if match:
+            scores[str(item["number"])] = Decimal(match[1])
+    total = sum(scores.values()) if len(scores) == len(prompts) else None
+    entered = source["metadata"]["total_score"]
+    report["summary"]["total_points"] = entered or (str(total) if total else "")
+    if entered and (not (score := _SCORE.fullmatch(entered)) or Decimal(score[1]) != total):
+        total = None
+    for group in [*report["domains"], *report["difficulty"]["distribution"]]:
+        ids = set(group["question_numbers"])
+        subtotal = sum(scores[n] for n in ids) if total and ids else None
+        group["points"] = str(subtotal) if subtotal is not None else ""
+        if "ratio" in group:
+            group["ratio"] = f"{subtotal * 100 / total:.1f}%" if subtotal is not None else ""
+
+
+def _assemble(parts, source, prompts):
+    numbers = tuple(q["source_number"] for q in source["questions"])
+    combined = {"questions": []}
+    for (keys, targets), raw in parts:
+        try:
+            data = _json_content(raw)
+        except ValueError:
+            raise _InvalidAnalysis("invalid report JSON") from None
+        for key in keys:
+            value = data.get(key)
+            if not isinstance(value, type(_TEMPLATE[key])):
+                raise _InvalidAnalysis("missing report section")
+            if key == "questions":
+                if len(value) != len(targets) or any(
+                    not isinstance(q, dict) or str(q.get("number")) != str(number)
+                    for q, number in zip(value, targets, strict=True)
+                ):
+                    raise _InvalidAnalysis("report question mismatch")
+                combined[key].extend(value)
+            else:
+                combined[key] = value
+    for item, original in zip(combined["questions"], source["questions"], strict=True):
+        # Model fields cannot move an analysis to another question or invent an answer.
+        item.update({key: original[key] for key in ("number", "source_number", "answer", "source_excerpt")})
+    # The normalized distribution comes from individual classifications. A summary
+    # writer may have grouped them differently — don't attach its note to other IDs.
+    distribution = combined["difficulty"].get("distribution")
+    if not isinstance(distribution, list):
+        raise _InvalidAnalysis("missing difficulty distribution")
+    combined["difficulty"]["distribution"] = [
+        group for group in distribution
+        if isinstance(group, dict) and isinstance(group.get("question_numbers"), list)
+        and set(map(str, group["question_numbers"])) == {
+            str(q["number"]) for q in combined["questions"] if q.get("difficulty") == group.get("label")
+        }
+    ]
+    report = normalize_report_payload(combined, fallback=source)
+    report["warnings"] = list(dict.fromkeys([*source["warnings"], *report["warnings"]]))[:20]
+    valid = set(map(str, numbers))
+    for group in (report["domains"], report["key_items"]):
+        if not group or any(not item["question_numbers"] or not valid.issuperset(item["question_numbers"])
+                            for item in group):
+            raise _InvalidAnalysis("ungrounded report reference")
+    _apply_scores(report, source, prompts)
+    if (not all(report["summary"][key] for key in ("one_line", "character", "student_burden"))
+            or not 3 <= len(report["assessment_axes"]) <= 5
+            or not all(all(axis.values()) for axis in report["assessment_axes"])
+            or not all(q["unit"] and q["key_point"] and q["trap"] and q["validity"] for q in report["questions"])
+            or not all(item["title"] and item["reason"] and item["evidence"] and item["prescription"]
+                       and len(item["collapse_branches"]) == 3 and len(item["recovery_steps"]) == 4
+                       for item in report["key_items"])
+            or not all(report["recovery_protocol"].values()) or not report["achievement_bands"]
+            or not all(report["parent_guidance"].values()) or not all(report["conclusion"].values())
+            or len(report["parent_guidance"]["avoid"]) != len(report["parent_guidance"]["recommended"])):
+        raise _InvalidAnalysis("incomplete report analysis")
+    return report
+
+
+def _openai_report(cfg, system_prompt, context, source, questions):
+    from apps.domains.ai.services.quota import AIQuotaExceeded, consume_ai_quota
+
+    numbers = tuple(q["source_number"] for q in source["questions"])
+    if not numbers or tuple(str(n) for n in numbers) != tuple(str(q["number"]) for q in questions):
+        raise _InvalidAnalysis("ambiguous source numbering")
+    tasks = _sections(numbers)
+
+    def request(prompt):
+        return _openai_content(cfg=cfg, system_prompt=system_prompt, user_prompt=prompt)
+
+    # Reserve before submitting. Tenant context and DB connections stay on the job thread.
+    try:
+        consume_ai_quota(kind="problem_review_analysis", cost=len(tasks))
+    except AIQuotaExceeded:
+        logger.info("Review sections exceed quota, checking single report allowance")
+    else:
+        prompts = [_section_prompt(context, *task) for task in tasks]
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="review") as pool:
+            outputs = list(pool.map(request, prompts))
+        try:
+            return _assemble(zip(tasks, outputs, strict=True), source, questions)
+        except _InvalidAnalysis:
+            logger.warning("Review section validation failed, requesting one complete report")
+
+    consume_ai_quota(kind="problem_review_analysis")
+    return _assemble([((tuple(_TEMPLATE), numbers), request(context + _format(_TEMPLATE)))], source, questions)

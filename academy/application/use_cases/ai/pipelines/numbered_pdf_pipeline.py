@@ -1,7 +1,9 @@
 """Crop verified, numbered native question papers and their teacher material."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from hashlib import sha256
 import logging
@@ -67,14 +69,12 @@ def _stack(tiles):
 def _rasterizer(doc):
     """Keep only neighbouring pages resident, even for long multi-day PDFs."""
     import cv2
-    import numpy as np
     from academy.adapters.ai.detection.segment_dispatcher import _pdf_render_dpi
 
     @lru_cache(maxsize=2)
     def raster(index):
         width, height = doc.page_dimensions(index)
-        image = doc.render_page(index, dpi=_pdf_render_dpi(width, height))
-        return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+        return doc.render_bgr(index, dpi=_pdf_render_dpi(width, height))
 
     def region(rect):
         index, x0, y0, x1, y1 = rect
@@ -96,25 +96,49 @@ def _rasterizer(doc):
     return raster, region
 
 
-def _store(tile, tenant_id, exam_id, category, filename, upload):
-    if not tenant_id or not exam_id:
-        return "", ""
+def _encode(tile):
     import cv2
 
     ok, buf = cv2.imencode(".png", tile)
     if not ok:
         raise ValueError("PNG encoding failed")
-    png = buf.tobytes()
-    key = upload_exam_png(
-        upload, tenant_id=tenant_id, exam_id=exam_id,
-        category=category, filename=filename, png=png,
-    )
-    return key, sha256(png).hexdigest()
+    return buf.tobytes()
 
 
-def _questions(items, region, store, scope, expect_images):
+@contextmanager
+def _png_writer(tenant_id, exam_id, upload):
+    """Overlap native encoding with rendering. Only the caller touches MuPDF and the PUT queue."""
+    pending = deque()
+
+    def finish():
+        task, category, filename, receipt, _ = pending.popleft()
+        try:
+            key = upload_exam_png(
+                upload, tenant_id=tenant_id, exam_id=exam_id,
+                category=category, filename=filename, png=task.result(),
+            )
+            receipt["key"] = key
+        except Exception:
+            logger.warning("NUMBERED_PNG_FAILED | category=%s name=%s", category, filename, exc_info=True)
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="exam-encode") as pool:
+        def store(tile, category, filename):
+            receipt = {"key": ""}
+            if tenant_id and exam_id:
+                while pending and (len(pending) >= 2 or pending[0][-1] + tile.nbytes > 32 * 1024 * 1024):
+                    finish()
+                pending.append((pool.submit(_encode, tile), category, filename, receipt, tile.nbytes))
+            return receipt
+
+        try:
+            yield store
+        finally:
+            while pending:
+                finish()
+
+
+def _questions(items, region, store, scope):
     questions = []
-    keys = {}
     for position, item in enumerate(items, 1):
         page = item.body[0][0]
         row = {
@@ -128,36 +152,59 @@ def _questions(items, region, store, scope, expect_images):
             if item.context:
                 context = _stack([region(part)[0] for part in item.context])
                 body = _stack([context, body])
-            key, digest = store(body, "questions", f"q{position:03d}.png")
-            if key:
-                keys[position] = key
-                if item.context:
-                    group = f"{scope}/{item.context}"
-                    row["shared_passage_v1"] = {
-                        "group": sha256(group.encode()).hexdigest(), "png": digest,
-                        "offset": 0, "width": context.shape[1], "height": context.shape[0],
-                        "number": position,
-                    }
+                group = f"{scope}/{item.context}"
+                row["shared_passage_v1"] = {
+                    "group": sha256(group.encode()).hexdigest(),
+                    "offset": 0, "width": context.shape[1], "height": context.shape[0],
+                    "number": position,
+                }
+            row["_png"] = store(body, "questions", f"q{position:03d}.png")
         except Exception:
             logger.warning("NUMBERED_PAPER_IMAGE_FAILED | page=%s position=%s", page, position, exc_info=True)
-        if expect_images and position not in keys:
-            row["quality_flags"] = ["image_missing"]
         questions.append(row)
-    return questions, keys
+    return questions
 
 
 def _support(solutions, raster, region, store, role):
-    originals, explanations, answers = {}, [], []
+    originals, crops = {}, {}
     for index, source in enumerate(solutions, 1):
         page = source["page_index"]
         if page not in originals:
             try:
                 category = "answer-sources" if role == "answer" else "explanation-sources"
-                originals[page] = store(raster(page), category, f"page-{page+1:03d}.png")[0]
+                originals[page] = store(raster(page), category, f"page-{page+1:03d}.png")
             except Exception:
                 logger.warning("NUMBERED_SUPPORT_PAGE_FAILED | page=%s", page, exc_info=True)
-                originals[page] = ""
-        original = originals[page]
+                originals[page] = {}
+        if role != "answer":
+            try:
+                crop = _stack([region(piece)[0] for piece in source["_regions"]])
+                crops[index] = store(crop, "explanations", f"q{index:03d}.png")
+            except Exception:
+                logger.warning("NUMBERED_SUPPORT_IMAGE_FAILED | page=%s position=%s", page, index, exc_info=True)
+    return originals, crops
+
+
+def _resolve_images(questions, solutions, originals, crops, failed, role, expect_images):
+    def stored(receipt):
+        key = receipt.get("key", "")
+        return "" if key in failed else key
+
+    keys, explanations, answers = {}, [], []
+    for row in questions:
+        key = stored(row.pop("_png", {}))
+        if key:
+            keys[row["number"]] = key
+            if "shared_passage_v1" in row:
+                # upload_exam_png uses the encoded bytes' SHA-256 as the parent directory.
+                row["shared_passage_v1"]["png"] = key.rsplit("/", 2)[-2]
+        else:
+            row.pop("shared_passage_v1", None)
+            if expect_images:
+                row["quality_flags"] = ["image_missing"]
+    for index, source in enumerate(solutions, 1):
+        page = source["page_index"]
+        original = stored(originals[page])
         number = source["question_number"]
         common = {
             "question_number": number, "page_index": page,
@@ -167,43 +214,18 @@ def _support(solutions, raster, region, store, role):
         if source["answer"]:
             answers.append({**common, "answer": source["answer"], "source_image_key": original,
                             "source_text": source["text"][:500]})
-        if role == "answer":
-            continue
-        entry = {**common, "text": source["text"][:2000], "image_key": original,
-                 "source_attachment_requires_review": bool(original),
-                 "source_render_mode": "source_page_preserved" if original else ""}
-        try:
-            crop = _stack([region(piece)[0] for piece in source["_regions"]])
-            key = store(crop, "explanations", f"q{index:03d}.png")[0]
+        if role != "answer":
+            key = stored(crops.get(index, {}))
+            entry = {**common, "text": source["text"][:2000], "image_key": key or original,
+                     "source_attachment_requires_review": bool(original),
+                     "source_render_mode": "source_page_preserved" if original else ""}
             if key:
-                entry.update(image_key=key, source_attachment_image_key=original,
-                             source_render_mode="source_region_preserved")
-        except Exception:
-            logger.warning("NUMBERED_SUPPORT_IMAGE_FAILED | page=%s position=%s", page, index, exc_info=True)
-        explanations.append(entry)
-    return explanations, answers
+                entry.update(source_attachment_image_key=original, source_render_mode="source_region_preserved")
+            explanations.append(entry)
+    return keys, explanations, answers
 
 
-def _remove_failed_images(failed, questions, keys, explanations, answers):
-    for row in questions:
-        if keys.get(row["number"]) in failed:
-            del keys[row["number"]]
-            row.pop("shared_passage_v1", None)
-            row["quality_flags"] = ["image_missing"]
-    for entry in explanations:
-        if entry.get("source_attachment_image_key") in failed:
-            entry["source_attachment_image_key"] = ""
-            entry["source_attachment_requires_review"] = False
-        if entry["image_key"] in failed:
-            original = entry.pop("source_attachment_image_key", "")
-            entry.update(image_key=original, source_attachment_requires_review=bool(original),
-                         source_render_mode="source_page_preserved" if original else "")
-    for answer in answers:
-        if answer["source_image_key"] in failed:
-            answer["source_image_key"] = ""
-
-
-def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
+def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress, *, workbook=False):
     """Return None for unrecognised papers before producing any stored objects."""
     try:
         plan = _identify(path, role)
@@ -223,23 +245,28 @@ def numbered_pdf_result(path, role, tenant_id, exam_id, job_id, progress):
 
         uploads = exam_png_uploads()
 
-    questions, keys = [], {}
-    with PdfDocument(path) as doc, uploads as (upload, failed):
-        def store(tile, category, filename):
-            return _store(tile, tenant_id, exam_id, category, filename, upload)
-
+    questions = []
+    with (PdfDocument(path) as doc, uploads as (upload, failed),
+          _png_writer(tenant_id, exam_id, upload) as store):
         raster, region = _rasterizer(doc)
         result = {"exam_id": exam_id, "page_count": doc.page_count()}
         if items:
             progress("segmenting", 50, 2, "문항 분할")
-            questions, keys = _questions(
-                items, region, store, f"{tenant_id}/{exam_id}/{job_id}", bool(tenant_id and exam_id),
+            questions = _questions(
+                items, region, store, f"{tenant_id}/{exam_id}/{job_id}",
             )
+            if workbook:
+                result["_workbook_prompts"] = {
+                    position: doc.region_text(item.body[0])
+                    for position, item in enumerate(items, 1)
+                    if item.day and item.context and len(item.body) == 1
+                }
             progress("extracting_text", 75, 3, "해설 추출")
-        explanations, answers = _support(solutions, raster, region, store, role)
+        originals, crops = _support(solutions, raster, region, store, role)
         raster.cache_clear()
-    if failed:
-        _remove_failed_images(failed, questions, keys, explanations, answers)
+    keys, explanations, answers = _resolve_images(
+        questions, solutions, originals, crops, failed, role, bool(tenant_id and exam_id),
+    )
     issues = []
     if tenant_id and exam_id:
         if any(not e["image_key"] or (

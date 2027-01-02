@@ -7,6 +7,7 @@ ExamResult만 있으면 404가 나는 문제를 해결하기 위해 호출.
 from __future__ import annotations
 
 from django.db import transaction
+from apps.support.exams.workbook_grading import workbook_keys
 from django.utils import timezone
 
 from apps.domains.results.models import ExamResult, Result, ResultFact, ResultItem
@@ -193,6 +194,7 @@ def sync_result_from_exam_submission(
         return None
     score_shape = get_exam_score_shape(exam)
 
+    workbook = workbook_keys(exam, answer_key.answers)
     key_map = {
         int(k): v
         for k, v in (answer_key.answers or {}).items()
@@ -275,6 +277,7 @@ def sync_result_from_exam_submission(
         ans = answers_map.get(qid, "")
         correct_key = key_map.get(qid, "")
         is_correct = (
+            workbook[qid].matches(ans) if qid in workbook else
             numeric_short_answer_matches(ans, correct_key)
             if qid in numeric_short_answer_ids
             else answer_matches(ans, correct_key)

@@ -242,6 +242,19 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             self.assertTrue(image)
             return {"prompt": "proposal", "choices": [], "answer": str({1: 17, 2: 24}[number]), "explanation": "check"}
 
+        def synthetic_analysis(*, source_draft, source_questions):
+            for question in source_draft["questions"]:
+                question["key_point"] = "Identify the operation"
+            source_draft.update(
+                assessment_axes=[{"title": t, "description": "Arithmetic"} for t in ("read", "choose", "compute")],
+                key_items=[dict(evidence="sum", question_numbers=["1"], collapse_branches=["a", "b", "c"],
+                                recovery_steps=["read", "choose", "compute", "check"])],
+                recovery_protocol=dict(within_72_hours=["read"], within_two_weeks=["apply"], next_exam=["check"]),
+                parent_guidance=dict(avoid=["blame"], recommended=["encourage"]),
+                conclusion=dict(headline="Arithmetic", actions=["review"]),
+            )
+            return source_draft
+
         r2 = "apps.infrastructure.storage.r2."
         downloader = "academy.adapters.ai.storage.downloader."
         with (
@@ -260,7 +273,7 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
             patch("apps.domains.tools.problem_review.worker._record_progress"),
             patch("academy.adapters.ai.problem.transcriber.transcribe_problem_image", return_value="") as ocr,
             patch("academy.adapters.ai.problem.reviewer.generate_problem_review_report",
-                  side_effect=lambda **kwargs: kwargs["source_draft"]) as report,
+                  side_effect=synthetic_analysis) as report,
         ):
             with self.assertRaises(CommandError):
                 verify_conversion_review(http, tenant, seal)
@@ -275,6 +288,9 @@ class WrongNoteStudentReadbackTests(LiveServerTestCase):
                 verify_conversion_review(http, tenant, seal)
             receipt = verify_review_archive(http, tenant, seal)
             self.assertEqual(receipt["report_items"], 2)
+            self.assertEqual(receipt["assessment_axes"], 3)
+            self.assertEqual(receipt["key_items"], 1)
+            self.assertGreaterEqual(receipt["upload_to_review_ms"], 0)
             self.assertTrue(receipt["archive_deleted"])
             report.assert_called_once()
             ocr.assert_not_called()

@@ -228,6 +228,23 @@ class PdfDocument:
 
     def render_page(self, page_index: int, dpi: int = 200) -> Image.Image:
         """Render a single PDF page as a PIL Image (RGB)."""
+        pix = self._pixmap(page_index, dpi)
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+    def render_bgr(self, page_index: int, dpi: int):
+        """Convert directly into an owned BGR buffer before the Pixmap expires."""
+        import cv2
+        import numpy as np
+
+        pix = self._pixmap(page_index, dpi)
+        rgb = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width, 3)
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+    def region_text(self, region) -> str:
+        page, *bounds = region
+        return self._doc[page].get_text(clip=bounds).strip()
+
+    def _pixmap(self, page_index: int, dpi: int):
         import fitz  # PyMuPDF
 
         if page_index < 0 or page_index >= len(self._doc):
@@ -247,9 +264,7 @@ class PdfDocument:
         while math.ceil(width * zoom) * math.ceil(height * zoom) > MAX_RENDER_PIXELS:
             zoom *= 0.999
         mat = fitz.Matrix(zoom, zoom)
-        pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB, alpha=False)
-        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-        return img
+        return page.get_pixmap(matrix=mat, colorspace=fitz.csRGB, alpha=False)
 
 
 class PdfBytesDocument:

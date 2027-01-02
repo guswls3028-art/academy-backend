@@ -154,7 +154,7 @@ def run_matchup_index_exam(
 def _ocr_exam_questions(questions, job_id):
     """ExamQuestion 이미지에서 OCR 텍스트 추출."""
     try:
-        from academy.adapters.ai.ocr.google import google_ocr
+        from academy.adapters.ai.ocr.google import ExamTextOCR
     except ImportError:
         logger.warning("Google OCR not available for exam indexing")
         return [""] * len(questions), 0
@@ -172,7 +172,7 @@ def _ocr_exam_questions(questions, job_id):
 
     import requests
 
-    texts = []
+    batch = ExamTextOCR(len(questions))
     downloaded = 0
     # Keep URL signing, OCR, cache access and tenant context on the job thread.
     # Only one GET can run, overlapping recognition of the preceding image.
@@ -204,13 +204,6 @@ def _ocr_exam_questions(questions, job_id):
                 completed.set_result(fetch(url, question["number"]))
                 return completed
 
-        def recognize(path, number):
-            try:
-                return getattr(google_ocr(path), "text", "")
-            except Exception as exc:
-                logger.warning("Exam OCR failed Q%d (%s)", number, type(exc).__name__)
-                return ""
-
         pending = None
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -223,15 +216,17 @@ def _ocr_exam_questions(questions, job_id):
                             pending = schedule(pool, questions[i + 1])
                         if local_path:
                             downloaded += 1
-                            texts.append(recognize(local_path, question["number"]))
-                        else:
-                            texts.append("")
+                            try:
+                                batch.add(i, local_path)
+                            except Exception as exc:
+                                logger.warning("Exam OCR failed Q%d (%s)", question["number"], type(exc).__name__)
                     finally:
                         cleanup_tmp_for_path(local_path)
         finally:
             # If recognition was interrupted, the next file can already be on disk.
             if pending is not None and pending.done() and not pending.cancelled() and pending.exception() is None:
                 cleanup_tmp_for_path(pending.result())
+        texts = batch.finish()
 
     return texts, downloaded
 
