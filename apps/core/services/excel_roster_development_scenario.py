@@ -19,7 +19,10 @@ def _workbook(current, previous=None, *, unnamed_style=False, extra=()):
         if row is None:
             continue
         sheet = workbook.create_sheet(title)
-        sheet.append(["이름", "학생전화번호", "학부모전화번호"])
+        headers = ["이름", "학생전화번호", "학부모전화번호"]
+        if len(row) == 5:
+            headers.extend(["학교급", "학년"])
+        sheet.append(headers)
         sheet.append(row)
         if title == "현재":
             for item in extra:
@@ -96,16 +99,24 @@ def verify_excel_roster(http, tenant, seal, enrollment, peer):
     paired_name = "합성가족학생"
     before = set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True))
     result = upload("students/bulk_create_from_excel/", "students",
-                    _workbook([name, "01000009764", None], ["보관학생", "01000009765", None], unnamed_style=True,
+                    _workbook([name, "01000009764", None, "초등", 6], ["보관학생", "01000009765", None], unnamed_style=True,
                               extra=([paired_name, "01000009891", "01000009892"],)),
                     {**selected, "password_mode": "random", "parent_initial_password_mode": "random"})
     require(result["total"] == result["created"] == len(result["created_rows"]) == 2
             and not result["failed"] and not result["duplicates"] and not result["restored"],
             "Unexpected Excel student import")
     student_id, paired_id = [item["student_id"] for item in result["created_rows"]]
+    elementary = api(http, "GET", f"students/{student_id}/")
+    standard = api(http, "GET", f"students/{paired_id}/")
+    require(elementary["school_type"] == "ELEMENTARY" and elementary["grade"] == 6
+            and not elementary["elementary_school"] and standard["school_type"] == "HIGH"
+            and Student.objects.filter(tenant=tenant, pk=student_id, school_type="ELEMENTARY",
+                                       grade=6, elementary_school__isnull=True).exists()
+            and Student.objects.filter(tenant=tenant, pk=paired_id, school_type="HIGH").exists(),
+            "Mixed school levels did not survive worker import and staff readback")
     require(student_id != paired_id and not before.intersection({student_id, paired_id})
-            and api(http, "GET", f"students/{student_id}/")["name"] == name
-            and api(http, "GET", f"students/{paired_id}/")["name"] == paired_name
+            and elementary["name"] == name
+            and standard["name"] == paired_name
             and Student.objects.filter(tenant=tenant, pk=student_id, parent__isnull=True).exists()
             and set(Student.objects.filter(tenant=tenant).values_list("pk", flat=True)) == before | {student_id, paired_id},
             "Selected student did not persist in isolation")
