@@ -96,6 +96,7 @@ def verify_clock(session, enabled, data):
     cfg = fn.get_function_configuration(FunctionName=stack.NAME)
     if cfg["CodeSha256"] != base64.b64encode(hashlib.sha256(data).digest()).decode():
         raise RuntimeError("Unexpected function code")
+    statements = json.loads(fn.get_policy(FunctionName=stack.NAME)["Policy"])["Statement"]
     eb = session.client("events")
     for kind, cron in stack.SCHEDULES.items():
         rule = stack.NAME + "-" + kind
@@ -104,6 +105,11 @@ def verify_clock(session, enabled, data):
         if (info["ScheduleExpression"] != cron or info["State"] != ("ENABLED" if enabled else "DISABLED")
                 or [t["Arn"] for t in targets] != [cfg["FunctionArn"]]):
             raise RuntimeError("Unexpected event target")
+        if not any(s.get("Effect") == "Allow" and s.get("Resource") == cfg["FunctionArn"]
+                   and s.get("Action") == "lambda:InvokeFunction"
+                   and s.get("Principal") == {"Service": "events.amazonaws.com"}
+                   and s.get("Condition") == {"ArnLike": {"AWS:SourceArn": info["Arn"]}} for s in statements):
+            raise RuntimeError("Expected invocation permission missing for " + rule)
     return fn
 
 

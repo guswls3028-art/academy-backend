@@ -33,6 +33,11 @@ def test_clock_contract(mode, enabled, armed):
         assert rule["Targets"][0]["Arn"] == {"Fn::GetAtt": ["Runner", "Arn"]}
         assert (rule["State"] == "ENABLED") is enabled
     for label in ("Fast", "Full"):
+        permission = resources[label+"Permission"]["Properties"]
+        assert permission["Principal"] == "events.amazonaws.com"
+        assert permission["SourceArn"] == (
+            f"arn:aws:events:ap-northeast-2:{ACCOUNT}:rule/academy-v1-dev-alerts-{label.lower()}")
+        assert "SourceAccount" not in permission
         alarm = resources[label+"Silence"]["Properties"]
         assert alarm["TreatMissingData"] == "breaching"
         assert alarm["ActionsEnabled"] is armed

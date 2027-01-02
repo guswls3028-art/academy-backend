@@ -95,9 +95,11 @@ def template(account, bucket, key, pin, mail, mode):
     for kind, expression in SCHEDULES.items():
         label = kind.capitalize()
         rule = NAME + "-" + kind
+        # EventBridge rule invocations do not supply SourceAccount. The exact
+        # SourceArn already scopes account, region and rule, including on updates.
         resources[label + "Permission"] = resource(
             "Lambda::Permission", Action="lambda:InvokeFunction", Principal="events.amazonaws.com",
-            FunctionName={"Ref": "Runner"}, SourceAccount=account,
+            FunctionName={"Ref": "Runner"},
             SourceArn=f"arn:aws:events:{REGION}:{account}:rule/{rule}")
         resources[label + "Rule"] = resource(
             "Events::Rule", Name=rule, ScheduleExpression=expression,
