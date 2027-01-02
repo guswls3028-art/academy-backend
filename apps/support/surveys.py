@@ -31,7 +31,7 @@ def student_choices(*, tenant, search):
     rows = Student.objects.filter(tenant=tenant, deleted_at__isnull=True)
     if search:
         rows = rows.filter(name__icontains=search)
-    return [{"id": row.id, "name": row.name, "school": row.high_school or row.middle_school or row.elementary_school or ""} for row in rows.order_by("name", "id")[:100]]
+    return [{"id": row.id, "name": row.name, "school": row.current_school_name} for row in rows.order_by("name", "id")[:100]]
 
 
 def selected_student_names(*, tenant, student_ids):

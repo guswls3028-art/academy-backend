@@ -886,12 +886,7 @@ def resolve_student_import_conflicts(
                 continue
 
             if action == "restore":
-                existing_school = (
-                    deleted_student.elementary_school
-                    or deleted_student.middle_school
-                    or deleted_student.high_school
-                    or ""
-                )
+                existing_school = deleted_student.current_school_name
                 restoration_row = {
                     "name": deleted_student.name,
                     "parent_phone": deleted_student.parent_phone,

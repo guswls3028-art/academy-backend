@@ -439,6 +439,12 @@ class Student(TimestampModel):
                     )
             return super().save(*args, **kwargs)
 
+    @property
+    def current_school_name(self) -> str:
+        # An Excel level change can retain an older school's record.
+        field = {"HIGH": "high_school", "MIDDLE": "middle_school", "ELEMENTARY": "elementary_school"}.get(self.school_type)
+        return (getattr(self, field) or "") if field else ""
+
     def __str__(self):
         return self.name
 
